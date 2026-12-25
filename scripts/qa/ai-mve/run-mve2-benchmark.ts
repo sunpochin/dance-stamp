@@ -215,7 +215,14 @@ try {
     };
   });
   console.table(summaryRows);
-  evidence.status = evidence.errors.length === 0 ? 'passed' : 'failed';
+  // 只有選用的 GPU delegate 在無頭環境不支援時可容許失敗；其餘基準模式失敗必須讓狀態與退出碼同步失敗。
+  const optionalModes = new Set(['mediabunny-pose-gpu']);
+  const requiredFailures = evidence.results.filter((r: any) => r.failed && !optionalModes.has(r.mode));
+  if (requiredFailures.length > 0) {
+    evidence.requiredFailures = requiredFailures.map((r: any) => ({ mode: r.mode, error: r.error }));
+    process.exitCode = 1;
+  }
+  evidence.status = evidence.errors.length === 0 && requiredFailures.length === 0 ? 'passed' : 'failed';
   await context.close();
 } catch (error) {
   evidence.status = 'failed';

@@ -337,7 +337,7 @@ async function runMediabunnyAnalysis(blob, mode, kind, delegate, startSec, endSe
 }
 
 async function runMediabunnyExport10s(blob) {
-  const seconds = 10, fps = 30, sampleRate = 48000;
+  const seconds = 10, fps = 30;
   const totalBegan = performance.now();
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
   let output, videoIter, audioIter;
@@ -352,23 +352,34 @@ async function runMediabunnyExport10s(blob) {
     const videoQuality = new Quality({ bitrate: 3e6 });
     const audioQuality = new Quality({ bitrate: 128e3 });
     const avcOk = await canEncodeVideo('avc', { width: outW, height: outH, frameRate: fps, quality: videoQuality });
-    const aacOk = await canEncodeAudio('aac', { numberOfChannels: 1, sampleRate, quality: audioQuality });
-    if (!avcOk || !aacOk) throw new Error(`編碼能力不足：avc=${avcOk}, aac=${aacOk}`);
+    if (!avcOk) throw new Error(`編碼能力不足：avc=${avcOk}`);
 
     const audioTrack = await input.getPrimaryAudioTrack();
-    let pcm = null;
+    let pcm = null, sourceSampleRate = null;
     if (audioTrack && await audioTrack.canDecode()) {
-      const pcmFrames = Math.round(exportSec * sampleRate);
-      pcm = new AudioBuffer({ numberOfChannels: 1, length: pcmFrames, sampleRate });
-      const plane = pcm.getChannelData(0);
       audioIter = new AudioSampleSink(audioTrack).samples(0, exportSec);
+      let plane = null, pcmFrames = 0;
       while (true) {
         const { value: sample, done } = await audioIter.next();
         if (done) break;
         try {
-          const start = Math.round(sample.timestamp * sampleRate);
+          // 保留原片取樣率（例如 44.1 kHz 或 48 kHz），避免把非 48 kHz 樣本硬寫入 48 kHz 緩衝造成變調與間隙。
+          if (!sourceSampleRate) {
+            if (!Number.isFinite(sample.sampleRate) || sample.sampleRate <= 0) {
+              throw new Error(`不支援的來源音訊取樣率：${sample.sampleRate}`);
+            }
+            const aacOk = await canEncodeAudio('aac', { numberOfChannels: 1, sampleRate: sample.sampleRate, quality: audioQuality });
+            if (!aacOk) throw new Error(`不支援以來源取樣率編碼 AAC：${sample.sampleRate} Hz`);
+            sourceSampleRate = sample.sampleRate;
+            pcmFrames = Math.round(exportSec * sourceSampleRate);
+            pcm = new AudioBuffer({ numberOfChannels: 1, length: pcmFrames, sampleRate: sourceSampleRate });
+            plane = pcm.getChannelData(0);
+          } else if (sample.sampleRate !== sourceSampleRate) {
+            throw new Error(`音訊片段取樣率中途變更（${sourceSampleRate} -> ${sample.sampleRate}），拒絕寫入錯位音訊`);
+          }
+          const start = Math.round(sample.timestamp * sourceSampleRate);
           const from = Math.max(0, -start), to = Math.min(sample.numberOfFrames, pcmFrames - start);
-          if (to > from) {
+          if (to > from && plane) {
             const part = new Float32Array(to - from);
             sample.copyTo(part, { planeIndex: 0, format: 'f32-planar', frameOffset: from, frameCount: part.length });
             plane.set(part, start + from);
@@ -429,6 +440,7 @@ async function runMediabunnyExport10s(blob) {
       framesEncoded: frameCount,
       outputBytes: bytes,
       hasAudio: Boolean(pcm),
+      audioSampleRate: sourceSampleRate,
       totalExportMs: Number(totalExportMs.toFixed(2)),
       realtimeSpeedup: Number(((exportSec * 1000) / totalExportMs).toFixed(2)),
     };
