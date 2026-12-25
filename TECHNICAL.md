@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**#10 既有影片音軌自動對拍純 DSP 核心（2026-12-26，WP-2）**：白話說，這套工具像先把老師影片和自己練習片的「鼓點節奏」畫成兩條起伏曲線，再左右滑動找出鼓點最重合的位置，幫舞者建議從第幾毫秒對齊起點；如果現場只有重複等距節拍器、人聲太吵蓋過音樂或選錯速度比例，它會誠實拒絕猜測，保留原本手動起點不亂改。本輪只完成純數學運算核心與合成 Salsa 測試基準，尚未接上畫面按鈕或抽音 Worker。
+
+技術上，[audio-sync-dsp.js](web/audio-sync-dsp.js) 不依賴外部套件，串流執行：1）3.4kHz 二階 Butterworth 抗混疊低通與線性抽取至 8kHz 單聲道；2）256-pt 零填充置中 STFT（5ms hop / 200Hz，置中消除非置中半窗在 0.5× 慢速重採樣放大成 +23ms 的系統偏差）、語音母音帶（350–1400Hz 權重 0.65）雙幀正差分對數頻譜通量（SuperFlux）與 1.5s 滑動 RMS 白化，抵抗教室殘響與近距離口頭數拍；3）先在原物理頻率抽取 Onset，再依使用者確認的固定速度 `r ∈ {0.5, 0.75, 1}` 線性重採樣 200Hz 包絡，同時相容瀏覽器保調（`preservesPitch = true`）與自然變調慢放；4）單次 64K 雙實數原地複數 FFT 搭配平方前綴和 $O(1)$ 重疊正規化 NCC、經驗貝氏重疊收縮（`L_prior = 400`）與拋物線亞幀插值，並以 `ρ_max >= 0.38`、`PSR >= 6.5`、`η >= 1.22` 守門。排除整檔 `arrayBuffer + decodeAudioData`（iOS Safari 大檔 OOM 風險）、波形互相關（跨房相位失效）、PCM 階段重採樣（保調模式錯位）、盲猜速度比例及低信心靜默覆寫。納入 `scripts/web-assets.ts` 白名單；本機 `scripts/benchmark-audio-sync.ts` 與 `tests/unit/audioSyncDsp.test.ts` 實測合成 Salsa 18/18 正例最大誤差 10ms（P95 10ms，含殘響＋人聲數拍＋+6dB 噪音與 0.5×/0.75× 雙模式）、7/7 負例 0% 假陽性（含等距節拍器觸發 `ambiguous-periodic-peaks`）、`60s × 120s` 誤差 4ms、P50 256.15ms／P95 324.03ms、總 TypedArray 配置 `8,017,460 bytes`（7.65 MiB < 8 MiB）。Worker 抽音、UI 預填與真實舞片／真機皆未驗證。
+
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
 技術：dev-only Mediabunny1.65.0 按來源 PTS 取樣，CanvasSource 明確提交輸出 timestamp／duration，reference PCM 裁到同一區間再編 AAC／MP4。 Safari Worker單案改用OffscreenCanvas／raw AudioSampleSource，能力在真正Worker核對，成功前核公開清理與own terminate回傳；取消途中及physical資源仍未驗。共用QA主機新增明確variant、預設window保持，新adapter僅另驗17＋16個HTTP請求與2個參數拒絕，原生結果不移記。工具與重建入口在 [scripts/qa/explicit-pts](scripts/qa/explicit-pts/README.md)，不進產品包。拒絕固定136ms補償、等待播放後才開錄而丟失A，以及把PCM主鐘與自身比較的假護欄；不用自造muxer。後續若接產品，仍須共用既有繪圖／時間映射並完成全部速度、偏移、疊影、鏡像、跟隨、輸入格式與取消保全驗證，不能以此三秒原型代簽。
