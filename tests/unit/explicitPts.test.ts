@@ -252,3 +252,16 @@ test('Worker plain error record 保留 EncodingError 與原診斷，空白／非
     expect(worker.terminated).toBe(1)
   })
 })
+
+test('fMP4 moof 碎片邊界 20ms 內微縫可通過，掉格或超限缺口與未來影格仍嚴格拒絕', () => {
+  // Chrome MediaRecorder 實測 frame #100 (pts=3.332433, dur=0.0333) 與 101/30 間的 5.267ms 微縫應放行。
+  expect(validateFrame({ timestamp: 3.332433, duration: 0.0333 }, 101 / 30, 1)).toBeCloseTo((101 / 30 - 3.332433) * 1000, 6)
+  // 18.7ms 微縫在 20ms 容差內應放行。
+  expect(validateFrame({ timestamp: 0, duration: 0.0333 }, 0.052, 1)).toBeCloseTo(52, 6)
+  // 25ms、單格掉格 33.3ms 及既有 100ms 缺口仍須拒絕，不能放寬成容忍掉格。
+  expect(() => validateFrame({ timestamp: 0, duration: 0.0333 }, 0.0583, 1)).toThrow('覆蓋')
+  expect(() => validateFrame({ timestamp: 0, duration: 0.0333 }, 2 / 30, 1)).toThrow('覆蓋')
+  expect(() => validateFrame({ timestamp: 0, duration: 0.1 }, 0.2, 1)).toThrow('覆蓋')
+  // 未來影格（timestamp > target）絕對禁止提前顯示。
+  expect(() => validateFrame({ timestamp: 0.05, duration: 0.0333 }, 0.04, 1)).toThrow('覆蓋')
+})

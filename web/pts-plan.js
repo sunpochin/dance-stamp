@@ -2,6 +2,8 @@
 import { comparison, positions } from './timeline.js';
 
 export const FPS = 30, AUDIO_RATE = 48000;
+// Chrome MediaRecorder fMP4 在 moof 碎片邊界會有 ~5ms 捨入微縫，設 20ms 容差（嚴格小於 30fps 一格 33.3ms）避免誤殺正常片段，同時仍攔截真掉格與 100ms 缺口。
+export const FRAME_GAP_TOLERANCE_SEC = 0.02;
 export function exportPlan(recipe) {
   const { durationMs } = comparison(recipe);
   const first = positions(recipe, 0), last = positions(recipe, durationMs);
@@ -33,8 +35,9 @@ export function validateSourceRange(start, end, requiredStart, requiredEnd) {
   if (![start, end].every(Number.isFinite) || start > requiredStart + .001 || end < requiredEnd - .001) throw Error('原片影格未覆蓋完整共同區間。');
 }
 export function validateFrame(sample, target, rate) {
+  // 嚴格禁止提前呈現未來影格（timestamp > target）；僅在覆蓋結尾允許有界碎片微縫，避免 fMP4 moof 邊界誤拒。
   if (!sample || !Number.isFinite(sample.timestamp) || !Number.isFinite(sample.duration) || sample.duration <= 0
-    || sample.timestamp > target + 1e-8 || sample.timestamp + sample.duration <= target + 1e-8) throw Error('來源影格沒有覆蓋指定時間，原片與前次 VS 保留。');
+    || sample.timestamp > target + 1e-8 || sample.timestamp + sample.duration + FRAME_GAP_TOLERANCE_SEC <= target + 1e-8) throw Error('來源影格沒有覆蓋指定時間，原片與前次 VS 保留。');
   // 一格只須覆蓋取樣點；完整 B 尾由 track 範圍驗證，60→30fps 不要求倒數第二格覆蓋整個 B。
   const lagMs = (target - sample.timestamp) / rate * 1000;
   // 合法 VFR 長格是來源呈現區間，不等於舊 live 路徑的 PCM／播放器時鐘漂移；只能記診斷。

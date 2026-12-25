@@ -18,6 +18,12 @@
 
 技術：有界供聲路徑在相機Recorder啟動後，以2000ms期限同時等待 `reference.play()` 與首個真正跨過A且與 `frame.mediaTime` 在原100ms內的呈現影格，再建立 `AudioBufferSourceNode`，取當下 `sourceOffsetSec = reference.currentTime - startMs/1000` 排入 `start(scheduleAt, sourceOffsetSec)` 並設 `captureAudioAt = scheduleAt - sourceOffsetSec / rate`，消除虛擬化／冷啟播 `play()` 解析早於視訊時鐘推進造成的起跑偏移（如CI 41688456155在+198ms測得mapped 30.308ms對output 170.225ms）。正式迴圈內每次capture獨立保存原生getOutputTimestamp配對歷史；state→reference→render讀序保留，模型區間為contextTime至min(renderTime,contextTime+(now−performanceTime)/1000)，source開始前夾0、片尾cap原expected，兩端皆須與A/r映射在±100ms。相等配對合法，曾有效後的非法／嚴格回退直接拒絕，不靠render fallback掩蓋輸出停滯；從未有效的fallback只保留原render監測能力。這是API估計模型，不是物理聲音誤差保證；不減latency、不加常數或新freshness毫秒標準。首判定與事後診斷分開。原88b／66e66eb失敗收據、模型反例、原生Safari靜音能力與來源原片解碼、純測及範圍見[版本證據](docs/evidence/issue-11-explicit-pts-spike.md#88b首輸出鐘與錄影守門候選)。能力檢查可從repo開發檔 `scripts/qa/capture-output-clock.html` 重建；它不隨產品包附帶，也不代表相機／成片或人耳驗收。
 
+### 瀏覽器 fMP4 碎片邊界微縫容差（`FRAME_GAP_TOLERANCE_SEC`）
+
+白話：相機自拍存成 MP4 片段時，每隔幾秒會換下一段小箱子，箱子交接處的時刻有時會差幾個千分之一秒（實測 Chrome 自拍在第 100 與 101 格間出現 5.267 毫秒小縫）。這不是真的漏拍，只是計時小數點進位差；因此對照格子時容許最多 20 毫秒（比 30fps 的一格 33.3 毫秒還短）的小縫，讓真實自拍能順利做完 VS，真正掉一整格或更大的破洞仍會立刻擋下。
+
+技術：`web/pts-plan.js` 匯出 `FRAME_GAP_TOLERANCE_SEC = 0.02`，`validateFrame` 只對 `sample.timestamp + sample.duration` 的尾端覆蓋加上此 20 ms 容差，嚴格禁止未來影格提前顯示（`sample.timestamp > target + 1e-8`）、嚴格保持 `validateSourceRange` 與 `±100 ms` G2 聲畫護欄，並在 `web/export-pts-core.js` 的 `diagnostics.maxFragmentGapMs` 如實記錄每側最大微縫毫秒數。因 20 ms 嚴格小於 30fps 單格（33.3 ms），單格掉格與 100 ms 缺口仍會拋出錯誤，排除將容差放寬到整格以上。
+
 ## PR265 首輪CI與平台能力分工候選（2026-11-03）
 
 白話：某台機器沒有這個製片零件，就在那台驗證「清楚拒絕且資料不丟」；真正做片、取消與重試仍到有零件的機器完整驗證。原5dec首CI81PASS／3FAIL保留，不能把Linux不具AAC編碼能力改稱成功，也不加軟體encoder。新版仍待實際CI，產品codec與影音／資料護欄不變。

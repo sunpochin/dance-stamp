@@ -13,7 +13,7 @@ export async function exportPts(request, signal, progress = () => {}) {
   /** @type {import('./pts-types').Diagnostics} */
   const diagnostics = { backend: 'explicit-pts', recipe: { ...recipe }, plannedDurationMs: plan.durationMs,
     submittedFrames: 0, sourceVideoFrameCloseCalls: 0, audio: null, sources: [], cleanupErrors: [],
-    selectedPresentationLagMs: { reference: 0, self: 0 }, checkpoints: [],
+    selectedPresentationLagMs: { reference: 0, self: 0 }, maxFragmentGapMs: { reference: 0, self: 0 }, checkpoints: [],
     memoryPolicy: { targetMode, retainedEncodedWholeFile: true, pcmCopyChunkBytes: 4 * 1024 * 1024, libraryResamplerSeconds: 5, fullPcmNotRetained: true, peakMemoryVerified: false },
     measurements: 'source-PTS scheduling only; encoded pixel/AV quality independently unverified' };
   let output, videoSource, audioSource, firstError, failed = false, candidate, cancelPromise, heldAudio;
@@ -114,6 +114,9 @@ export async function exportPts(request, signal, progress = () => {}) {
             const role = side ? 'self' : 'reference', targetTime = frame[role];
             const lag = validateFrame(sample, targetTime, side ? 1 : recipe.rate);
             diagnostics.selectedPresentationLagMs[role] = Math.max(diagnostics.selectedPresentationLagMs[role], lag);
+            // 另記合法容差內的容器碎片微縫，供離線排查區分 fMP4 邊界抖動與真掉格。
+            const fragmentGapMs = Math.max(0, (targetTime - (sample.timestamp + sample.duration)) * 1000);
+            diagnostics.maxFragmentGapMs[role] = Math.max(diagnostics.maxFragmentGapMs[role], fragmentGapMs);
             // 裁切路徑沿配方的來源時間，不能因選中覆蓋該點的前一格而把跟隨框也往前移。
             sources[role] = { frame: { width: sample.displayWidth, height: sample.displayHeight, time: targetTime,
               draw(ctx, ...rect) { sample.draw(ctx, ...rect); } }, track: tracks[role] ?? null };
