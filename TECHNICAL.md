@@ -12,11 +12,11 @@
 技術決策：靜態 Web 先用 GIS OAuth token model／後續 Dropbox PKCE 直接連接個人空間，區分身分登入、檔案授權與同步；首版不建自有帳號後端。先以選定資料、不可覆寫快照及明確衝突選擇完成手動接續，再評估前景自動同步。分享只對獨立成品副本建立供應商唯讀連結，匿名觀看先用供應商頁面。排除整庫默默上傳、單檔最後寫入覆蓋、公開私人同步根目錄及將分享頁假當媒體 CDN。權限、資料封套、失敗保全、成本與驗收只在上述文件維護；既有本機交換格式維持相容，新增雲端 runtime 與未驗證界線見該文件第 11 節。
 
 
-## Safari錄影供聲的輸出時計模型（2026-11-04）
+## Safari錄影供聲的輸出時計模型與冷啟播對齊（2026-11-04）
 
-白話：製作聲音資料的進度，可能比真正送出聲音更早。錄影改把瀏覽器已回報的輸出位置與時間推估位置一起核對畫面，兩端都守原100ms；已取得可信配對後若資料倒退或失效，就保留原片並停止。原本沒有可用API的瀏覽器仍用既有檢查。這是候選修正，完整遠端三案尚待。
+白話：製作聲音資料的進度可能比真正送出聲音更早，而且影片剛按下播放時，畫面可能還會停在起點零點一到零點二秒才開始動。錄影一方面等示範畫面真的開始前進後才從當下毫秒放出聲音（相機仍提早開錄不漏拍），一方面把瀏覽器已回報的輸出位置與時間推估位置一起核對畫面，兩端都守原100ms；已取得可信配對後若資料倒退或失效，就保留原片並停止。原本沒有可用API的瀏覽器仍用既有檢查。
 
-技術：每次capture獨立保存原生getOutputTimestamp配對歷史；state→reference→render讀序保留，模型區間為contextTime至min(renderTime,contextTime+(now−performanceTime)/1000)，source開始前夾0、片尾cap原expected，兩端皆須與A/r映射在±100ms。相等配對合法，曾有效後的非法／嚴格回退直接拒絕，不靠render fallback掩蓋輸出停滯；從未有效的fallback只保留原render監測能力。這是API估計模型，不是物理聲音誤差保證；不減latency、不加常數或新freshness毫秒標準，也不變更play／source.start／Recorder順序。首判定與事後診斷分開。原88b兩PTS成功／capture失敗、模型反例、原生Safari靜音能力與來源原片解碼、純測22／0／270及新head未驗範圍見[版本證據](docs/evidence/issue-11-explicit-pts-spike.md#88b首輸出鐘與錄影守門候選)。能力檢查可從repo開發檔 `scripts/qa/capture-output-clock.html` 重建；它不隨產品包附帶，也不代表相機／成片或人耳驗收。
+技術：有界供聲路徑在相機Recorder啟動後，以2000ms期限同時等待 `reference.play()` 與首個真正跨過A且與 `frame.mediaTime` 在原100ms內的呈現影格，再建立 `AudioBufferSourceNode`，取當下 `sourceOffsetSec = reference.currentTime - startMs/1000` 排入 `start(scheduleAt, sourceOffsetSec)` 並設 `captureAudioAt = scheduleAt - sourceOffsetSec / rate`，消除虛擬化／冷啟播 `play()` 解析早於視訊時鐘推進造成的起跑偏移（如CI 41688456155在+198ms測得mapped 30.308ms對output 170.225ms）。正式迴圈內每次capture獨立保存原生getOutputTimestamp配對歷史；state→reference→render讀序保留，模型區間為contextTime至min(renderTime,contextTime+(now−performanceTime)/1000)，source開始前夾0、片尾cap原expected，兩端皆須與A/r映射在±100ms。相等配對合法，曾有效後的非法／嚴格回退直接拒絕，不靠render fallback掩蓋輸出停滯；從未有效的fallback只保留原render監測能力。這是API估計模型，不是物理聲音誤差保證；不減latency、不加常數或新freshness毫秒標準。首判定與事後診斷分開。原88b／66e66eb失敗收據、模型反例、原生Safari靜音能力與來源原片解碼、純測及範圍見[版本證據](docs/evidence/issue-11-explicit-pts-spike.md#88b首輸出鐘與錄影守門候選)。能力檢查可從repo開發檔 `scripts/qa/capture-output-clock.html` 重建；它不隨產品包附帶，也不代表相機／成片或人耳驗收。
 
 ## PR265 首輪CI與平台能力分工候選（2026-11-03）
 

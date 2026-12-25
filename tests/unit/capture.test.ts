@@ -281,3 +281,78 @@ test('真正判定packet不拿事後API值冒充，首packet保持且每次新ca
   const fresh = audioGuardHarness({ reference: .02, audio: .05, now: 1000, output: { getOutputTimestamp() { return {contextTime: .02, performanceTime: 1000} } } })
   expect(fresh.check).not.toThrow()
 })
+
+test('有界供聲等待示範首格真正推進後才以來源偏移啟動，吸收冷啟播延遲且停滯逾時不建節點', async () => {
+  const main = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const startup = main.match(/const began = performance\.now\(\);\n        if \(captureBuffer\) \{[^]*?(?=\n        status\('錄影中。)/)![0]
+  const { presentedFrame } = await import('../../web/recorder.js')
+  const starts: number[][] = []
+  let frameCb: ((now: number, meta: any) => void) | undefined, nodesCreated = 0
+  const reference: any = {
+    currentTime: 2, volume: 0.8, ended: false,
+    play() { return Promise.resolve() },
+    requestVideoFrameCallback(cb: any) { frameCb = cb; return 1 },
+    cancelVideoFrameCallback() { frameCb = undefined },
+  }
+  const audio: any = {
+    state: 'running', currentTime: 6.0, destination: {},
+    createBufferSource() {
+      nodesCreated++
+      return { playbackRate: { value: 1 }, buffer: null, connect() { return audio.createGain() }, start(...args: number[]) { starts.push(args) } }
+    },
+    createGain() { return { gain: { value: 1 }, connect() { return audio.destination } } },
+  }
+  const info: any = {}
+  const pending = runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; ${startup}; return { captureSource, captureAudioAt, info }; })()`, {
+    performance: { now: () => 12416 }, captureBuffer: { duration: 7.5 }, presentedFrame, reference, audio, info,
+    value: { startMs: 2000, rate: 0.5 }, signal: new AbortController().signal, AbortController, setTimeout, clearTimeout, Error, Math, Promise,
+  })
+  await Promise.resolve()
+  // 冷啟播 play() 已 resolve 但 currentTime 仍停在 A、或收到不符本輪容差的舊影格時，不得提前建節點偷跑聲音。
+  expect(nodesCreated).toBe(0)
+  frameCb!(12260, { mediaTime: 2.0 })
+  expect(nodesCreated).toBe(0)
+  reference.currentTime = 2.005; frameCb!(12290, { mediaTime: 2.2 })
+  expect(nodesCreated).toBe(0)
+  // 模擬 170ms 後視訊真正推進至 2.015s（練習時間 30ms），此時 audio.currentTime 已走到 6.17s。
+  audio.currentTime = 6.17; reference.currentTime = 2.015; frameCb!(12416, { mediaTime: 2.015 })
+  const started = await pending
+  expect(nodesCreated).toBe(1)
+  expect(starts).toHaveLength(1)
+  expect(starts[0][0]).toBeCloseTo(6.18, 6)
+  expect(starts[0][1]).toBeCloseTo(0.015, 6)
+  expect(started.captureAudioAt).toBeCloseTo(6.15, 6)
+  expect(started.info.referenceAtPlayMs).toBe(2015)
+  // 隨即進入正式 100ms 輸出鐘守門（對應 CI 41688456155 的 17ms output lag），兩端均落在容差內。
+  const guard = audioGuardHarness({
+    reference: 2.015154, audio: 6.187333, audioAt: started.captureAudioAt, startMs: 2000, rate: 0.5, now: 12446.5,
+    output: { getOutputTimestamp: () => ({ contextTime: 6.170225, performanceTime: 12445.2 }) },
+  })
+  expect(guard.check).not.toThrow()
+
+  // 畫面完全卡死超過 2000ms 時誠實拒絕，不殘留未 start 的 BufferSource。
+  let stalledNodes = 0, timeoutFn: (() => void) | undefined
+  const stalledRef: any = {
+    currentTime: 0, volume: 1, ended: false, play: () => Promise.resolve(),
+    requestVideoFrameCallback() { return 7 }, cancelVideoFrameCallback() {},
+  }
+  const stalledPending = runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; ${startup}; })()`, {
+    performance: { now: () => 1000 }, captureBuffer: { duration: 7.5 }, presentedFrame, reference: stalledRef,
+    audio: { ...audio, createBufferSource() { stalledNodes++; return {} } }, info: {},
+    value: { startMs: 0, rate: 0.5 }, signal: new AbortController().signal, AbortController,
+    setTimeout: (fn: () => void, ms: number) => { if (ms === 2000) timeoutFn = fn; return 99 }, clearTimeout() {}, Error, Math, Promise,
+  })
+  await Promise.resolve(); timeoutFn!()
+  await expect(stalledPending).rejects.toThrow('示範畫面啟動逾時')
+  expect(stalledNodes).toBe(0)
+
+  // 無有界供聲（Chrome 或靜音示範）維持直接 play()，不呼叫 presentedFrame。
+  let directPlayed = 0
+  await runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; ${startup}; })()`, {
+    performance: { now: () => 500 }, captureBuffer: undefined,
+    presentedFrame() { throw new Error('must not await presentedFrame without captureBuffer') },
+    reference: { currentTime: 0, play() { directPlayed++; return Promise.resolve() } }, audio: {}, info: {},
+    value: { startMs: 0, rate: 1 }, signal: new AbortController().signal, AbortController, setTimeout, clearTimeout, Error, Math, Promise,
+  })
+  expect(directPlayed).toBe(1)
+})

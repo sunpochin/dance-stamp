@@ -685,19 +685,33 @@ $('capture').addEventListener('click', () => operation(async signal => {
             active.abort(captureIntegrityError); stop();
           }
         }, error => { if (active?.signal === signal && !signal.aborted) { active.abort(error); stop(); } });
+        const began = performance.now();
+        if (captureBuffer) {
+          // 冷啟播或無螢幕 runner 下 play() 完成時 currentTime 可能仍停在 A 逾百毫秒；等呈現影格與時鐘確實推進再供聲，避免聲音先跑誤觸 100ms 護欄。
+          const starting = new AbortController(), cancelStart = () => starting.abort(signal.reason);
+          const startTimer = setTimeout(() => starting.abort(new Error('示範畫面啟動逾時，請重新錄影。')), 2000);
+          signal.addEventListener('abort', cancelStart, { once: true });
+          if (signal.aborted) cancelStart();
+          try {
+            await Promise.all([
+              presentedFrame(reference, starting.signal, frame => (reference.currentTime > value.startMs / 1000 + 0.001 && frame.mediaTime >= value.startMs / 1000 && Math.abs(frame.mediaTime - reference.currentTime) * 1000 / value.rate <= 100) || reference.ended),
+              reference.play(),
+            ]);
+          } finally { starting.abort(); clearTimeout(startTimer); signal.removeEventListener('abort', cancelStart); }
+        } else await reference.play();
+        info.referencePlayResolvedMs = Math.round(performance.now()); info.referenceAtPlayMs = Math.round(reference.currentTime * 1000); info.interrupted = false;
         if (captureBuffer) {
           captureSource = audio.createBufferSource(); captureGain = audio.createGain();
           captureSource.buffer = captureBuffer; captureSource.playbackRate.value = value.rate;
           captureGain.gain.value = reference.volume;
           captureSource.connect(captureGain).connect(audio.destination);
-        }
-        const began = performance.now();
-        await reference.play();
-        info.referencePlayResolvedMs = Math.round(performance.now()); info.referenceAtPlayMs = Math.round(reference.currentTime * 1000); info.interrupted = false;
-        if (captureSource) {
-          // 錄影仍先於示範；等原生啟播接受後才供聲，避免聲音先跑，並沿用既有 10ms 排程而非裝置補償值。
-          try { captureAudioAt = audio.currentTime + 0.01; captureSource.start(captureAudioAt); }
-          catch (error) { captureIntegrityError = error instanceof Error ? error : new Error('示範聲音無法啟動。'); throw captureIntegrityError; }
+          // 錄影仍先於示範；以首格推進後實際走過的來源秒數對齊 PCM 起點與時鐘原點，不減延遲常數也不放寬 ±100ms。
+          const sourceOffsetSec = Math.max(0, Math.min(Math.max(0, captureBuffer.duration - 0.001), reference.currentTime - value.startMs / 1000));
+          try {
+            const scheduleAt = audio.currentTime + 0.01;
+            captureAudioAt = scheduleAt - sourceOffsetSec / value.rate;
+            captureSource.start(scheduleAt, sourceOffsetSec);
+          } catch (error) { captureIntegrityError = error instanceof Error ? error : new Error('示範聲音無法啟動。'); throw captureIntegrityError; }
         }
         status('錄影中。示範到片段終點會停止，也可隨時按停止。');
         /** @type {{contextTime: number, performanceTime: number} | undefined} */
