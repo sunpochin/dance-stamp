@@ -17,8 +17,8 @@ import {
   POSITIVE_CASES,
   buildNegativeCases,
   measureTypedArrayAllocation,
-  runBenchmarkSuite,
   runPositiveCase,
+  runStress60x120,
   synthesizeSalsaTrack,
 } from '../../scripts/benchmark-audio-sync.js';
 
@@ -73,18 +73,23 @@ test('串流抗混疊降採樣器正確混音、截斷上限並抑制 6kHz 混�
   expect(capped.finish().length).toBe(123);
 });
 
-test('18 組合成 Salsa 正向案例在乾淨（<=10ms）與殘響數拍噪音（<=20ms）下皆高信心對齊', () => {
+// CI --coverage 插樁下合成 18 組多軌音訊會跨過 Bun 預設 5 秒單測上限，拆成乾淨與干擾兩項並明確設定 30s 逾時。
+test('18 組合成 Salsa 乾淨正向案例皆高信心對齊（<=10ms）', () => {
   for (const spec of POSITIVE_CASES) {
     const clean = runPositiveCase(spec, true);
     expect(clean.result.confident, `${spec.id} clean`).toBe(true);
     expect(clean.absErrorMs, `${spec.id} clean error`).toBeLessThanOrEqual(10);
+  }
+}, 30_000);
 
+test('18 組合成 Salsa 殘響數拍噪音正向案例皆高信心對齊（<=20ms）', () => {
+  for (const spec of POSITIVE_CASES) {
     const degraded = runPositiveCase(spec, false);
     expect(degraded.result.confident, `${spec.id} degraded`).toBe(true);
     expect(degraded.result.reason).toBeNull();
     expect(degraded.absErrorMs, `${spec.id} degraded error`).toBeLessThanOrEqual(20);
   }
-});
+}, 30_000);
 
 test('7 組負向誠實拒絕案例達到 0% 假陽性', () => {
   for (const spec of buildNegativeCases()) {
@@ -127,15 +132,14 @@ test('邊界條件：短於 3 秒拒絕、非合約速度拋錯、selfWindowStar
   expect(extractOnsetEnvelope(new Float32Array(FFT_FRAME_SIZE - 1)).envelope.length).toBe(0);
 });
 
+// 直接執行單輪 60s × 120s 壓力對拍並保留 30s 逾時，避免在 --coverage 插樁下重複跑完整套件而超時。
 test('60s 老師 × 120s 自己極限對拍誤差 <= 20ms 且總 TypedArray 記憶體 < 8 MiB', () => {
-  const report = runBenchmarkSuite();
-  expect(report.positivePassed).toBe(18);
-  expect(report.negativeRejected).toBe(7);
-  expect(report.stress60x120.confident).toBe(true);
-  expect(report.stress60x120.absErrorMs).toBeLessThanOrEqual(20);
-  expect(report.stress60x120.totalTypedArrayBytes).toBeLessThan(8 * 1024 * 1024);
+  const stress = runStress60x120(1);
+  expect(stress.confident).toBe(true);
+  expect(stress.absErrorMs).toBeLessThanOrEqual(20);
+  expect(stress.totalTypedArrayBytes).toBeLessThan(8 * 1024 * 1024);
 
   // 另驗證 measureTypedArrayAllocation 確實能捕捉內部 TypedArray 配置
   const probe = measureTypedArrayAllocation(() => new Float32Array(1024));
   expect(probe.allocatedBytes).toBe(4096);
-});
+}, 30_000);

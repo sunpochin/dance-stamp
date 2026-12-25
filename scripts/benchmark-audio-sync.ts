@@ -476,10 +476,8 @@ export function measureTypedArrayAllocation<T>(fn: () => T): { value: T; allocat
   }
 }
 
-export function runBenchmarkSuite() {
-  const positiveResults = POSITIVE_CASES.map(spec => runPositiveCase(spec, false));
-  const negativeResults = buildNegativeCases().map(spec => ({ spec, result: spec.run() }));
-
+// 獨立匯出壓力基準讓單元測試不必重複重跑 18 正例＋7 負例與 5 輪基準熱身，避免 CI 開啟 --coverage 時逾時，同時維持 CLI 報表結構不變。
+export function runStress60x120(iterations = 5) {
   // 壓力基準：60s 老師 × 120s 自己（8kHz mono）
   const ref60 = synthesizeSalsaTrack({ durationSec: MAX_REF_PRACTICE_MS / 1000, bpm: 180, seed: 8801 });
   const self120Raw = synthesizeSalsaTrack({ durationSec: MAX_SELF_WINDOW_MS / 1000, bpm: 180, seed: 8801 });
@@ -493,7 +491,7 @@ export function runBenchmarkSuite() {
   const durationsMs: number[] = [];
   let maxPeakBytes = 0;
   let stressResult: ReturnType<typeof alignAudioPcm> | null = null;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < iterations; i++) {
     const t0 = performance.now();
     const { value, allocatedBytes } = measureTypedArrayAllocation(() =>
       alignAudioPcm({ refPcm: ref60, selfPcm: self120, rate: 1 }),
@@ -505,6 +503,23 @@ export function runBenchmarkSuite() {
   const sortedTimes = [...durationsMs].sort((a, b) => a - b);
   const p50Ms = sortedTimes[Math.floor(sortedTimes.length * 0.5)];
   const p95Ms = sortedTimes[sortedTimes.length - 1];
+
+  return {
+    confident: stressResult?.confident ?? false,
+    offsetMs: stressResult?.offsetMs ?? null,
+    expectedOffsetMs: 15240,
+    absErrorMs: stressResult?.offsetMs == null ? Infinity : Math.abs(stressResult.offsetMs - 15240),
+    p50Ms: Number(p50Ms.toFixed(2)),
+    p95Ms: Number(p95Ms.toFixed(2)),
+    totalTypedArrayBytes: maxPeakBytes,
+    totalTypedArrayMiB: Number((maxPeakBytes / (1024 * 1024)).toFixed(2)),
+  };
+}
+
+export function runBenchmarkSuite() {
+  const positiveResults = POSITIVE_CASES.map(spec => runPositiveCase(spec, false));
+  const negativeResults = buildNegativeCases().map(spec => ({ spec, result: spec.run() }));
+  const stress60x120 = runStress60x120(5);
 
   const errors = positiveResults.map(r => r.absErrorMs).sort((a, b) => a - b);
   const maxAbsErrorMs = errors[errors.length - 1];
@@ -524,16 +539,7 @@ export function runBenchmarkSuite() {
     p95AbsErrorMs,
     negativeRejected,
     negativeTotal: negativeResults.length,
-    stress60x120: {
-      confident: stressResult?.confident ?? false,
-      offsetMs: stressResult?.offsetMs ?? null,
-      expectedOffsetMs: 15240,
-      absErrorMs: stressResult?.offsetMs == null ? Infinity : Math.abs(stressResult.offsetMs - 15240),
-      p50Ms: Number(p50Ms.toFixed(2)),
-      p95Ms: Number(p95Ms.toFixed(2)),
-      totalTypedArrayBytes: maxPeakBytes,
-      totalTypedArrayMiB: Number((maxPeakBytes / (1024 * 1024)).toFixed(2)),
-    },
+    stress60x120,
     positiveDetails: positiveResults.map(r => ({
       id: r.spec.id,
       pitchPreserved: r.spec.pitchPreserved,
