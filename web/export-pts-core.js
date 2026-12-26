@@ -112,7 +112,13 @@ export async function exportPts(request, signal, progress = () => {}) {
           for (let side = 0; side < 2; side++) {
             const item = await next(videoIterators[side]), sample = item.value; if (sample) samples.push(sample);
             const role = side ? 'self' : 'reference', targetTime = frame[role];
-            const lag = validateFrame(sample, targetTime, side ? 1 : recipe.rate);
+            let lag;
+            try { lag = validateFrame(sample, targetTime, side ? 1 : recipe.rate); }
+            catch (error) {
+              // 僅在影格覆蓋拒絕時記錄首錯格位與微縫毫秒，供離線排查真實容器邊界而不影響成功路徑。
+              diagnostics.failedFrame ??= { role, frameIndex: frame.index, targetTime, sampleTimestamp: sample?.timestamp ?? null, sampleDuration: sample?.duration ?? null, gapMs: sample && Number.isFinite(sample.timestamp) && Number.isFinite(sample.duration) ? Math.round((targetTime - (sample.timestamp + sample.duration)) * 1e6) / 1e3 : null };
+              throw error;
+            }
             diagnostics.selectedPresentationLagMs[role] = Math.max(diagnostics.selectedPresentationLagMs[role], lag);
             // 另記合法容差內的容器碎片微縫，供離線排查區分 fMP4 邊界抖動與真掉格。
             const fragmentGapMs = Math.max(0, (targetTime - (sample.timestamp + sample.duration)) * 1000);

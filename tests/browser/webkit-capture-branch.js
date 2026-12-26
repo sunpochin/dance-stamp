@@ -224,11 +224,11 @@ async (page, options) => {
     let observed;
     try { observed = await page.evaluate(() => {
       const a = window.webkitCapture, reference = document.getElementById('reference');
-      let capture = null, diagnosticsReadError = null;
-      // 原產品首guard packet已存於capture；只在失敗後帶走，不增加正式期媒體時鐘讀取。
-      try { capture = JSON.parse(document.getElementById('diagnostics').textContent).capture ?? null; }
+      let capture = null, exportFailure = null, diagnosticsReadError = null;
+      // 原產品首guard packet與匯出首錯已存於diagnostics；只在失敗後帶走，不增加正式期媒體時鐘讀取。
+      try { const diag = JSON.parse(document.getElementById('diagnostics').textContent); capture = diag.capture ?? null; exportFailure = diag.exportFailure ?? null; }
       catch (caught) { diagnosticsReadError = caught.name; }
-      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
+      return { mode: a.mode, status: document.getElementById('status').textContent, capture, exportFailure, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
     }); } catch (observationError) { observed = { observationError: { name: observationError.name, message: observationError.message } }; }
     reportedFailure = new Error(String(error) + '\n錄影分支原生紀錄：' + JSON.stringify(observed), { cause: error });
     throw reportedFailure;
