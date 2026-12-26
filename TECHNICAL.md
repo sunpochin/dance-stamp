@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
+
+技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
+
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
 技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至已併入上游 `main` 的 commit `a35538452662d5e4e7f8645775c78c9208934403`（ReviewLatch PR #4 已合併：新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`、嚴格 HTTP 422 行號回退保護、resolve 狀態確認與 Codex v1 完成摘要解析），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。
