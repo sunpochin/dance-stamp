@@ -7,6 +7,10 @@
 
 技術與取捨：人工提醒是已選的首次試用途徑，網站排程／Push 留待後續評估；同裝置本機延續不新增必要登入或跨裝置同步。既有 #209 雲端封套未包含新提醒與準備進度，文案中的週五不視為重複排程。自評不新增 AI 評分，不從播放或準備點擊推定有跟跳，8 拍由本人選擇且不覆寫完整目標；小起步與原速熟練目標分開，不強制原候選三輪觀察。首次觀察已選收到提醒、實際跟跳及卡點，完整歷史比較仍是後續候選。本人因 Google Calendar 可能太複雜，已選先用 iPhone「提醒事項」試一次，尚未建立排程或操作日曆帳號；Q23 已完成理解核對並授權新聊天實作。通知能力、已選提醒方式與行為研究查證放在同一提案，送達與成效仍須實測；手機型號是本人提供，不當成真機驗收。原七天兩回實驗未執行，不能直接證明舞會準備有效，也不能以舞會用招代計居家回合。本輪交接只補文件，產品實作由新聊天接續，不改 P0 或發布門檻。
 
+**長對話上下文門檻自動交接續跑邊界（[#291](https://github.com/sunpochin/dance-stamp/issues/291)，Refs [#246](https://github.com/sunpochin/dance-stamp/issues/246)，2026-12-26）**：像小幫手一本筆記本寫滿、換下一本空白筆記本時，只要老闆交代的同一件事還沒做完，翻開新本子就直接往下做，不必站在空房間等老闆再喊一次「繼續」；但一遇到合併進 `main`、刪除或正式發布這種要大人簽名的關卡，仍會乖乖停下來請示。
+
+技術決策：在根憲法 [AGENTS.md](AGENTS.md) 第 1 節與 [工作流程](docs/agents/workflow.md#跨聊天交接) 明確區分「未經授權的跨聊天平行派工（禁止）」與「同一已授權任務因上下文達門檻之單線自動續跑（允許，如本機交接工具啟用自動續跑時採 `--automatic --mode continue`）」。排除三個替代方案：（1）維持原條文僅靠本機全域規則覆蓋——跨工具協作或單讀 repo 憲法的 Agent 仍可能因字面歧義退回 `--mode idle` 空等；（2）無條件一律自動續跑——會侵蝕根憲法對合併至 `main`、破壞性命令、發布與連續修正失敗的人工核准閘門；（3）把特定本機外掛或個人目錄寫成專案必備依賴——違反本 repo「新 clone 僅需 Bun、不依賴外部本機設定」的自足原則。本機交接錨點僅作跨會話喚醒快取，正式進度與決策真相仍隨 Git 與 PR 保存。
+
 **P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
 
 技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
