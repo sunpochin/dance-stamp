@@ -1,13 +1,17 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**V1 非產品孤兒檔無損清理驗證（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把教室旁邊沒人用的舊紙箱和實驗道具搬回歷史檔案館，練舞教室本身（`web/`）跟所有安全門鎖（AI harness）一根螺絲都沒動，做出來的網頁檔案跟原本一模一樣大、連指紋都完全相同。
+
+技術決策：為後續 Phase 0a（模型移出 Git）＋ Phase 1（瀏覽器測試表驅動整併）＋ Phase 2（`web/` 宣告式 UI 重構）做低風險前導驗證，先在不碰 `web/`、AI harness 與 `package-web.ts` 33 份授權證據的前提下，以 `git rm` 移除 53 份零產品／零 CI／零 harness 相依的檔案（隔離 R&D 原型 `scripts/qa/ai-native/` 9 檔＋3 支單元測試＋1 份證據檔、27 支未被 `run-app.ts` 或 CI 呼叫的 `tests/browser/` 孤兒檔、11 支無引用頂層 `scripts/` 檔，以及已結束的單一分支工作流 `keyboard-linux-controls.yml` 與其腳本）。取捨：被移除的隔離實驗與診斷腳本仍完整保存於 Git 歷史（commit `633d270`），未動主線產品與 AI harness，可隨時單檔還原；經 `bun run check`、`bun run package:web` 與 `bun run check:package` 驗證，`dist/web` 建置指紋仍維持 `f93e85db5c676d0a`（位元級零變動）。後續步驟依序為 Phase 0a（`.tflite` 改建置期 SHA-256 拉取快取）、Phase 1（其餘 83 支瀏覽器規格整併）與 Phase 2（`web/` 精簡重構）。
+
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
 技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至上游 commit `2248e1848346a93341fba3cac3ed1be278cd2e9e`（新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。
 
 **零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學反解 `drawLayer` 算出「一樣高的疊影」（縮放誤差 `0.00%`、投影誤差 `0.01%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.19 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.8 ms` 即產出通過接地與評分守衛的小抄**與 5 工具深度隔離保全；第三波通過 8 拍精準切片（開跳誤差 `0 ms`）、時間不變手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
 
-技術設計、實測數據、Chrome 探針限制與執行命令見 [三波驗證證據](docs/evidence/ai-native-wave-validations.md) 與 [隔離實驗說明](scripts/qa/ai-native/README.md)；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
+技術設計、實測數據、Chrome 探針限制與執行命令原置於 `docs/evidence/ai-native-wave-validations.md` 與 `scripts/qa/ai-native/README.md`（已於 [#281](https://github.com/sunpochin/dance-stamp/issues/281) V1 封存於 Git 歷史 commit `633d270`）；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
 
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
