@@ -1,7 +1,7 @@
 {
-  "sourceHead": "6113c4c8f60fc0af97e019e20037e94607abf66d",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51905207328",
-  "generatedAt": "2026-12-26T06:14:27.583Z",
+  "sourceHead": "0a3e32b816525d75a24185c96b4bd3c9c01e2806",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51932083899",
+  "generatedAt": "2026-12-26T10:26:37.914Z",
   "scope": "All web/*.js; unit + VM + isolated Chromium; synthetic checks",
   "sourceHashes": {
     "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
@@ -18,7 +18,7 @@
     "web/follow.js": "78e739a7135076ba1dac3d19415be91eacad5f8e2db1e2828a511a1c2038b386",
     "web/google-drive.js": "c8078b7d38d0b82f13cf9b931bc6b18de80635da6e37290c4c1982196c1ad195",
     "web/library.js": "ad329bf5a5bb07cbdcade65f6d1fde1d05a3028122b1282155fa2e209b548593",
-    "web/local-audio.js": "a1d1ca1bc8974bee4564cb816359ba3b2510c82f6c0b5436b5df7c727c3b40d0",
+    "web/local-audio.js": "1d6228a34f4cfd57cce0edff842ac38765177a7eee079fe2b95ec4c2de88180e",
     "web/main.js": "5c3d014594ce2b81a4af972d992ce8b351da46080bbaa604953902967cafb833",
     "web/metronome.js": "c4ee81c0351701215b4162e3df04b201ebc83b1705e19f61955a8ad4cecddf0a",
     "web/offline.js": "84e0032d931798ca571966d94fa6103f2d6c67f271bfb0ae7fe19e780ab0b59a",
@@ -33,16 +33,16 @@
   "scenarios": 83,
   "total": {
     "lines": {
-      "total": 3369,
-      "covered": 3347,
+      "total": 3381,
+      "covered": 3359,
       "skipped": 0,
       "pct": 99.34
     },
     "statements": {
-      "total": 6306,
-      "covered": 5924,
+      "total": 6318,
+      "covered": 5936,
       "skipped": 0,
-      "pct": 93.94
+      "pct": 93.95
     },
     "functions": {
       "total": 1139,
@@ -51,10 +51,10 @@
       "pct": 96.22
     },
     "branches": {
-      "total": 3719,
-      "covered": 3227,
+      "total": 3737,
+      "covered": 3247,
       "skipped": 0,
-      "pct": 86.77
+      "pct": 86.88
     },
     "branchesTrue": {
       "total": 0,
@@ -447,9 +447,9 @@
       },
       "branches": {
         "total": 259,
-        "covered": 217,
+        "covered": 218,
         "skipped": 0,
-        "pct": 83.78
+        "pct": 84.16
       },
       "uncoveredLines": [
         177,
@@ -567,8 +567,8 @@
     },
     "web/local-audio.js": {
       "lines": {
-        "total": 150,
-        "covered": 150,
+        "total": 162,
+        "covered": 162,
         "skipped": 0,
         "pct": 100
       },
@@ -579,16 +579,16 @@
         "pct": 100
       },
       "statements": {
-        "total": 321,
-        "covered": 313,
+        "total": 333,
+        "covered": 325,
         "skipped": 0,
-        "pct": 97.5
+        "pct": 97.59
       },
       "branches": {
-        "total": 191,
-        "covered": 176,
+        "total": 209,
+        "covered": 193,
         "skipped": 0,
-        "pct": 92.14
+        "pct": 92.34
       },
       "uncoveredLines": [],
       "uncoveredFunctions": []
@@ -614,9 +614,9 @@
       },
       "branches": {
         "total": 1453,
-        "covered": 1240,
+        "covered": 1242,
         "skipped": 0,
-        "pct": 85.34
+        "pct": 85.47
       },
       "uncoveredLines": [
         249,
