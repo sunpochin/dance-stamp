@@ -5,8 +5,9 @@ import {
   TARGET_SAMPLE_RATE,
   MAX_REF_PRACTICE_MS,
   MAX_SELF_WINDOW_MS,
-  SYNC_THRESHOLDS,
   createDownsampler,
+  createPacketTimelineFeeder,
+  isPracticeWindowLongEnough,
   alignAudioPcm,
 } from './audio-sync-dsp.js';
 
@@ -16,7 +17,7 @@ let started = false;
  * 以 BlobSource 分塊讀取單支影片的有界時間窗音訊，逐包降採樣至 8kHz 單聲道並即時釋放原生 AudioData。
  * 絕不在記憶體駐留整支影片或 48kHz 全段 PCM，避免 iPhone Safari 發生 Jetsam OOM。
  * @param {Blob} blob
- * @param {{ startSec: number, endSec: number, maxDurationSec: number, role: 'reference' | 'self' }} options
+ * @param {{ startSec: number, endSec: number, maxDurationSec: number, rate?: number, role: 'reference' | 'self' }} options
  * @param {AbortSignal} signal
  * @param {(info: { stage: 'reference' | 'self', fraction: number }) => void} onProgress
  */
@@ -60,7 +61,7 @@ async function extractBoundedMono8k(blob, options, signal, onProgress) {
     const effStart = Math.max(options.startSec, availStart);
     const effEnd = Math.min(options.endSec, availEnd, effStart + options.maxDurationSec);
 
-    if (!Number.isFinite(effStart) || !Number.isFinite(effEnd) || effEnd - effStart < SYNC_THRESHOLDS.minOverlapMs / 1000) {
+    if (!isPracticeWindowLongEnough(effStart, effEnd, options.rate ?? 1)) {
       return { status: /** @type {const} */ ('refused'), reason: /** @type {const} */ ('segment-too-short'), cleanupErrors };
     }
 
@@ -68,8 +69,8 @@ async function extractBoundedMono8k(blob, options, signal, onProgress) {
     const maxSamples = Math.ceil((windowDurationSec + 0.05) * TARGET_SAMPLE_RATE);
     /** @type {ReturnType<typeof createDownsampler> | null} */
     let downsampler = null;
-    /** @type {Float32Array[]} */
-    let planeBuffers = [];
+    /** @type {ReturnType<typeof createPacketTimelineFeeder> | null} */
+    let feeder = null;
     let packetIndex = 0;
 
     const stream = new AudioSampleSink(track).samples(effStart, effEnd);
@@ -81,32 +82,22 @@ async function extractBoundedMono8k(blob, options, signal, onProgress) {
       const sample = item.value;
       try {
         signal.throwIfAborted();
-        if (!downsampler) {
+        if (!downsampler || !feeder) {
           if (!Number.isFinite(sample.sampleRate) || sample.sampleRate < TARGET_SAMPLE_RATE) {
             return { status: /** @type {const} */ ('refused'), reason: /** @type {const} */ ('unsupported-or-cancelled'), cleanupErrors };
           }
           downsampler = createDownsampler(sample.sampleRate, maxSamples);
+          feeder = createPacketTimelineFeeder({
+            effStartSec: effStart,
+            effEndSec: effEnd,
+            sourceRate: sample.sampleRate,
+            downsampler,
+          });
         }
 
-        const channels = sample.numberOfChannels;
-        const frames = sample.numberOfFrames;
-        if (channels > 0 && frames > 0) {
-          const trimStart = Math.max(0, Math.round((effStart - sample.timestamp) * sample.sampleRate));
-          const trimEnd = Math.min(frames, Math.round((effEnd - sample.timestamp) * sample.sampleRate));
-          const copyCount = trimEnd - trimStart;
-          if (copyCount > 0) {
-            if (planeBuffers.length !== channels || planeBuffers[0].length < copyCount) {
-              const allocFrames = Math.max(copyCount, planeBuffers[0]?.length ?? 0);
-              planeBuffers = Array.from({ length: channels }, () => new Float32Array(allocFrames));
-            }
-            const views = [];
-            for (let ch = 0; ch < channels; ch++) {
-              const view = planeBuffers[ch].subarray(0, copyCount);
-              sample.copyTo(view, { planeIndex: ch, format: 'f32-planar', frameOffset: trimStart, frameCount: copyCount });
-              views.push(view);
-            }
-            downsampler.push(views);
-          }
+        const fed = feeder.pushSample(sample);
+        if (!fed.ok) {
+          return { status: /** @type {const} */ ('refused'), reason: fed.reason, cleanupErrors };
         }
 
         packetIndex++;
@@ -120,7 +111,7 @@ async function extractBoundedMono8k(blob, options, signal, onProgress) {
       }
     }
 
-    if (!downsampler) {
+    if (!downsampler || !feeder || feeder.stats().decodedFrames === 0) {
       return { status: /** @type {const} */ ('refused'), reason: /** @type {const} */ ('insufficient-onset-energy'), cleanupErrors };
     }
 
@@ -141,7 +132,7 @@ async function extractBoundedMono8k(blob, options, signal, onProgress) {
   }
 }
 
-self.onmessage = async event => {
+if (typeof self !== 'undefined' && typeof self.postMessage === 'function') self.onmessage = async event => {
   if (started || !event.isTrusted || event.data?.kind !== 'sync' || typeof event.data.id !== 'string') return;
   started = true;
   const { id, request } = event.data;
@@ -172,7 +163,7 @@ self.onmessage = async event => {
 
     const refRes = await extractBoundedMono8k(
       reference,
-      { startSec: refStartSec, endSec: refEndSec, maxDurationSec: refMaxSec, role: 'reference' },
+      { startSec: refStartSec, endSec: refEndSec, maxDurationSec: refMaxSec, rate: recipe.rate, role: 'reference' },
       controller.signal,
       progress => self.postMessage({ id, kind: 'progress', ...progress }),
     );
@@ -205,7 +196,7 @@ self.onmessage = async event => {
 
     const selfRes = await extractBoundedMono8k(
       selfBlob,
-      { startSec: selfStartSec, endSec: selfEndSec, maxDurationSec: selfMaxSec, role: 'self' },
+      { startSec: selfStartSec, endSec: selfEndSec, maxDurationSec: selfMaxSec, rate: 1, role: 'self' },
       controller.signal,
       progress => self.postMessage({ id, kind: 'progress', ...progress }),
     );

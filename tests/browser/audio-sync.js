@@ -33,12 +33,19 @@ async page => {
   assert(await page.locator('#auto-sync').isEnabled(), '雙片就緒後未啟用自動對齊按鈕');
   assert(!await page.locator('#auto-sync-undo').isVisible(), '尚未自動對齊就顯示還原按鈕');
 
+  // 先把共同時間軸拖到中段，確認自動對齊成功 seek 到 0 時也會同步重設 #scrub 為 0。
+  await page.locator('#scrub').fill('3');
+  await page.locator('#scrub').dispatchEvent('change');
+  await idle();
+  assert(Number(await page.locator('#scrub').inputValue()) > 2.5, '前置測試未成功移動 #scrub');
+
   await page.locator('#auto-sync').click();
   await idle();
   const syncedText = await page.locator('#auto-sync-status').textContent();
   assert(syncedText.includes('已依音軌自動對齊起點'), '自動對齊成功未更新狀態：' + syncedText);
   const syncedOffsetSec = Number(await page.locator('#offset').inputValue());
   assert(Math.abs(syncedOffsetSec - 1.25) <= 0.025, `自動對齊誤差超過 25ms：${syncedOffsetSec}`);
+  assert(Number(await page.locator('#scrub').inputValue()) === 0, '自動對齊成功後未重設 #scrub 為 0');
   assert(await page.locator('#auto-sync-undo').isVisible() && await page.locator('#auto-sync-undo').isEnabled(), '自動對齊後未顯示還原按鈕');
 
   const syncedLib = JSON.parse(await read());
@@ -49,6 +56,40 @@ async page => {
   await idle();
   assert(Number(await page.locator('#offset').inputValue()) === 0, '還原原起點未恢復為 0 秒');
   assert(!await page.locator('#auto-sync-undo').isVisible(), '還原後應收起還原按鈕');
+
+  // 負向 0：Worker 回傳高信心結果後，若在套用對齊階段（align）被使用者按下停止，不得覆寫 offset、#scrub 或 IndexedDB 配方。
+  await page.locator('#scrub').fill('2');
+  await page.locator('#scrub').dispatchEvent('change');
+  await idle();
+  const beforeAlignAbort = await read();
+  await page.evaluate(() => {
+    const ref = document.getElementById('reference');
+    const originalAdd = ref.addEventListener.bind(ref);
+    window.__autoSyncAlignHold = { armed: true, reached: false };
+    ref.addEventListener = function (type, listener, options) {
+      if (type === 'seeked' && window.__autoSyncAlignHold.armed) {
+        window.__autoSyncAlignHold.armed = false;
+        window.__autoSyncAlignHold.reached = true;
+        window.__autoSyncAlignHold.release = () => originalAdd(type, listener, options);
+        return;
+      }
+      return originalAdd(type, listener, options);
+    };
+    window.__autoSyncRestoreRefAdd = () => { ref.addEventListener = originalAdd; };
+  });
+  try {
+    await page.locator('#auto-sync').click();
+    await page.waitForFunction(() => window.__autoSyncAlignHold?.reached === true, null, { timeout: 20_000 });
+    await page.waitForFunction(() => document.getElementById('stop').hasAttribute('data-stoppable'));
+    await page.locator('#stop').click();
+    await idle();
+  } finally {
+    await page.evaluate(() => { window.__autoSyncRestoreRefAdd?.(); delete window.__autoSyncAlignHold; delete window.__autoSyncRestoreRefAdd; });
+  }
+  assert(Number(await page.locator('#offset').inputValue()) === 0, '套用對齊途中取消竟覆寫 offset');
+  assert(Math.abs(Number(await page.locator('#scrub').inputValue()) - 2) < 0.05, '套用對齊途中取消竟改動 #scrub');
+  assert(!await page.locator('#auto-sync-undo').isVisible(), '套用對齊途中取消不應顯示還原按鈕');
+  assert(await read() === beforeAlignAbort, '套用對齊途中取消竟改動 IndexedDB 配方');
 
   // 再次自動對齊並輸出真實 VS，作為後續拒絕／取消情境的既有成品保全基準
   await page.locator('#auto-sync').click();

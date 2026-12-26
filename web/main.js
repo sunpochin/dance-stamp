@@ -2072,6 +2072,28 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
     return;
   }
 
+  const previousOffsetInput = $('offset').value;
+  const previousScrubValue = $('scrub').value;
+  const nextValue = recipe({ offsetMs: res.offsetMs });
+  try {
+    // 先對齊再寫入配方，最後同步更新輸入與 #scrub；任一非同步步驟失敗或取消都不會留下半套偏移與缺少復原鈕的狀態。
+    await align(nextValue, 0, signal);
+    await saveCurrentRecipe(nextValue, signal);
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('offset').value = previousOffsetInput;
+    $('scrub').value = previousScrubValue;
+    diagnostics.autoSync = { confident: false, reason: 'unsupported-or-cancelled', offsetMs: null };
+    $('auto-sync-status').textContent = refusalMessage('unsupported-or-cancelled');
+    updateIntersection();
+    updateSourceTimelines();
+    throw error;
+  }
+
+  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 為 0 與對齊起點一致。
+  $('offset').value = (res.offsetMs / 1000).toFixed(3);
+  $('scrub').value = '0';
+  lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
   diagnostics.autoSync = {
     confident: true,
     reason: null,
@@ -2083,14 +2105,8 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
     rate: res.rate,
     elapsedMs: res.diagnostics?.ownerElapsedMs,
   };
-  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表。
-  $('offset').value = (res.offsetMs / 1000).toFixed(3);
-  const nextValue = recipe();
-  await saveCurrentRecipe(nextValue, signal);
-  await align(nextValue, 0, signal);
   updateIntersection();
   updateSourceTimelines();
-  lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
   const message = `已依音軌自動對齊起點為 ${(res.offsetMs / 1000).toFixed(3)} 秒（相關係數 ${res.correlation.toFixed(2)}）；可按播放確認，或點「還原原起點」及 ±10／50 毫秒微調。`;
   $('auto-sync-status').textContent = message;
   status(message);
