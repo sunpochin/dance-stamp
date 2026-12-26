@@ -1,9 +1,9 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-**P1-B 雲端多段練習譜系隔離與本機暫存容錯（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像幫同一支老師影片的不同次練習各放一本獨立筆記本，以前只記老師影片編號，錄第二段時會蓋掉第一段的雲端版本紀錄；另外如果瀏覽器暫存裡有一筆文字不小心壞掉，整個雲端清單就會打不開。現在每次練習各自記錄自己的版本樹，遇到壞掉的暫存紀錄也會安全跳過不崩潰。
+**P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
 
-技術決策：在 [cloud-practice-ui.js](web/cloud-practice-ui.js) 抽出 `practiceBindingKey(account, rootId, videoId, takeId)`、`readPracticeBinding` 與 `parseStoredJson`；寫入綁定鍵改為納入 `takeId`（`dance-stamp-cloud-binding:${account}:${rootId}:${videoId}:${takeId}`），避免同一 `videoId` 的多個練習段（`take`）互相覆寫 `dataset`/`parent`/`mapping` 譜系；讀取時保留舊版 `videoId` 單鍵相容回退，但僅在舊 `mapping.takes` 值明確包含同一 `takeId` 時才沿用，防止新 take 誤掛舊譜系。同步於 [cloud-practice-ui.js](web/cloud-practice-ui.js) 與 [cloud-share-ui.js](web/cloud-share-ui.js) 將全部裸 `JSON.parse(localStorage.getItem(...))` 改為 `parseStoredJson`（對齊 `cloud-ui.js` 既有容錯）。明確保留 [google-drive.js](web/google-drive.js)／[cloud-sharing.js](web/cloud-sharing.js) 上傳後分塊讀回校驗（`download` + `chunkHashes`），不改為僅信任伺服器回傳 `sha256Checksum`。回歸測試補於 [cloudUiStorage.test.ts](tests/unit/cloudUiStorage.test.ts)；真實 Google Drive OAuth 與跨裝置實測仍標記未驗證。
+技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
 
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
@@ -12,6 +12,10 @@
 **零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學反解 `drawLayer` 算出「一樣高的疊影」（縮放誤差 `0.00%`、投影誤差 `0.01%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.19 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.8 ms` 即產出通過接地與評分守衛的小抄**與 5 工具深度隔離保全；第三波通過 8 拍精準切片（開跳誤差 `0 ms`）、時間不變手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
 
 技術設計、實測數據、Chrome 探針限制與執行命令見 [三波驗證證據](docs/evidence/ai-native-wave-validations.md) 與 [隔離實驗說明](scripts/qa/ai-native/README.md)；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
+
+**AI-Native MVE-1 音訊自動對時與 MVE-2 骨架／解碼基準（#269）**：先用隔離開發實驗驗證兩個提效槓桿，不改動 `web/` 產品碼。白話說，MVE-1 讓電腦在 25 毫秒內比對兩片聲音自動找起點與速度；MVE-2 把跳轉抓圖換成連續解碼並改用 33 點人體骨架，60 秒分析從 32.96 秒降到 6.33 秒（快 5.21×），10 秒離線裁切匯出只要 0.85 秒（快 11.71×）。
+
+技術設計、實測數字、工具入口與真實舞片 Kill 條件見 [MVE 基準證據](docs/evidence/ai-native-mve-benchmarks.md) 與 [執行說明](scripts/qa/ai-mve/README.md)；目前僅通過合成基準，待本機實拍驗證後才決定是否接入產品。
 
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
@@ -22,6 +26,10 @@
 同日使用者已要求新聊天開始實作，接手入口見[repo 內交接](docs/CLOUD_SYNC_SHARING.md#10-實作交接2026-11-02)。規劃、決策與驗證摘要須隨 Git 保存的原則已納入根憲法，具體寫法見[交接流程](docs/agents/workflow.md#跨聊天交接)；聊天只提供導航，避免換聊天後失去進度或另生衝突規格。
 
 技術決策：靜態 Web 先用 GIS OAuth token model／後續 Dropbox PKCE 直接連接個人空間，區分身分登入、檔案授權與同步；首版不建自有帳號後端。先以選定資料、不可覆寫快照及明確衝突選擇完成手動接續，再評估前景自動同步。分享只對獨立成品副本建立供應商唯讀連結，匿名觀看先用供應商頁面。排除整庫默默上傳、單檔最後寫入覆蓋、公開私人同步根目錄及將分享頁假當媒體 CDN。權限、資料封套、失敗保全、成本與驗收只在上述文件維護；既有本機交換格式維持相容，新增雲端 runtime 與未驗證界線見該文件第 11 節。
+
+**P1-B 雲端多段練習譜系隔離與本機暫存容錯（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像幫同一支老師影片的不同次練習各放一本獨立筆記本，以前只記老師影片編號，錄第二段時會蓋掉第一段的雲端版本紀錄；另外如果瀏覽器暫存裡有一筆文字不小心壞掉，整個雲端清單就會打不開。現在每次練習各自記錄自己的版本樹，遇到壞掉的暫存紀錄也會安全跳過不崩潰。
+
+技術決策：在 [cloud-practice-ui.js](web/cloud-practice-ui.js) 抽出 `practiceBindingKey(account, rootId, videoId, takeId)`、`readPracticeBinding` 與 `parseStoredJson`；寫入綁定鍵改為納入 `takeId`（`dance-stamp-cloud-binding:${account}:${rootId}:${videoId}:${takeId}`），避免同一 `videoId` 的多個練習段（`take`）互相覆寫 `dataset`/`parent`/`mapping` 譜系；讀取時保留舊版 `videoId` 單鍵相容回退，但僅在舊 `mapping.takes` 值明確包含同一 `takeId` 時才沿用，防止新 take 誤掛舊譜系。同步於 [cloud-practice-ui.js](web/cloud-practice-ui.js) 與 [cloud-share-ui.js](web/cloud-share-ui.js) 將全部裸 `JSON.parse(localStorage.getItem(...))` 改為 `parseStoredJson`（對齊 `cloud-ui.js` 既有容錯）。明確保留 [google-drive.js](web/google-drive.js)／[cloud-sharing.js](web/cloud-sharing.js) 上傳後分塊讀回校驗（`download` + `chunkHashes`），不改為僅信任伺服器回傳 `sha256Checksum`。回歸測試補於 [cloudUiStorage.test.ts](tests/unit/cloudUiStorage.test.ts)；真實 Google Drive OAuth 與跨裝置實測仍標記未驗證。
 
 #11／#229 的共用影格 renderer（2026-11-03）：像把排照片的規則留在同一張桌子上，現在的影片畫面仍照原樣排成左右或疊影；未來的解碼照片可用同一張桌子，不必重寫鏡像、人物裁切與文字。此輪只抽取畫圖程式，沒有接入 WebCodecs／Worker，沒有修好 Safari 聲畫失步，也未改預覽／匯出的時間、PCM、Recorder、取消、保存與原品質護欄。
 
