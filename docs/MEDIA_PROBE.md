@@ -61,21 +61,25 @@ playwright-cli --session dance-check run-code --filename tests/browser/video-pic
 playwright-cli --session dance-check run-code --filename tests/browser/video-roles.js
 playwright-cli --session dance-check run-code --filename tests/browser/review-recovery.js
 playwright-cli --session dance-check run-code --filename tests/browser/existing-comparison.js
-playwright-cli --session dance-check run-code --filename tests/browser/comparison-recovery.js
-playwright-cli --session dance-check run-code --filename tests/browser/comparison-capture-fallback.js
 playwright-cli --session dance-check run-code --filename tests/browser/comparison-appearance.js
-playwright-cli --session dance-check run-code --filename tests/browser/comparison-save-failure.js
 playwright-cli --session dance-markers open http://127.0.0.1:4174 --config output/media-probe/browser.json
 playwright-cli --session dance-markers run-code --filename tests/browser/markers.js
+```
+
+其中原 `comparison-recovery`、`comparison-capture-fallback` 與 `comparison-save-failure` 已整併為共用 ESM 套件 `tests/browser/comparison-resilience.js`（白話說，像把三張各自抄滿前置步驟的檢查表收成同一本冊子的三個模式），請改以 `run-app.ts` 依序執行；執行 `comparison-recovery` 前須在同一輪先跑 `existing-comparison` 以產出 `existing-backup.json`：
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts existing-comparison comparison-recovery comparison-capture-fallback comparison-save-failure
 ```
 
 分別驗證 15 秒 capture→export／取消、筆記／缺片／副本／revision／模擬 quota／離線、20 次循環／晚到權限釋放／入口白名單，以及合成後練習音訊恢復、換片前保護標記草稿、取消後清除編輯、自拍替換失敗／取消後配方與輸出仍可保存。修改後重新開隔離 session，避免既有離線快取仍用舊版；不自動安裝 CLI 或瀏覽器。
 
 `video-picker.js` 在自己的乾淨 context 從零筆記驗證影片庫按鈕，滑鼠／Enter 必須開啟示範影片的原生 file input，而非 JSON 欄位；實播合成 MP4／MOV、空選取與壞檔保留、重試、JSON 重匯及人工確認重連。另驗證次要筆記工具預設收起、鍵盤展開後可備份／分享／預覽刪除，取消保留資料。它驗證瀏覽器的 filechooser 事件及 accept，不能代替作業系統選檔視窗或 HEVC／HDR 真片驗收。
 
-`existing-comparison` 至 `comparison-appearance` 四組驗證既有雙片不用相機、選起點／鏡像／暫停拖曳／成檔、備份在全新 context 還原、兩側重連、明確保存、quota 原子回滾、真實分頁衝突，以及影格 callback／stream 清理。`comparison-recovery.js` 需先由 `existing-comparison.js` 下載備份；四種鏡像組合另以合成色條像素確認。
+`existing-comparison` 至 `comparison-appearance` 涵蓋既有雙片不用相機、選起點／鏡像／暫停拖曳／成檔、備份在全新 context 還原（`tests/browser/comparison-resilience.js` 的 `recovery` 模式）、兩側重連、明確保存、quota 原子回滾、真實分頁衝突，以及影格 callback／stream 清理（`capture-fallback` 模式）。`comparison-recovery` 需先在同一輪由 `existing-comparison` 下載 `existing-backup.json` 備份；四種鏡像組合另以合成色條像素確認。
 
-`comparison-save-failure.js` 另在三個乾淨 context 注入比較設定的 metadata quota、seek 失敗及真實雙分頁 revision 衝突；不重載、不再改設定就下載備份與原片。故障解除後可保存副本、重試匯出及換片，真實 revision 衝突仍拒絕寫入並保留較新資料。
+`tests/browser/comparison-resilience.js` 的 `save-failure` 模式另在三個乾淨 context 注入比較設定的 metadata quota、seek 失敗及真實雙分頁 revision 衝突；不重載、不再改設定就下載備份與原片。故障解除後可保存副本、重試匯出及換片，真實 revision 衝突仍拒絕寫入並保留較新資料。
 
 完整既有雙片矩陣另開乾淨 session，保持前景；需約 15 分鐘。`output/comparison/` 已有同名下載時先自行保留到其他 ignored 目錄，避免混用舊成檔：
 
@@ -217,7 +221,14 @@ playwright-cli --session dance-file run-code "async page => { const play = $(cat
 
 ### #12 備份與缺片恢復
 
-先備妥既有 `output/media-probe/`、`output/comparison/` 合成測片。新隔離 session 依序執行 `backup-conflicts.js`、`backup-recovery.js`、`backup-keyboard.js`；第一支會實際下載 JSON 與單一 VS，第二支用該檔在全新 context 還原並重連 reference／take／VS，不清除既有資料。三支均用既有 CLI `run-code --filename tests/browser/…js`，檢查真正的 `### Result`，不能只看退出碼。
+白話說明：原本分散在三個檔案的備份檢查已收編進同一本工具書 `tests/browser/backup-suite.js`（依序執行 `conflicts`、`recovery`、`keyboard` 三種模式），由測試啟動器一次準備好素材並依序跑完，前面先匯出備份檔，後面立刻用這份剛做好的備份檔測試還原與鍵盤操作。
+
+技術做法：先準備合成測片與執行整合後的 ESM 套件 `tests/browser/backup-suite.js`（透過 `run-app.ts` 依序呼叫 `backup-conflicts`、`backup-recovery`、`backup-keyboard`）。第一段 `conflicts` 會先建立合成標記並實際下載 `output/media-probe/backup12-original.json` 與 `output/media-probe/backup12-generated-vs.mp4`；接續的 `recovery` 再於全新 context 讀回該備份檔並重連 reference／take／VS，不清除既有資料；最後 `keyboard` 驗證 modal 焦點、鍵盤操作與窄版配置。直接於 repo 根目錄執行：
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts backup-conflicts backup-recovery backup-keyboard
+```
 
 `backup-drill.js` 補共用恢復演練的完整數量：三份影片筆記、十標記、兩 take／recipe、一個真正合成的 VS，共六份媒體描述。先以 FFmpeg 建立三支六秒合成片（目的檔存在會拒絕覆寫）：
 
@@ -401,7 +412,7 @@ matrix 為三速度 × 15／30／60 秒；stability 為同 session／同資料�
 
 ## 匯出準備與來源歸屬
 
-新隔離 session 執行 `export-ready.js`，只選合成既有雙片並停用相機 API。原生影格通知刻意暫不交付時不可先建立編碼器，取消須撤銷等待且保留上次輸出；同頁重試真正成檔下載，準備及正式播放各自拒絕時也保留舊片、配方並釋放串流。`comparison-capture-fallback.js` 另驗沒有手動 canvas requestFrame 的既有備援。
+新隔離 session 執行 `export-ready.js`，只選合成既有雙片並停用相機 API。原生影格通知刻意暫不交付時不可先建立編碼器，取消須撤銷等待且保留上次輸出；同頁重試真正成檔下載，準備及正式播放各自拒絕時也保留舊片、配方並釋放串流。沒有手動 canvas `requestFrame` 的既有備援已整併至 `tests/browser/comparison-resilience.js`（`capture-fallback` 模式），可用 `bun --no-env-file tests/app-coverage/run-app.ts comparison-capture-fallback` 單獨重跑。
 
 `run-media-feasibility.py` 預設拒絕未提交來源。只有有界實驗才加 `--allow-dirty`，原品質檢查仍全部執行，raw JSON 記 sourceDirty；true 不能宣告該 Git head 正式通過。正式候選應先完成原 check／commit／push，再以乾淨來源和新 label 重跑，不覆寫實驗或失敗報告。
 
