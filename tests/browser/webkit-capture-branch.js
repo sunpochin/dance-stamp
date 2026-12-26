@@ -12,8 +12,46 @@ async (page, options) => {
   await page.locator('#end').fill('7.5'); await page.locator('#end').dispatchEvent('change'); await idle();
   await page.locator('#rate').selectOption('0.5'); await idle();
   await page.evaluate(async () => {
-    const a = window.webkitCapture = { mode: '', streams: [], recorders: [], nodes: [], gains: [], contexts: [], held: [], requests: [], cancelled: [], timers: [], revoked: [], blobs: new Map(), restore: [] };
+    const a = window.webkitCapture = { mode: '', streams: [], recorders: [], nodes: [], gains: [], contexts: [], held: [], requests: [], cancelled: [], timers: [], revoked: [], blobs: new Map(), restore: [], referenceTrace: { events: [], ticks: [] } };
     const wrap = (target, key, make) => { const original = target[key]; target[key] = make(original); a.restore.push(() => { target[key] = original; }); };
+    // 只在 native-audio-interrupt 記錄有界事件與影格時鐘，失敗時才序列化，不影響成功路徑與產品程式。
+    const refEl = document.getElementById('reference');
+    const nativeRVFC = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    const nativeCancelRVFC = HTMLVideoElement.prototype.cancelVideoFrameCallback;
+    let traceFrameId = null, traceActive = false;
+    const stopTraceFrames = () => { traceActive = false; if (traceFrameId !== null && nativeCancelRVFC) { try { nativeCancelRVFC.call(refEl, traceFrameId); } catch {} traceFrameId = null; } };
+    const sampleTrace = (kind, frameMeta) => {
+      if (a.mode !== 'native-audio-interrupt') return;
+      const ctx = a.contexts[0]?.context;
+      let audT = null, outCtx = null, outPerf = null;
+      try { if (ctx) { audT = ctx.currentTime; const ts = ctx.getOutputTimestamp?.(); outCtx = ts?.contextTime ?? null; outPerf = ts?.performanceTime ?? null; } } catch {}
+      const q = refEl.getVideoPlaybackQuality?.();
+      const row = { at: Math.round(performance.now() * 10) / 10, kind, refT: Math.round(refEl.currentTime * 1e6) / 1e6, rate: refEl.playbackRate, rs: refEl.readyState, audT: audT === null ? null : Math.round(audT * 1e6) / 1e6, outCtx: outCtx === null ? null : Math.round(outCtx * 1e6) / 1e6, outPerf: outPerf === null ? null : Math.round(outPerf * 10) / 10, dropped: q?.droppedVideoFrames ?? null, total: q?.totalVideoFrames ?? null };
+      if (frameMeta) { row.mediaTime = Math.round(frameMeta.mediaTime * 1e6) / 1e6; row.presented = frameMeta.presentedFrames; }
+      const target = frameMeta ? a.referenceTrace.ticks : a.referenceTrace.events;
+      if (target.length < 48) target.push(row);
+    };
+    const pumpTraceFrames = () => {
+      if (!traceActive || !nativeRVFC || a.referenceTrace.ticks.length >= 48) { traceFrameId = null; return; }
+      traceFrameId = nativeRVFC.call(refEl, (_now, meta) => {
+        traceFrameId = null;
+        if (!traceActive) return;
+        sampleTrace('rvfc', meta);
+        pumpTraceFrames();
+      });
+    };
+    const traceListeners = [];
+    for (const type of ['play', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'pause', 'ratechange', 'timeupdate']) {
+      const fn = () => {
+        if (a.mode !== 'native-audio-interrupt') return;
+        sampleTrace(type, null);
+        if (type === 'play' && refEl.playbackRate < 1 && !traceActive) { traceActive = true; pumpTraceFrames(); }
+        if (type === 'pause') stopTraceFrames();
+      };
+      refEl.addEventListener(type, fn);
+      traceListeners.push([type, fn]);
+    }
+    a.restore.push(() => { stopTraceFrames(); for (const [type, fn] of traceListeners) refEl.removeEventListener(type, fn); });
     // 只留固定小批次API動作；滿額照記drop，不從缺列推沒有呼叫／沒有影響。
     a.audioStateLedger = { limit: 32, calls: 0, dropped: 0, observationErrors: 0, rows: [] };
     a.recorderOwners = new Map(); a.audioInterruptControl = null;
@@ -207,7 +245,8 @@ async (page, options) => {
       // 原產品首guard packet已存於capture；只在失敗後帶走，不增加正式期媒體時鐘讀取。
       try { capture = JSON.parse(document.getElementById('diagnostics').textContent).capture ?? null; }
       catch (caught) { diagnosticsReadError = caught.name; }
-      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
+      const rect = reference.getBoundingClientRect();
+      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, referenceTrace: a.referenceTrace, env: { cores: navigator.hardwareConcurrency ?? null, refRect: { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: Math.round(rect.height), innerHeight: window.innerHeight } }, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
     }); } catch (observationError) { observed = { observationError: { name: observationError.name, message: observationError.message } }; }
     reportedFailure = new Error(String(error) + '\n錄影分支原生紀錄：' + JSON.stringify(observed), { cause: error });
     throw reportedFailure;
