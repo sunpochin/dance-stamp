@@ -580,6 +580,10 @@ PR #84 的獨立續審另重現新 QA runner 的兩個收尾缺陷：launch 已�
 
 2026-10-31（#103）：連按「重新檢查」時，以最後一輪的離線結論為準；像先後問兩次門是否鎖好，遲來的舊答案不能蓋掉較新的檢查。啟動、worker 事件與手動重查共用 `refresh` 的遞增序號，在容量前置、原生回覆及錯誤後核對當前輪次。舊通道仍照原五秒期限清理，不序列化而阻擋新檢查，不另設版號或更改 worker／快取／資料格式；建置仍依內容產生新指紋。修正前的誤報、真正 MessageChannel 逾時、原生 SW 回覆與資料保全證據見 [離線回覆順序](docs/evidence/issue-103-offline-status-order.md)。
 
+**P2 Service Worker 增量雜湊複用與子路徑 scope 相容（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像搬新家時如果大箱子裡的東西沒變、外箱上的安全封條規則也一樣，核對條碼相符就直接搬過去，不必整箱重買一份。以前只要網站改了一行字，離線更新就會把約 31 MB 的 AI 模型與 WASM 全部重抓一次；現在新版安裝時會先比對舊快取裡相同檔案的 SHA-256 指紋與最新安全標頭，全部相符就直接複用、有改才重抓，同時讓 `sw.js` 本身支援子路徑 scope 映射與快取隔離。
+
+技術決策：在 [sw.js](web/sw.js) 的 `install` 流程新增 `reuseVerified(path, previousCaches, freshPolicyHeaders)`：依新到舊掃描同一 scope 前綴（根目錄維持 `dance-stamp-web-`，非根子路徑使用 `dance-stamp-web:${encodeURIComponent(prefix)}:` 避免同源多部署互相覆寫或於 `activate` 前綴誤刪）之舊快取（單一快取開啟失敗時個別略過，不碰無關快取），**僅針對純二進位大型模型／WASM（`.wasm`、`.tflite`）**，且同時滿足（1）舊快取實際 bytes 通過新版 manifest 的 `SHA-256` 驗證、（2）`.wasm` 具備 `Content-Type: application/wasm`、（3）非實體政策標頭與本輪首筆新鮮網路回應（`freshPolicyHeaders`）完全一致時才複用寫入新快取；一旦 `pagesHeaders` 更新或為 HTML／JS／CSS／MD 資源則一律重抓，保留「安裝不自動 `skipWaiting`、任一失敗整批刪除候選快取並保留舊快取」原不變量。另以 `scopePrefix()`、`resolveAsset()`、`manifestPath()` 依 `worker.registration?.scope` 動態對應根目錄或子路徑資源（此 PR 僅使 `web/sw.js` 本身具備子路徑 scope 感知；HTML／`offline.js`／Worker 等前端入口之根路徑引用仍待後續子路徑路由專票一併改為相對基底路徑）。新增獨立單元回歸 [swIncremental.test.ts](tests/unit/swIncremental.test.ts)（保留 `offlineCache.test.ts` 原樣）；真實子路徑靜態站與實體手機離線更新仍標記未驗證。
+
 ### 不需人工版號的自動更新檢查（2026-10-30，#13）
 
 沿用家見路正式 Web 的檢查時機：註冊成功後立即、`visibilitychange`、`pageshow`、`online`，以及前景在線每 15 分鐘呼叫 `registration.update()`。背景／離線略過自動檢查；同一輪尚未完成時不重入，失敗保留目前版本，下次事件或手動按鈕可重試。只在正式 SW 註冊成功後掛排程；本機即時更新模式及不支援 SW 的環境維持原入口。
