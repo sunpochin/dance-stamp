@@ -1,5 +1,6 @@
 /* 檔案用途：明確選定成品、預覽確認公開及停止連結。所在層：Web 分享介面。主要關聯：cloud-sharing.js、cloud-ui.js、follow-ui.js。 */
 import { prepareVideoShare, publishVideoShare, videoShareState, stopVideoShare, listVideoShares } from './cloud-sharing.js';
+import { parseStoredJson } from './cloud-practice-ui.js';
 import { extension } from './recorder.js';
 export function createCloudShareUI({ drive, run, message, hooks }) {
   const $ = id => /** @type {any} */ (document.getElementById(id));
@@ -47,8 +48,8 @@ export function createCloudShareUI({ drive, run, message, hooks }) {
     const rows = await listVideoShares(drive, signal), select = $('cloud-shares'), known = new Map(rows.map(row => [row.id, row]));
     // 遠端尚未完成的本機工作也列出；不把 404 當成可悄悄再開新副本。
     for (const key of Object.keys(localStorage).filter(key => key.startsWith(prefix()))) {
-      const local = JSON.parse(localStorage.getItem(key) || 'null');
-      if (local?.account === drive.binding()) known.set(local.id, { ...known.get(local.id), ...local });
+      const local = parseStoredJson(localStorage.getItem(key));
+      if (local?.account === drive.binding() && typeof local.id === 'string') known.set(local.id, { ...known.get(local.id), ...local });
     }
     select.replaceChildren(new Option('請選擇成品副本', ''));
     for (const row of known.values()) { select.add(new Option(`${row.name} · ${row.id.slice(-8)}`, row.id)); }

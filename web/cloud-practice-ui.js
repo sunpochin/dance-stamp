@@ -2,13 +2,35 @@
 import { selectedPractice, prepareSnapshot, saveSnapshot, listSnapshots, snapshotBranches } from './cloud-snapshot.js';
 import { chunkHashes } from './google-drive.js';
 import { saveCloudWork, readCloudWork } from './storage.js';
+
+/** @param {string | null} raw */
+export function parseStoredJson(raw) {
+  if (!raw) return undefined;
+  // 單筆損壞的本機暫存紀錄不得讓整個雲端清單、重試或預覽崩潰。
+  try { const parsed = JSON.parse(raw); return parsed && typeof parsed === 'object' ? parsed : undefined; }
+  catch { return undefined; }
+}
+/** @param {string} account @param {string} rootId @param {string} videoId @param {string} [takeId] */
+export function practiceBindingKey(account, rootId, videoId, takeId) {
+  // 同一支示範影片可能有多段練習（take）；納入 takeId 隔離各自快照譜系，避免新練習段覆寫舊段。
+  return takeId ? `dance-stamp-cloud-binding:${account}:${rootId}:${videoId}:${takeId}` : `dance-stamp-cloud-binding:${account}:${rootId}:${videoId}`;
+}
+/** @param {Pick<Storage, 'getItem'>} storage @param {string} account @param {string} rootId @param {string} videoId @param {string} takeId */
+export function readPracticeBinding(storage, account, rootId, videoId, takeId) {
+  const exact = parseStoredJson(storage.getItem(practiceBindingKey(account, rootId, videoId, takeId)));
+  if (exact) return exact;
+  // 相容舊版單鍵（僅 videoId）：僅當舊 mapping 的 takes 明確包含同一個 takeId 時才沿用，不誤掛到其他練習段。
+  const legacy = parseStoredJson(storage.getItem(practiceBindingKey(account, rootId, videoId)));
+  const mappedTakes = legacy?.mapping?.takes;
+  if (mappedTakes && typeof mappedTakes === 'object' && Object.values(mappedTakes).includes(takeId)) return legacy;
+  return undefined;
+}
 export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
   const $ = id => /** @type {any} */ (document.getElementById(id));
-  const bindingKey = video => `dance-stamp-cloud-binding:${drive.binding()}:${root()}:${video}`;
   const jobPrefix = () => `dance-stamp-cloud-job:${drive.binding()}:${root()}:`;
   let draft, incoming, restoredTake, urls = [], snapshots = [];
-  function binding(video) { const raw = localStorage.getItem(bindingKey(video)); return raw ? JSON.parse(raw) : undefined; }
-  function setBinding(video, value) { localStorage.setItem(bindingKey(video), JSON.stringify(value)); }
+  function binding(video, take) { return readPracticeBinding(localStorage, drive.binding(), root(), video, take); }
+  function setBinding(video, take, value) { localStorage.setItem(practiceBindingKey(drive.binding(), root(), video, take), JSON.stringify(value)); }
   function pause() { for (const video of $('cloud-media-preview').querySelectorAll('video')) video.pause(); }
   function clearMedia() { pause(); for (const video of $('cloud-media-preview').querySelectorAll('video')) { video.removeAttribute('src'); video.load(); } for (const url of urls) URL.revokeObjectURL(url); urls = []; $('cloud-media-preview').replaceChildren(); }
   function clearIncoming() {
@@ -34,11 +56,11 @@ export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
   function selected(id) { return new Set([...$(id).querySelectorAll('input:checked')].map(el => el.value)); }
   function progress(done, total) { message(`傳輸／核對 ${Math.round(done / total * 100)}%；目前這個檔案未核對完成前不標成功。`); }
   $('cloud-preview-practice').addEventListener('click', () => run(async signal => {
-    const selection = await hooks.selection(signal), previous = binding(selection.videoId);
+    const selection = await hooks.selection(signal), previous = binding(selection.videoId, selection.takeId);
     const data = selectedPractice(selection.data, selection.videoId, selection.takeId, $('cloud-notes').checked, previous), files = new Map();
     const mapping = previous?.mapping?.assets || {};
     for (const asset of data.assets) { const id = mapping[asset.id] || asset.id, file = await hooks.media(id); if (file) files.set(id, file); }
-    drive.binding(); draft = { data, files, previous, mapping, revision: selection.revision, videoId: selection.videoId, account: drive.binding(), root: root() };
+    drive.binding(); draft = { data, files, previous, mapping, revision: selection.revision, videoId: selection.videoId, takeId: selection.takeId, account: drive.binding(), root: root() };
     choices($('cloud-local-assets'), data.assets.map(a => ({ ...a, id: mapping[a.id] || a.id })), a => files.has(a.id));
     $('cloud-save-confirm').checked = false;
     $('cloud-practice-preview').textContent = JSON.stringify(data, null, 2);
@@ -55,7 +77,7 @@ export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
     localStorage.setItem(key, JSON.stringify({ state: 'pending', title: draft.data.videos[0].title, videoId: draft.videoId }));
     await saveSnapshot(drive, work, id => draft.files.get(id), signal, progress);
     const mapping = draft.previous?.mapping || Object.fromEntries(['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves'].map(t => [t, Object.fromEntries(draft.data[t].map(row => [row.id, row.id]))]));
-    setBinding(draft.videoId, { dataset: work.envelope.dataset, parent: work.envelope.snapshot, sourceLibraryId: work.envelope.data.sourceLibraryId, mapping });
+    setBinding(draft.videoId, draft.takeId, { dataset: work.envelope.dataset, parent: work.envelope.snapshot, sourceLibraryId: work.envelope.data.sourceLibraryId, mapping });
     localStorage.setItem(key, JSON.stringify({ state: 'saved', title: draft.data.videos[0].title, videoId: draft.videoId }));
     draft = undefined; $('cloud-save-confirm').checked = false;
     message('選定練習已保存為新的完整快照，媒體已全部核對。未選影片仍需重連；請讀取版本清單檢查是否有分支。');
@@ -63,12 +85,12 @@ export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
   $('cloud-list-jobs').addEventListener('click', () => {
     try {
       const prefix = jobPrefix(), select = $('cloud-jobs'); select.replaceChildren();
-      for (const key of Object.keys(localStorage).filter(k => k.startsWith(prefix))) { const value = JSON.parse(localStorage.getItem(key) || 'null'); if (value) select.add(new Option(`${value.state === 'saved' ? '已保存，可再核對' : '待傳／結果待確認'} · ${value.title} · ${key.slice(-8)}`, key.slice(prefix.length))); }
+      for (const key of Object.keys(localStorage).filter(k => k.startsWith(prefix))) { const value = parseStoredJson(localStorage.getItem(key)); if (value?.title) select.add(new Option(`${value.state === 'saved' ? '已保存，可再核對' : '待傳／結果待確認'} · ${value.title} · ${key.slice(-8)}`, key.slice(prefix.length))); }
       message('工作僅屬於目前帳號及位置；重試不自動改傳其他帳號。關頁後失效原片可在下方重新選取。');
     } catch (error) { message(error instanceof Error ? error.message : '無法讀取待傳工作。'); }
   });
   $('cloud-retry-job').addEventListener('click', () => run(async signal => {
-    const id = $('cloud-jobs').value, work = await readCloudWork(id), key = jobPrefix() + id, summary = JSON.parse(localStorage.getItem(key) || 'null');
+    const id = $('cloud-jobs').value, work = await readCloudWork(id), key = jobPrefix() + id, summary = parseStoredJson(localStorage.getItem(key));
     if (!work || !summary || work.envelope.root !== root()) throw new Error('請先選擇這個帳號的保存工作。');
     drive.checkAccount(work.envelope.account);
     const candidates = [...($('cloud-retry-files').files || [])], chosen = new Map();
@@ -124,8 +146,9 @@ export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
     }
     await hooks.applyImport(incoming.plan, incoming.revision, changes, signal);
     const videoId = incoming.plan.mapping.videos[incoming.value.data.videos[0].id];
-    setBinding(videoId, { dataset: incoming.value.dataset, parent: incoming.value.snapshot, sourceLibraryId: incoming.value.data.sourceLibraryId, mapping: incoming.plan.mapping });
-    restoredTake = incoming.plan.mapping.takes[incoming.value.data.takes[0].id]; incoming = undefined; clearMedia(); $('cloud-restore-confirm').checked = false;
+    restoredTake = incoming.plan.mapping.takes[incoming.value.data.takes[0].id];
+    setBinding(videoId, restoredTake, { dataset: incoming.value.dataset, parent: incoming.value.snapshot, sourceLibraryId: incoming.value.data.sourceLibraryId, mapping: incoming.plan.mapping });
+    incoming = undefined; clearMedia(); $('cloud-restore-confirm').checked = false;
     message('已原子保存所選版本與影片，舊資料保留。可按「開啟這份比較」；未下載的原片仍需重連。');
   }));
   $('cloud-open-restored').addEventListener('click', () => run(async signal => {
