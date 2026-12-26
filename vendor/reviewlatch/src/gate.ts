@@ -15,20 +15,72 @@ export type Decision = { ready: boolean; reasons: Reason[]; reviewers: string[] 
 export function reviewedCommit(body: string): string | null {
   return /\*\*Reviewed commit:\*\*\s*`([0-9a-f]{7,40})`/i.exec(body)?.[1]?.toLowerCase() ?? null;
 }
+
+const CODEX_SUMMARY_MARKER = '<!-- codex-pull-request-review-summary -->';
+const CODEX_SUMMARY_STATE_PATTERN = /^<!-- codex-review-state:v1 (\{[^\n]+\}) -->$/gm;
+const CODEX_USAGE_LIMIT_PATTERN = /reached your Codex usage limits/i;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validIsoTime(value: string | undefined): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)) return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? new Date(time).toISOString() : null;
+}
+
+export function isCodexSummary(body: string): boolean {
+  return body.includes('codex-pull-request-review-summary') || body.includes('codex-review-state:');
+}
+
+// 嚴格驗證 Codex v1 結構化摘要與 Code Review 列，未知格式、執行中、仍有未解決意見或用量受限時一律回傳 null（fail closed）。
+export function completedCodexSummary(body: string): { sha: string; at: string } | null {
+  if (!body.startsWith(`${CODEX_SUMMARY_MARKER}\n`) || CODEX_USAGE_LIMIT_PATTERN.test(body)) return null;
+  if (body.split('codex-review-state:').length !== 2) return null;
+  const states = [...body.matchAll(new RegExp(CODEX_SUMMARY_STATE_PATTERN, 'gm'))];
+  if (states.length !== 1 || states[0]!.index !== CODEX_SUMMARY_MARKER.length + 1) return null;
+  let state: unknown;
+  try { state = JSON.parse(states[0]![1]!); } catch { return null; }
+  if (!isPlainRecord(state) || !isPlainRecord(state.code_review)) return null;
+  const review = state.code_review;
+  if (
+    review.status !== 'completed' ||
+    typeof review.commit_sha !== 'string' ||
+    !/^[0-9a-f]{40}$/i.test(review.commit_sha) ||
+    typeof review.has_any_findings !== 'boolean' ||
+    review.has_unresolved_findings !== false
+  ) return null;
+  const rows = body.split('\n').filter((line) => /^\|[^|]*\*\*Code Review\*\*[^|]*\|/.test(line));
+  if (rows.length !== 1) return null;
+  const cells = rows[0]!.split('|');
+  const completed = /^\s*✅ \*\*Completed\*\* <relative-time datetime="([^"]+)">\1<\/relative-time>\s*$/.exec(cells[2] ?? '');
+  const shortSha = /^\s*`([0-9a-f]{7,40})`\s*$/i.exec(cells[3] ?? '')?.[1];
+  const at = validIsoTime(completed?.[1]);
+  const fullSha = review.commit_sha.toLowerCase();
+  if (!at || !shortSha || !fullSha.startsWith(shortSha.toLowerCase())) return null;
+  return { sha: fullSha, at };
+}
+
+export function codexReviewedCommit(body: string): string | null {
+  if (isCodexSummary(body)) return completedCodexSummary(body)?.sha ?? null;
+  return reviewedCommit(body);
+}
+
 export function currentReviewers(snapshot: Snapshot, policy: Policy): string[] {
   const trusted = new Set(policy.review.logins);
   const latest = new Map<string, Review>();
   for (const r of [...snapshot.reviews].sort((a, b) => a.at.localeCompare(b.at))) {
     const login = r.login.toLowerCase();
     if (!trusted.has(login) || login === snapshot.author.toLowerCase()) continue;
-    // 一般 COMMENTED 不撤銷人工 approval；Codex 必須有完整的版本聲明才算一輪。
-    if (r.state === 'COMMENTED' && (policy.review.kind !== 'codex' || !reviewedCommit(r.body))) continue;
+    // 一般 COMMENTED 不撤銷人工 approval；Codex 必須有完整的版本聲明或已完成摘要才算一輪。
+    if (r.state === 'COMMENTED' && (policy.review.kind !== 'codex' || !codexReviewedCommit(r.body))) continue;
     latest.set(login, r);
   }
   return [...latest.entries()].filter(([, r]) => {
     if (r.commit !== snapshot.head || (snapshot.lastBaseChange && r.at <= snapshot.lastBaseChange)) return false;
     if (policy.review.kind === 'approval') return r.state === 'APPROVED';
-    const stated = reviewedCommit(r.body);
+    const stated = codexReviewedCommit(r.body);
     return ['APPROVED', 'COMMENTED'].includes(r.state) && Boolean(stated && snapshot.head.startsWith(stated));
   }).map(([login]) => login).sort();
 }
