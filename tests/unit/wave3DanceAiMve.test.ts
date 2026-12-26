@@ -37,8 +37,9 @@ describe('MVE-6 第三波 AI-Native 練舞功能原型', () => {
     const shortHold = makeStaticGestureSequence('raise_right_hand', 900);
     expect(detectHandsFreeGesture(shortHold)).toEqual([]);
 
-    // 1. 孤立兩幀間隔 2000ms（超過 maxGapMs）：不得誤觸
+    // 1. 孤立兩幀間隔 2000ms（超過 maxGapMs）及中間混入 NaN 時間戳：皆不得誤觸
     const gapped = makeStaticGestureSequence('raise_right_hand', 100, 10).slice(0, 1);
+    gapped.push({ ...gapped[0], timeMs: Number.NaN });
     gapped.push({ ...gapped[0], timeMs: 2000 });
     expect(detectHandsFreeGesture(gapped)).toEqual([]);
 

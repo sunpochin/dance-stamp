@@ -40,13 +40,15 @@ describe('MVE-4 / MVE-5 接地筆記與 WebMCP 工具層', () => {
 
   test('評分守衛不誤傷正常練舞時間詞，且確實攔截全形、英文及分數變體', () => {
     expect(hasForbiddenScoringText('1分30秒進拍')).toBe(false);
+    expect(hasForbiddenScoringText('1分30.5秒進拍')).toBe(false);
+    expect(hasForbiddenScoringText('2026/9/10 練習 4分音符')).toBe(false);
     expect(hasForbiddenScoringText('練 2 分鐘 A-B 循環')).toBe(false);
-    for (const bad of ['這段 85分', '８５分', 'scored 90', '9/10', 'A+', '分數：90', '得分85', '85/100pts']) {
+    for (const bad of ['這段 85分', '８５分', 'scored 90', '9/10', 'A+', '這段：A+', '90 pts', '分數：90', '得分85', '85/100pts']) {
       expect(hasForbiddenScoringText(bad)).toBe(true);
     }
   });
 
-  test('守衛必須攔截非陣列、重複 ID、無效速率、未涵蓋熱點時間與主觀評分', () => {
+  test('守衛必須攔截非陣列、重複 ID、無效速率、未涵蓋熱點、捏造數據與主觀評分', () => {
     const ir = makeSampleIr();
     expect(validateGroundedDrafts('not-array', ir).ok).toBe(false);
 
@@ -60,6 +62,16 @@ describe('MVE-4 / MVE-5 接地筆記與 WebMCP 工具層', () => {
     const check = validateGroundedDrafts(tampered, ir);
     expect(check.ok).toBe(false);
     expect(check.violations.length).toBeGreaterThanOrEqual(4);
+
+    // Codex PRRT_kwDOVY7M3M7JAAge：即使 hotspotId 與時間皆合法，捏造錯誤部位與數值也必須被擋下。
+    const hallucinatedClaim = [{
+      ...base[0],
+      title: '右臂高於老師',
+      note: '右臂高於老師 90°，延遲 800 ms',
+    }];
+    const claimCheck = validateGroundedDrafts(hallucinatedClaim, ir);
+    expect(claimCheck.ok).toBe(false);
+    expect(claimCheck.violations.some(v => v.includes('量測敘述') || v.includes('錯置部位'))).toBe(true);
   });
 
   test('自然語言意圖解析過濾日期、子字串速率、無效秒數與否定子句', () => {

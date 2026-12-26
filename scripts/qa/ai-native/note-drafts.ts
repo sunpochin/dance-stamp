@@ -41,11 +41,13 @@ export interface ParsedIntentAction {
   args: Record<string, unknown>;
 }
 
-// 嚴格禁止主觀評分、等第與分數；NFKC 正規化後排除「1分30秒」「2分鐘」「A-B」等正常練舞時間或區間詞。
-const FORBIDDEN_SCORING_PATTERN = /(?:評分|分數|得分|打分|給分|成績|滿分|\b\d{1,3}\s*\/\s*(?:10|100)(?:\s*pts?)?(?=\b|[^a-z0-9])|\b(?:score[sd]?|scoring|grade[sd]?|rating[s]?)\b|(?:^|\s)[A-F][+-](?=$|\s|[，。,])|(?:^|[^\d])\d{1,3}\s*分(?!(?:鐘|半|\s*\d+\s*秒)))/i;
+// 嚴格禁止主觀評分、等第與分數；NFKC 正規化後排除「1分30.5秒」「4分音符」「2026/9/10」等正常練舞時間或拍號詞。
+const FORBIDDEN_SCORING_PATTERN = /(?:評分|分數|得分|打分|給分|成績|滿分|\b\d{1,3}\s*\/\s*(?:10|100)(?:\s*pts?)?(?=\b|[^a-z0-9])|\b\d{1,3}\s*(?:pts?|points?)\b|\b(?:score[sd]?|scoring|grade[sd]?|rating[s]?)\b|(?:^|[\s:：,，。(（\[【「『])[A-F][+-](?=$|[\s,，。.)）\]】」』])|(?:^|[^\d])\d{1,3}\s*分(?!(?:鐘|半|音符|\s*\d+(?:\.\d+)?\s*秒)))/i;
 
 export function hasForbiddenScoringText(text: string): boolean {
-  return FORBIDDEN_SCORING_PATTERN.test(text.normalize('NFKC'));
+  // 先遮罩 YYYY/M/D 日期格式，避免「2026/9/10 練習」誤中 9/10 分數格式。
+  const normalized = text.normalize('NFKC').replace(/\b\d{4}\/\d{1,2}\/\d{1,2}\b/g, ' ');
+  return FORBIDDEN_SCORING_PATTERN.test(normalized);
 }
 
 function formatMsShort(ms: number): string {
@@ -143,9 +145,42 @@ export function validateGroundedDrafts(drafts: unknown, ir: DanceSemanticIR): Gr
       }
     }
 
-    const text = `${typeof raw.title === 'string' ? raw.title : ''} ${typeof raw.note === 'string' ? raw.note : ''}`;
+    const text = `${typeof raw.title === 'string' ? raw.title : ''} ${typeof raw.note === 'string' ? raw.note : ''}`.normalize('NFKC');
     if (hasForbiddenScoringText(text)) {
       violations.push(`草稿 ${label} 含禁止的主觀評分字樣`);
+    }
+
+    // 事實現實檢核（PRRT_kwDOVY7M3M7JAAge）：文字中的物理量測、部位與方向不得與對應熱點矛盾，且須含實測數值。
+    const expectedUnitGroup = spot.unit;
+    const measurements = [...text.matchAll(/(\d+(?:\.\d+)?)\s*(ms|毫秒|°|度|%)/gi)];
+    for (const match of measurements) {
+      const value = Number(match[1]);
+      const rawUnit = match[2].toLowerCase();
+      const unitGroup = rawUnit === 'ms' || rawUnit === '毫秒' ? 'ms' : (rawUnit === '°' || rawUnit === '度' ? 'deg' : '%');
+      if (unitGroup !== expectedUnitGroup || Math.abs(value - spot.magnitude) > 1) {
+        violations.push(`草稿 ${label} 的量測敘述（${match[0]}）與熱點 ${spot.id}（${spot.magnitude}${spot.unit}）不符`);
+      }
+    }
+    if (!new RegExp(`(?<!\\d)${spot.magnitude}(?!\\d)`).test(text)) {
+      violations.push(`草稿 ${label} 缺少熱點 ${spot.id} 的實測數值（${spot.magnitude}${spot.unit}）`);
+    }
+    if (spot.bodyPart === 'left_arm' && /右臂|right[\s_-]*arm/i.test(text)) {
+      violations.push(`草稿 ${label} 錯置部位為右臂（熱點為 left_arm）`);
+    } else if (spot.bodyPart === 'right_arm' && /左臂|left[\s_-]*arm/i.test(text)) {
+      violations.push(`草稿 ${label} 錯置部位為左臂（熱點為 right_arm）`);
+    }
+    if (spot.direction === '低於老師' && /高於老師|higher\s+than/i.test(text)) {
+      violations.push(`草稿 ${label} 方向敘述與熱點（低於老師）相反`);
+    } else if (spot.direction === '高於老師' && /低於老師|lower\s+than/i.test(text)) {
+      violations.push(`草稿 ${label} 方向敘述與熱點（高於老師）相反`);
+    } else if (spot.direction === '偏高' && /偏低|lower\s+than/i.test(text)) {
+      violations.push(`草稿 ${label} 重心方向與熱點（偏高）相反`);
+    } else if (spot.direction === '偏低' && /偏高|higher\s+than/i.test(text)) {
+      violations.push(`草稿 ${label} 重心方向與熱點（偏低）相反`);
+    } else if (spot.direction === '晚於老師' && /早於老師|earlier\s+than/i.test(text)) {
+      violations.push(`草稿 ${label} 時間方向與熱點（晚於老師）相反`);
+    } else if (spot.direction === '早於老師' && /晚於老師|later\s+than/i.test(text)) {
+      violations.push(`草稿 ${label} 時間方向與熱點（早於老師）相反`);
     }
   }
 
@@ -221,8 +256,9 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
           || args.endMs <= args.startMs
           || args.endMs > state.durationMs
           || ![0.5, 0.75, 1].includes(args?.rate)
+          || (args.endMs - args.startMs) / args.rate > 300_000
         ) {
-          return { ok: false, tool: 'set_loop', error: '循環區間越界或速度無效，已保留原狀態。', state: cloneState(state) };
+          return { ok: false, tool: 'set_loop', error: '循環區間越界、慢速超過 5 分鐘上限或速度無效，已保留原狀態。', state: cloneState(state) };
         }
         state.loopStartMs = args.startMs;
         state.loopEndMs = args.endMs;

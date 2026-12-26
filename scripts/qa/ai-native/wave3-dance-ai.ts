@@ -190,7 +190,11 @@ export function detectHandsFreeGesture(
 
   for (let i = 0; i < frames.length; i++) {
     const curr = frames[i];
-    if (!Number.isFinite(curr.timeMs)) continue;
+    // 非有限時間戳必須同步清空暫存狀態，避免下一幀計算出 NaN 間隔而繞過 maxGapMs 護欄。
+    if (!Number.isFinite(curr.timeMs)) {
+      resetTo(null, curr);
+      continue;
+    }
     const gesture = classifyStaticGesture(curr);
     if (!gesture || i === 0 || active !== gesture) {
       resetTo(gesture, curr);
@@ -199,8 +203,8 @@ export function detectHandsFreeGesture(
 
     const prev = frames[i - 1];
     const dtMs = curr.timeMs - prev.timeMs;
-    // 影格斷層或非遞增時間戳視為連續性中斷，必須重新累計靜止秒數。
-    if (dtMs <= 0 || dtMs > maxGapMs) {
+    // 影格斷層、非有限值或非遞增時間戳視為連續性中斷，必須重新累計靜止秒數。
+    if (!Number.isFinite(dtMs) || dtMs <= 0 || dtMs > maxGapMs) {
       resetTo(gesture, curr);
       continue;
     }
