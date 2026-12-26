@@ -1,21 +1,21 @@
 {
-  "sourceHead": "0a3e32b816525d75a24185c96b4bd3c9c01e2806",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51932083899",
-  "generatedAt": "2026-12-26T10:26:37.914Z",
+  "sourceHead": "b9fbf222ae1522e6c2fcd396ad60f40658ab2489",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51945897782",
+  "generatedAt": "2026-12-26T12:33:37.693Z",
   "scope": "All web/*.js; unit + VM + isolated Chromium; synthetic checks",
   "sourceHashes": {
     "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
     "web/cloud-auth.js": "a7ba0e1baabb24de6354494d355b57f430e0ce83099afbefaa8bfa3c3c573ed5",
-    "web/cloud-practice-ui.js": "eabb494db8d49b8887acc70a9d4abab2c5f93ad072351a9813453da76d64541f",
-    "web/cloud-share-ui.js": "1928806f54d637740b07dd894513801bb6e9e0a3fb137b71b5c1430c0e542ea7",
+    "web/cloud-practice-ui.js": "431ae7d148827cd0938c6922d7433cbf6a2329303171d27087a883f9f3a8816c",
+    "web/cloud-share-ui.js": "bc005bbe1242292070c612e9328ff2b5f276902dd6fdc30aaf10998873831431",
     "web/cloud-sharing.js": "15bac7b219e1cd0a5eff71577a358c3360f45b14848f4c219e954fb650bf754d",
     "web/cloud-snapshot.js": "97a1f6195dabed19b302aaa4966e9e6ea848aaa97aa181b052a9e7031d5a5571",
     "web/cloud-ui.js": "ddd5df9c624971b0c2c4dcae3d54a2ccf43ffab28d8dcf365d019575058de311",
     "web/comparison-renderer.js": "782195d8f6745f60b75704edc9fbe66a770e5e8523d7822a40bd58046804c757",
-    "web/follow-export.js": "d056396836afddec5072e4140e1fd48a7b7ce914958998bed95a608503d76e3a",
+    "web/follow-export.js": "ebc79aca63066aaed6a9413c68a7de3fc871b7ec70c0f4a3ea4df51b7d47288b",
     "web/follow-metrics.js": "f6b216071ab82116ed50a2538309c81add4831f68539dd9a670aca1409d1c834",
-    "web/follow-ui.js": "1be12f23f0e168b8181f292f5fdf68f4f10136767547ec9ae31579339392e920",
-    "web/follow.js": "78e739a7135076ba1dac3d19415be91eacad5f8e2db1e2828a511a1c2038b386",
+    "web/follow-ui.js": "65ae198f58fe0286968658478c0aa57d0ad08c46ce7bac16f7cf00492409c8ae",
+    "web/follow.js": "e0fb36075761a277a598a0118066835c7a60e6c8849cb6999dabd748d49aa068",
     "web/google-drive.js": "c8078b7d38d0b82f13cf9b931bc6b18de80635da6e37290c4c1982196c1ad195",
     "web/library.js": "ad329bf5a5bb07cbdcade65f6d1fde1d05a3028122b1282155fa2e209b548593",
     "web/local-audio.js": "1d6228a34f4cfd57cce0edff842ac38765177a7eee079fe2b95ec4c2de88180e",
@@ -33,28 +33,28 @@
   "scenarios": 83,
   "total": {
     "lines": {
-      "total": 3381,
-      "covered": 3359,
+      "total": 3420,
+      "covered": 3396,
       "skipped": 0,
-      "pct": 99.34
+      "pct": 99.29
     },
     "statements": {
-      "total": 6318,
-      "covered": 5936,
+      "total": 6359,
+      "covered": 5973,
       "skipped": 0,
-      "pct": 93.95
+      "pct": 93.92
     },
     "functions": {
-      "total": 1139,
-      "covered": 1096,
+      "total": 1143,
+      "covered": 1100,
       "skipped": 0,
-      "pct": 96.22
+      "pct": 96.23
     },
     "branches": {
-      "total": 3737,
-      "covered": 3247,
+      "total": 3771,
+      "covered": 3277,
       "skipped": 0,
-      "pct": 86.88
+      "pct": 86.9
     },
     "branchesTrue": {
       "total": 0,
@@ -145,36 +145,36 @@
     },
     "web/cloud-practice-ui.js": {
       "lines": {
-        "total": 109,
-        "covered": 108,
+        "total": 119,
+        "covered": 118,
         "skipped": 0,
-        "pct": 99.08
+        "pct": 99.15
       },
       "functions": {
-        "total": 50,
-        "covered": 49,
+        "total": 52,
+        "covered": 51,
         "skipped": 0,
-        "pct": 98
+        "pct": 98.07
       },
       "statements": {
-        "total": 220,
-        "covered": 206,
+        "total": 232,
+        "covered": 218,
         "skipped": 0,
-        "pct": 93.63
+        "pct": 93.96
       },
       "branches": {
-        "total": 79,
-        "covered": 57,
+        "total": 92,
+        "covered": 71,
         "skipped": 0,
-        "pct": 72.15
+        "pct": 77.17
       },
       "uncoveredLines": [
-        68
+        90
       ],
       "uncoveredFunctions": [
         {
-          "name": "(anonymous_18)",
-          "line": 47
+          "name": "(anonymous_20)",
+          "line": 69
         }
       ]
     },
@@ -199,23 +199,23 @@
       },
       "branches": {
         "total": 42,
-        "covered": 25,
+        "covered": 26,
         "skipped": 0,
-        "pct": 59.52
+        "pct": 61.9
       },
       "uncoveredLines": [
-        74,
         75,
-        76
+        76,
+        77
       ],
       "uncoveredFunctions": [
         {
           "name": "(anonymous_12)",
-          "line": 36
+          "line": 37
         },
         {
           "name": "(anonymous_27)",
-          "line": 73
+          "line": 74
         }
       ]
     },
@@ -347,10 +347,10 @@
     },
     "web/follow-export.js": {
       "lines": {
-        "total": 71,
-        "covered": 71,
+        "total": 88,
+        "covered": 86,
         "skipped": 0,
-        "pct": 100
+        "pct": 97.72
       },
       "functions": {
         "total": 21,
@@ -359,22 +359,25 @@
         "pct": 71.42
       },
       "statements": {
-        "total": 170,
-        "covered": 147,
+        "total": 185,
+        "covered": 159,
         "skipped": 0,
-        "pct": 86.47
+        "pct": 85.94
       },
       "branches": {
-        "total": 80,
-        "covered": 59,
+        "total": 89,
+        "covered": 64,
         "skipped": 0,
-        "pct": 73.75
+        "pct": 71.91
       },
-      "uncoveredLines": [],
+      "uncoveredLines": [
+        52,
+        65
+      ],
       "uncoveredFunctions": [
         {
           "name": "(anonymous_2)",
-          "line": 13
+          "line": 14
         },
         {
           "name": "(anonymous_4)",
@@ -385,16 +388,16 @@
           "line": 42
         },
         {
-          "name": "(anonymous_8)",
-          "line": 45
+          "name": "(anonymous_9)",
+          "line": 55
         },
         {
           "name": "(anonymous_17)",
-          "line": 86
+          "line": 111
         },
         {
           "name": "(anonymous_20)",
-          "line": 88
+          "line": 113
         }
       ]
     },
@@ -428,8 +431,8 @@
     },
     "web/follow-ui.js": {
       "lines": {
-        "total": 236,
-        "covered": 234,
+        "total": 238,
+        "covered": 236,
         "skipped": 0,
         "pct": 99.15
       },
@@ -440,10 +443,10 @@
         "pct": 95.77
       },
       "statements": {
-        "total": 469,
-        "covered": 438,
+        "total": 471,
+        "covered": 440,
         "skipped": 0,
-        "pct": 93.39
+        "pct": 93.41
       },
       "branches": {
         "total": 259,
@@ -452,8 +455,8 @@
         "pct": 84.16
       },
       "uncoveredLines": [
-        177,
-        264
+        179,
+        267
       ],
       "uncoveredFunctions": [
         {
@@ -466,34 +469,34 @@
         },
         {
           "name": "(anonymous_55)",
-          "line": 231
+          "line": 234
         }
       ]
     },
     "web/follow.js": {
       "lines": {
-        "total": 38,
-        "covered": 38,
+        "total": 48,
+        "covered": 48,
         "skipped": 0,
         "pct": 100
       },
       "functions": {
-        "total": 17,
-        "covered": 17,
+        "total": 19,
+        "covered": 19,
         "skipped": 0,
         "pct": 100
       },
       "statements": {
-        "total": 60,
-        "covered": 60,
+        "total": 72,
+        "covered": 72,
         "skipped": 0,
         "pct": 100
       },
       "branches": {
-        "total": 26,
-        "covered": 25,
+        "total": 38,
+        "covered": 37,
         "skipped": 0,
-        "pct": 96.15
+        "pct": 97.36
       },
       "uncoveredLines": [],
       "uncoveredFunctions": []
@@ -608,15 +611,15 @@
       },
       "statements": {
         "total": 2483,
-        "covered": 2330,
+        "covered": 2329,
         "skipped": 0,
-        "pct": 93.83
+        "pct": 93.79
       },
       "branches": {
         "total": 1453,
-        "covered": 1242,
+        "covered": 1240,
         "skipped": 0,
-        "pct": 85.47
+        "pct": 85.34
       },
       "uncoveredLines": [
         249,
