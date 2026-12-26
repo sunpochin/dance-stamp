@@ -1,10 +1,11 @@
 /* 檔案用途：只快取靜態應用資源，讓已載入的 Web 版可離線重開。所在層：Service Worker。主要關聯：build-web.ts、main.js。 */
 /** @type {ServiceWorkerGlobalScope} */
 const worker = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self));
-const version = '__BUILD__', cacheName = `dance-stamp-web-${version}`;
+const version = '__BUILD__';
 /** @type {Record<string, string>} */
 const manifest = /* __MANIFEST__ */ {};
 const files = Object.keys(manifest);
+const ENTITY_HEADERS = new Set(['content-type', 'content-length', 'etag', 'last-modified', 'date', 'age']);
 function scopePrefix() {
   const scope = worker.registration?.scope;
   if (!scope) return '';
@@ -12,6 +13,12 @@ function scopePrefix() {
   const pathname = new URL(scope).pathname;
   return pathname === '/' ? '' : pathname.replace(/\/+$/, '');
 }
+function cachePrefix() {
+  const prefix = scopePrefix();
+  // 根目錄維持既有前綴以相容舊版快取清理；子路徑以 encodeURIComponent 不會產出的冒號結尾，防止 /dance-stamp 誤匹配 /dance-stamp-staging。
+  return prefix ? `dance-stamp-web:${encodeURIComponent(prefix)}:` : 'dance-stamp-web-';
+}
+const prefixKey = cachePrefix(), cacheName = `${prefixKey}${version}`;
 /** @param {string} path */
 function resolveAsset(path) {
   const prefix = scopePrefix();
@@ -27,21 +34,35 @@ function manifestPath(pathname) {
   const key = pathname.slice(prefix.length);
   return files.includes(key) ? key : null;
 }
+/** @param {Headers} cachedHeaders @param {Headers | null} freshHeaders */
+function samePolicyHeaders(cachedHeaders, freshHeaders) {
+  if (!freshHeaders) return false;
+  for (const [name, value] of freshHeaders.entries()) {
+    if (!ENTITY_HEADERS.has(name.toLowerCase()) && cachedHeaders.get(name) !== value) return false;
+  }
+  for (const [name] of cachedHeaders.entries()) {
+    if (!ENTITY_HEADERS.has(name.toLowerCase()) && !freshHeaders.has(name)) return false;
+  }
+  return true;
+}
 async function matches(response, path) {
   if (!response?.ok) return false;
   const hash = await crypto.subtle.digest('SHA-256', await response.clone().arrayBuffer());
   return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('') === manifest[path];
 }
-/** @param {string} path @param {Cache[]} previousCaches */
-async function reuseVerified(path, previousCaches) {
-  // 僅對純二進位大型模型／WASM（約 31 MB）進行舊快取複用；HTML／JS／CSS 等帶回應政策標頭（CSP／Permissions-Policy）之資源每次升版皆須重抓。
-  if (!/\.(?:wasm|tflite)$/.test(path)) return undefined;
+/** @param {string} path @param {Cache[]} previousCaches @param {Headers | null} freshPolicyHeaders */
+async function reuseVerified(path, previousCaches, freshPolicyHeaders) {
+  // 僅對純二進位大型模型／WASM（約 31 MB）評估複用，且須先取得本輪新鮮網路回應的政策標頭供比對。
+  if (!/\.(?:wasm|tflite)$/.test(path) || !freshPolicyHeaders) return undefined;
   for (const previous of previousCaches) {
     try {
       const cached = await previous.match(path);
-      // 只有既有快取的實際 bytes 通過新版 manifest SHA-256 驗證才複用，避免每次小改都重抓 ~31 MB 未變動 WASM／模型檔。
-      if (cached && await matches(cached, path)) return cached;
-    } catch { /* 舊快取讀取失敗時直接退回網路重新下載與驗證。 */ }
+      if (!cached) continue;
+      // WASM 串流編譯依賴正確 MIME；同時核對非內容標頭與最新主機政策完全一致，避免 pagesHeaders 更新後沿用舊標頭。
+      if (path.endsWith('.wasm') && (cached.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() !== 'application/wasm') continue;
+      if (!samePolicyHeaders(cached.headers, freshPolicyHeaders)) continue;
+      if (await matches(cached, path)) return cached;
+    } catch { /* 單一舊快取讀取失敗時繼續嘗試其他舊快取，最後才退回網路重抓。 */ }
   }
   return undefined;
 }
@@ -58,20 +79,27 @@ worker.addEventListener('install', e => {
       /** @type {Cache[]} */
       const previousCaches = [];
       try {
-        for (const key of await caches.keys()) {
-          if (key.startsWith('dance-stamp-web-') && key !== cacheName) previousCaches.push(await caches.open(key));
+        for (const key of (await caches.keys()).reverse()) {
+          if (key.startsWith(prefixKey) && key !== cacheName) {
+            try { previousCaches.push(await caches.open(key)); } catch { /* 單一舊快取損壞時略過，不中斷其餘快取複用。 */ }
+          }
         }
       } catch { /* 列舉舊快取失敗不影響全新網路安裝。 */ }
+      /** @type {Headers | null} */
+      let freshPolicyHeaders = null;
       for (const path of files) {
-        const reused = await reuseVerified(path, previousCaches);
+        const reused = await reuseVerified(path, previousCaches, freshPolicyHeaders);
         const response = reused ?? await fetch(new Request(resolveAsset(path), { cache: 'reload' }));
-        if (!reused && !await matches(response, path)) throw new Error('應用資源不完整，舊版保留。');
+        if (!reused) {
+          if (!await matches(response, path)) throw new Error('應用資源不完整，舊版保留。');
+          freshPolicyHeaders ??= response.headers;
+        }
         await cache.put(path, response);
       }
     } catch (error) { await caches.delete(cacheName); throw error; }
   })());
 });
-worker.addEventListener('activate', e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('dance-stamp-web-') && k !== cacheName).map(k => caches.delete(k))))));
+worker.addEventListener('activate', e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith(prefixKey) && k !== cacheName).map(k => caches.delete(k))))));
 worker.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   // 影片、筆記、其他 origin 及非 GET 不進 SW；媒體保存在獨立的本機儲存層。
