@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**P2 Service Worker 增量雜湊複用與子路徑相容（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像搬新家時如果大箱子裡的東西沒變，核對條碼一樣就直接搬過去，不必整箱重買一份。以前只要網站改了一行字，離線更新就會把約 31 MB 的 AI 模型與 WASM 全部重抓一次；現在新版安裝時會先比對舊快取裡相同檔案的 SHA-256 指紋，完全一樣就直接複用、有改才重抓，同時支援放在網站子目錄（例如 `/dance-stamp/`）也能正常離線運作。
+
+技術決策：在 [sw.js](web/sw.js) 的 `install` 流程新增 `reuseVerified(path, previousCaches)`：先掃描既有的 `dance-stamp-web-*` 舊快取（不碰無關快取），僅當舊快取回應之實際 bytes 通過新版 manifest 的 `SHA-256` 雜湊驗證才直接寫入新快取，其餘缺失、異動或損壞資源仍維持 `fetch(new Request(..., { cache: 'reload' }))` 與雜湊驗證，保留「安裝不自動 `skipWaiting`、任一失敗整批刪除候選快取」原不變量。另以 `scopePrefix()`、`resolveAsset()`、`manifestPath()` 依 `worker.registration?.scope` 動態對應根目錄或子路徑託管（無 `registration` 時維持根目錄相容），不改動 `scripts/build-web.ts` 既定 manifest 格式。新增獨立單元回歸 [swIncremental.test.ts](tests/unit/swIncremental.test.ts)（保留 `offlineCache.test.ts` 原樣）；真實子路徑靜態站與實體手機離線更新仍標記未驗證。
+
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
 技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至已併入上游 `main` 的 commit `a35538452662d5e4e7f8645775c78c9208934403`（ReviewLatch PR #4 已合併：新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`、嚴格 HTTP 422 行號回退保護、resolve 狀態確認與 Codex v1 完成摘要解析），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。
