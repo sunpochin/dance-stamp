@@ -4,23 +4,30 @@ import { audioBudget, audioReady, decodeLocalAudio, readAudioTrack, safariAudio 
 
 const be = (...values: number[]) => Buffer.concat(values.map(n => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b }))
 const box = (name: string, ...data: Uint8Array[]) => { const body = Buffer.concat(data); return Buffer.concat([be(body.length + 8), Buffer.from(name), body]) }
-function fixture(options: {silent?: boolean, samples?: number, packet?: number, edit?: number, delay?: number, codec?: number, offset?: number, fragment?: boolean} = {}) {
+function fixture(options: {silent?: boolean, samples?: number, packet?: number, edit?: number, editDuration?: number, delay?: number, codec?: number, offset?: number, fragment?: boolean, mp4aVersion?: number, wave?: boolean, frma?: string, drefType?: string, drefPayload?: Uint8Array} = {}) {
   const n = options.samples ?? 12, packet = options.packet ?? 4, edit = options.edit ?? 1024
   const mdat = box('mdat', Buffer.alloc(n * Math.min(packet, 4))), hdlr = box('hdlr', be(0, 0), Buffer.from(options.silent ? 'vide' : 'soun'))
   const asc = Buffer.from([options.codec ?? 0x11, 0x90]), esds = box('esds', be(0), Buffer.from([3, 22, 0, 1, 0, 4, 17, 0x40, 0x15]), Buffer.alloc(11), Buffer.from([5, 2]), asc)
-  const entry = Buffer.alloc(28); entry.writeUInt16BE(1, 6)
-  const stbl = box('stbl', box('stsd', be(0, 1), box('mp4a', entry, esds)), box('stts', be(0, 1, n, 1024)), box('stsc', be(0, 1, 1, n, 1)), box('stsz', be(0, packet, n)), box('stco', be(0, 1, options.offset ?? 8)))
-  const minf = box('minf', box('dinf', box('dref', be(0, 1), box('url ', be(1)))), stbl)
-  const edits = options.delay ? be(0, 2, options.delay, -1, 0x10000, n * 1024 - edit, edit, 0x10000) : be(0, 1, n * 1024 - edit, edit, 0x10000)
+  const mp4aVersion = options.mp4aVersion ?? 0
+  const entry = Buffer.alloc(mp4aVersion === 1 ? 44 : 28); entry.writeUInt16BE(1, 6); entry.writeUInt16BE(mp4aVersion, 8)
+  const waveChild = options.wave ? box('wave', ...(options.frma ? [box('frma', Buffer.from(options.frma))] : []), box('mp4a', be(0)), esds, Buffer.from([0, 0, 0, 8, 0, 0, 0, 0])) : esds
+  const stbl = box('stbl', box('stsd', be(0, 1), box('mp4a', entry, waveChild)), box('stts', be(0, 1, n, 1024)), box('stsc', be(0, 1, 1, n, 1)), box('stsz', be(0, packet, n)), box('stco', be(0, 1, options.offset ?? 8)))
+  const drefEntry = box(options.drefType ?? 'url ', options.drefPayload ?? be(1))
+  const minf = box('minf', box('dinf', box('dref', be(0, 1), drefEntry)), stbl)
+  const segmentDuration = options.editDuration ?? (n * 1024 - edit)
+  const edits = options.delay ? be(0, 2, options.delay, -1, 0x10000, segmentDuration, edit, 0x10000) : be(0, 1, segmentDuration, edit, 0x10000)
   const trak = box('trak', box('edts', box('elst', edits)), box('mdia', box('mdhd', be(0, 0, 0, 48000, n * 1024, 0)), hdlr, minf))
   const moov = box('moov', box('mvhd', be(0, 0, 0, 48000, n * 1024, 0)), trak, ...(options.fragment ? [box('mvex')] : []))
   return new Blob([mdat, moov])
 }
 const signal = () => new AbortController().signal
-test('只針對 WebKit 選相容聲路，Chrome 與 Android 不縮減原能力', () => {
+test('只針對 WebKit 選相容聲路（含 iOS EdgiOS／CriOS），桌面與 Android 瀏覽器不縮減原能力', () => {
   expect(safariAudio('AppleWebKit Safari')).toBe(true)
   expect(safariAudio('AppleWebKit CriOS Mobile Safari')).toBe(true)
+  expect(safariAudio('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 EdgiOS/120.0.2210.126 Mobile/15E148 Safari/605.1.15')).toBe(true)
   expect(safariAudio('AppleWebKit Chrome Safari')).toBe(false)
+  expect(safariAudio('AppleWebKit Edg/120.0.0.0 Safari')).toBe(false)
+  expect(safariAudio('Android AppleWebKit EdgA/120.0.0.0 Safari')).toBe(false)
   expect(safariAudio('Android AppleWebKit Safari')).toBe(false)
 })
 test('AAC edit list 保留來源零點，僅跳讀封包與有界 moov', async () => {
@@ -173,4 +180,33 @@ test('原生音訊承諾永不完成時以逾時結束等待並撤除取消監�
   globalThis.setTimeout = ((callback: any, delay: number, ...args: any[]) => timer(callback, delay === 10000 ? 1 : delay, ...args)) as typeof setTimeout
   try { await expect(audioReady(new Promise(() => {}), controller.signal)).rejects.toThrow('音訊準備逾時'); controller.abort() }
   finally { globalThis.setTimeout = timer }
+})
+test('elst segment_duration 為 0（開放結尾）須播至音軌尾端，不可靜默輸出全靜音', async () => {
+  const { context } = environment()
+  const openEnded = fixture({ samples: 64, edit: 1024, editDuration: 0 })
+  const track = (await readAudioTrack(openEnded, signal()))!
+  expect(track.audioStart).toBe(0)
+  expect(track.audioEnd).toBeCloseTo((64 * 1024 - 1024) / 48000)
+  const buffer = (await decodeLocalAudio(openEnded, context, 0, 0.5, signal()))!
+  expect(buffer.getChannelData(0).every(x => x === 0.25)).toBe(true)
+  // 前置空 edit 後接 segment_duration=0 亦須保留前置靜音並完整播出後續音訊。
+  const delayedOpen = fixture({ samples: 120, edit: 48000, delay: 96000, editDuration: 0 })
+  const delayedBuffer = (await decodeLocalAudio(delayedOpen, context, 0, 2.5, signal()))!
+  const pcm = delayedBuffer.getChannelData(0), boundary = 2 * 48000
+  expect(pcm.subarray(0, boundary).every(x => x === 0)).toBe(true)
+  expect(pcm[boundary]).toBe(0.25)
+  expect(pcm[pcm.length - 1]).toBe(0.25)
+})
+test('支援 QuickTime／iPhone MOV 的 mp4a v1（直屬與 wave）及自包含 alis，仍拒絕 v2／非 mp4a frma／外部參照', async () => {
+  const directV1 = (await readAudioTrack(fixture({ mp4aVersion: 1 }), signal()))!
+  expect(directV1.config.codec).toBe('mp4a.40.2')
+  expect(directV1.config.sampleRate).toBe(48000)
+  const qtMov = (await readAudioTrack(fixture({ mp4aVersion: 1, wave: true, frma: 'mp4a', drefType: 'alis' }), signal()))!
+  expect(qtMov.config.numberOfChannels).toBe(2)
+  // 仍須拒絕 QuickTime v2、偽裝格式 frma、mp4a v0 混用 wave，以及帶有外部路徑或旗標非 1 的 alis／url 。
+  await expect(readAudioTrack(fixture({ mp4aVersion: 2 }), signal())).rejects.toThrow('Safari')
+  await expect(readAudioTrack(fixture({ mp4aVersion: 1, wave: true, frma: 'enca' }), signal())).rejects.toThrow('Safari')
+  await expect(readAudioTrack(fixture({ mp4aVersion: 0, wave: true }), signal())).rejects.toThrow('Safari')
+  await expect(readAudioTrack(fixture({ drefType: 'alis', drefPayload: be(0) }), signal())).rejects.toThrow('Safari')
+  await expect(readAudioTrack(fixture({ drefType: 'alis', drefPayload: Buffer.concat([be(1), Buffer.from('ext')]) }), signal())).rejects.toThrow('Safari')
 })
