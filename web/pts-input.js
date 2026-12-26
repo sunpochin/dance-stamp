@@ -50,7 +50,8 @@ export async function auditEdits(blob, signal, bmff) {
           if (!Number.isSafeInteger(delay + duration)) throw Error('影片 edit 時間超出可確認範圍。');
           if (media === -1n) { delay += duration; continue; }
           if (entries.getInt16(rateAt) !== 1 || entries.getInt16(rateAt + 2) !== 0) throw Error('不支援變速 edit list，原片保留。');
-          active = true; track.edit = { start: delay, end: delay + duration };
+          // 依 ISO/IEC 14496-12 §8.6.6，非空白項 duration === 0 代表播至媒體結尾；沿 local-audio.js 轉成 Infinity，避免誤當 0 秒使音訊變全靜音或視訊被拒。
+          active = true; track.edit = { start: delay, end: duration === 0 ? Infinity : delay + duration };
         }
         if (!active) throw Error('無法確認純空白 edit 的有效內容。');
         edits++;

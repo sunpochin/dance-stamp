@@ -330,6 +330,37 @@ test('有界供聲等待示範首格真正推進後才以來源偏移啟動，�
   })
   expect(guard.check).not.toThrow()
 
+  // 首格送達時若示範已依播放速度前進超過 100ms（含半速 0.051s→102ms 與 0.3s→600ms），須於建節點前拒絕並設定 captureIntegrityError。
+  for (const [atSec, shouldReject] of [[2.05, false], [2.051, true], [2.3, true]] as const) {
+    let checkedNodes = 0, cb: ((now: number, meta: any) => void) | undefined
+    const ref: any = {
+      currentTime: 2, volume: 0.8, ended: false, play: () => Promise.resolve(),
+      requestVideoFrameCallback(fn: any) { cb = fn; return 1 }, cancelVideoFrameCallback() {},
+    }
+    const localInfo: any = {}
+    const run = runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; try { ${startup}; return { captureIntegrityError }; } catch (e) { return { error: e, captureIntegrityError }; } })()`, {
+      performance: { now: () => 12416 }, captureBuffer: { duration: 7.5 }, presentedFrame, reference: ref,
+      audio: {
+        state: 'running', currentTime: 6.0, destination: {},
+        createBufferSource() { checkedNodes++; return { playbackRate: { value: 1 }, buffer: null, connect() { return this }, start() {} } },
+        createGain() { return { gain: { value: 1 }, connect() {} } },
+      },
+      info: localInfo, value: { startMs: 2000, rate: 0.5 }, signal: new AbortController().signal, AbortController, setTimeout, clearTimeout, Error, Math, Promise,
+    })
+    await Promise.resolve()
+    ref.currentTime = atSec; cb!(12416, { mediaTime: atSec })
+    const out = await run
+    if (shouldReject) {
+      expect(out.error?.message).toContain('示範聲音中斷或不同步')
+      expect(out.captureIntegrityError).toBe(out.error)
+      expect(checkedNodes).toBe(0)
+    } else {
+      expect(out.error).toBeUndefined()
+      expect(out.captureIntegrityError).toBeUndefined()
+      expect(checkedNodes).toBe(1)
+    }
+  }
+
   // 畫面完全卡死超過 2000ms 時誠實拒絕，不殘留未 start 的 BufferSource。
   let stalledNodes = 0, timeoutFn: (() => void) | undefined
   const stalledRef: any = {

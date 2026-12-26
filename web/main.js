@@ -701,6 +701,12 @@ $('capture').addEventListener('click', () => operation(async signal => {
         } else await reference.play();
         info.referencePlayResolvedMs = Math.round(performance.now()); info.referenceAtPlayMs = Math.round(reference.currentTime * 1000); info.interrupted = false;
         if (captureBuffer) {
+          // 啟播延遲若使練習時間已前進超過 100ms 才送達首格，再略過對應 PCM 會悄悄遺失開頭聲音，須於排程前依播放速度拒絕並保留中斷原片。
+          const skippedPracticeMs = Math.max(0, reference.currentTime * 1000 - value.startMs) / value.rate;
+          if (skippedPracticeMs > 100) {
+            captureIntegrityError = new Error('示範聲音中斷或不同步，請重新錄影。');
+            throw captureIntegrityError;
+          }
           captureSource = audio.createBufferSource(); captureGain = audio.createGain();
           captureSource.buffer = captureBuffer; captureSource.playbackRate.value = value.rate;
           captureGain.gain.value = reference.volume;
