@@ -4,20 +4,46 @@
 */
 import { spawnSync } from 'node:child_process';
 import { array, boolean, InputError, object, parseSnapshot, repository, sha, type Snapshot } from './model.ts';
-import { reviewedCommit, sameRevision } from './gate.ts';
+import { completedCodexSummary, isCodexSummary, reviewedCommit, sameRevision } from './gate.ts';
 import type { Policy } from './policy.ts';
 
 export type Runner = (args: string[]) => unknown;
 export class OperationError extends Error {
-  constructor(public code: 'github' | 'changed' | 'publicationUnknown' | 'blocked' | 'expectedHead') { super(code); this.name = 'OperationError'; }
+  public readonly invalidLine: boolean;
+  constructor(
+    public code: 'github' | 'changed' | 'publicationUnknown' | 'blocked' | 'expectedHead',
+    options: { invalidLine?: boolean } = {},
+  ) {
+    super(code);
+    this.name = 'OperationError';
+    this.invalidLine = options.invalidLine === true;
+  }
 }
+
+// 僅在 GitHub REST 明確因 HTTP 422 行號／diff hunk 驗證失敗拒收時，才允許退回檔案層級 thread；逾時、5xx 或其他 422（例如 body）不可重試，避免產生重複或幽靈 thread。
+export function isInvalidLineRejection(output: string): boolean {
+  const hasHttp422 =
+    /(?:^|\n)\s*gh:\s*.*\(HTTP 422\)/m.test(output) ||
+    /"status"\s*:\s*"?422"?/.test(output) ||
+    /\bHTTP\/[0-9.]+\s+422\b/.test(output);
+  if (!hasHttp422) return false;
+  return (
+    /"field"\s*:\s*"(?:line|side|start_line|start_side|position)"/.test(output) ||
+    /\b(?:diff_hunk|diff hunk|pull_request_review_comment\.line|could not be resolved)\b/i.test(output)
+  );
+}
+
 export function runGh(args: string[]): unknown {
   const result = spawnSync('gh', ['api', '--hostname', 'github.com', ...args], {
     encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_PAGER: 'cat' },
   });
-  // 錯誤內容可能含遠端正文或本機憑證診斷，不原樣貼進公開報告。
-  if (result.error || result.status !== 0) throw new OperationError('github');
+  // 錯誤內容可能含遠端正文或本機憑證診斷，不原樣貼進公開報告，只在內部辨識可確定為 422 行號驗證失敗的錯誤。
+  if (result.error) throw new OperationError('github');
+  if (result.status !== 0) {
+    const diagnostic = `${result.stderr ?? ''}\n${result.stdout ?? ''}`;
+    throw new OperationError('github', { invalidLine: isInvalidLineRejection(diagnostic) });
+  }
   try { return JSON.parse(result.stdout); } catch { throw new OperationError('github'); }
 }
 const PR_FIELDS = 'number author { login } state isDraft isCrossRepository headRefOid headRefName baseRefOid baseRefName mergeable mergeStateStatus';
@@ -80,6 +106,14 @@ export function collectSnapshot(run: Runner, repo: string, number: number, polic
     for (const comment of restPages(run, `${endpoint}/issues/${number}/comments?per_page=100`)) {
       const login = object(comment.user, 'comment.user').login;
       if (typeof login !== 'string' || !policy.review.logins.includes(login.toLowerCase()) || typeof comment.body !== 'string') continue;
+      if (isCodexSummary(comment.body)) {
+        // 新版 Codex 摘要若未完成、有未解意見或格式異常則 fail closed，不退回舊正規表示式以免誤採計引用字串。
+        const summary = completedCodexSummary(comment.body);
+        if (summary && summary.sha === head) {
+          reviews.push({ login, state: 'COMMENTED', commit: head, body: comment.body, at: summary.at });
+        }
+        continue;
+      }
       const short = reviewedCommit(comment.body);
       if (!short || !head.startsWith(short)) continue;
       // 縮寫必須由 GitHub 解析成唯一完整 SHA，不能靠字首碰巧相同就放行。

@@ -102,6 +102,9 @@ export function parseArgs(argv: string[]): Args | null {
     if ((result.reply !== undefined || result.bodyFile !== undefined) && result.replyIds.length === 0 && result.resolveIds.length === 0) {
       throw new InputError('threadIds');
     }
+    if (result.replyIds.length > 0 && result.reply === undefined && result.bodyFile === undefined) {
+      throw new InputError('reply');
+    }
     return result;
   }
 
@@ -152,7 +155,7 @@ export function main(argv: string[], run: Runner = runGh, write: (line: string) 
       if (args.bodyFile !== undefined) {
         try { replyBody = readFileSync(args.bodyFile, 'utf8'); } catch { throw new InputError('bodyFile'); }
       }
-      const effectiveReplyIds = replyBody !== undefined ? (args.replyIds.length ? args.replyIds : args.resolveIds) : [];
+      const effectiveReplyIds = args.replyIds.length ? args.replyIds : (replyBody !== undefined ? args.resolveIds : []);
       const result = mutateReviewThreads(run, args.repo, args.number, {
         resolveIds: args.resolveIds,
         replyIds: effectiveReplyIds,

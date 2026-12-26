@@ -156,6 +156,18 @@ export function mutateReviewThreads(
       'resolveThread',
     );
     if (resp.errors) throw new OperationError('github');
+    // 必須確認 GraphQL 回傳 data.resolveReviewThread.thread 帶回相同 id 且 isResolved === true，缺證據時不可繼續發送 reply。
+    const data = resp.data as Record<string, unknown> | undefined;
+    const resolvePayload = data && typeof data === 'object' ? (data.resolveReviewThread as Record<string, unknown> | undefined) : undefined;
+    const resolvedThread = resolvePayload && typeof resolvePayload === 'object' ? (resolvePayload.thread as Record<string, unknown> | undefined) : undefined;
+    if (
+      !resolvedThread ||
+      typeof resolvedThread !== 'object' ||
+      resolvedThread.id !== thread.id ||
+      resolvedThread.isResolved !== true
+    ) {
+      throw new OperationError('github');
+    }
     resolved.push(thread.id);
   }
 
