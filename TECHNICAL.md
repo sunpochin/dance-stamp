@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**P0-B 人物跟隨 60 秒前置檢查、30fps 節拍與起音對齊（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：現在影片比較最多可以選到 5 分鐘，但單側人物跟隨一次最多做 60 秒；以前如果選超過 60 秒按下「框選人物」，程式會先花好幾分鐘跑完整段 AI 找人，最後一刻匯出時才告訴你太長。現在一按框選與開始分析就會立刻提醒先縮短到 60 秒內，不再白等；同時單側跟隨製片也換上跟主畫面一樣的 30fps 節拍器，並且等影片真正開始動才起音，減少啟動較慢時誤判聲畫不同步。
+
+技術決策：在 [follow.js](web/follow.js) 抽出共用常數 `MAX_FOLLOW_MS = 60_000`、`validateFollowRange(start, end)`（沿用 `<= 60_001` ms 浮點容差與既有提示訊息）及 `followAudioSchedule(soundTime, videoTime, trackStart, durationSec)`；[follow-ui.js](web/follow-ui.js) 於開啟框選前及確認啟動 Worker 前雙重執行 `validateFollowRange`，於載入影片與 8 Hz WASM 推論前快速失敗；[follow-export.js](web/follow-export.js) 改用 [timeline.js](web/timeline.js) 之 `advanceCaptureBudget`（`lastCapture = began - 1000 / 30`）消除 `rVFC + rAF` 1ms 容差重複擷取與相位漂移，並將 `bufferSource.start` 移至 `await mediaAction(video, 'playing', ...)` 之後依 `followAudioSchedule` 對齊已前進之 `video.currentTime - track.start` 位移，保留既有 100ms 聲畫護欄與 60 秒上限不放寬。回歸測試補於 [follow.test.ts](tests/unit/follow.test.ts)；真機與原生 Safari 單側長片製片仍標記未驗證。
+
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
 技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至已併入上游 `main` 的 commit `a35538452662d5e4e7f8645775c78c9208934403`（ReviewLatch PR #4 已合併：新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`、嚴格 HTTP 422 行號回退保護、resolve 狀態確認與 Codex v1 完成摘要解析），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。

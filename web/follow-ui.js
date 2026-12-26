@@ -1,5 +1,5 @@
 /* 檔案用途：雙側共用的本機框選與可取消人物分析。所在層：畫面控制。主要關聯：follow.js、person-worker.js、main.js。 */
-import { validBox, matchPerson, followBox, smoothTrack } from './follow.js';
+import { validBox, matchPerson, followBox, smoothTrack, validateFollowRange } from './follow.js';
 import { load, seek, extension } from './recorder.js';
 import { exportFollow } from './follow-export.js';
 import { followMeasurements } from './follow-metrics.js';
@@ -160,6 +160,8 @@ export function createFollowUI(videos, options) {
     button(side).addEventListener('click', () => options.operate(async signal => {
       closeDraft(); const source = options.source(side), [start, end] = options.range(side);
       if (!source) throw new Error('請先選好兩側影片。');
+      // 比較上限已放寬至 5 分鐘，開啟框選前先驗證 60 秒單側跟隨上限，避免先跑完耗時 WASM 分析才在匯出被拒。
+      validateFollowRange(start, end);
       const video = document.createElement('video'); video.muted = true; video.playsInline = true; video.preload = 'auto';
       const trigger = button(side);
       const measuring = metricsEnabled.checked;
@@ -198,6 +200,8 @@ export function createFollowUI(videos, options) {
   confirm.addEventListener('click', () => draft && !analyzing && withFollowAudio(async (controller, audio) => {
     if (!draft || analyzing) return;
     const current = draft, signal = controller.signal;
+    // 確認啟動分析前再次核對 60 秒上限，防止不經正常框選入口或邊界狀態繞過前置檢查。
+    validateFollowRange(current.start, current.end);
     const sampleHz = 8, count = Math.ceil((current.end - current.start) * sampleHz);
     const probe = current.measuring ? measurements.start({ side: current.side, source: current.source, start: current.start, end: current.end, box: current.box, sampleHz, plannedFrames: count + 1, preparation: current.preparation }) : null;
     /** @type {'complete'|'cancelled'|'failed'} */
