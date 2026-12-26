@@ -18,6 +18,10 @@ test('損壞或非物件的 localStorage JSON 安全回傳 undefined，不拋出
   expect(parseStoredJson('"plain-string"')).toBeUndefined()
   expect(parseStoredJson('123')).toBeUndefined()
   expect(parseStoredJson('{"state":"pending","title":"Salsa"}')).toEqual({ state: 'pending', title: 'Salsa' })
+  // 空標題為合法備份欄位，不可被當成損壞紀錄而過濾掉待傳工作。
+  const emptyTitle = parseStoredJson('{"state":"pending","title":""}')
+  expect(emptyTitle).toEqual({ state: 'pending', title: '' })
+  expect(typeof emptyTitle?.title).toBe('string')
 })
 
 test('同一支示範影片的多段練習各自保有獨立譜系鍵，不互相覆寫', () => {

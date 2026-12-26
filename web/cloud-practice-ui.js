@@ -85,7 +85,7 @@ export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
   $('cloud-list-jobs').addEventListener('click', () => {
     try {
       const prefix = jobPrefix(), select = $('cloud-jobs'); select.replaceChildren();
-      for (const key of Object.keys(localStorage).filter(k => k.startsWith(prefix))) { const value = parseStoredJson(localStorage.getItem(key)); if (value?.title) select.add(new Option(`${value.state === 'saved' ? '已保存，可再核對' : '待傳／結果待確認'} · ${value.title} · ${key.slice(-8)}`, key.slice(prefix.length))); }
+      for (const key of Object.keys(localStorage).filter(k => k.startsWith(prefix))) { const value = parseStoredJson(localStorage.getItem(key)); if (value && typeof value.title === 'string') select.add(new Option(`${value.state === 'saved' ? '已保存，可再核對' : '待傳／結果待確認'} · ${value.title || '未命名練習'} · ${key.slice(-8)}`, key.slice(prefix.length))); }
       message('工作僅屬於目前帳號及位置；重試不自動改傳其他帳號。關頁後失效原片可在下方重新選取。');
     } catch (error) { message(error instanceof Error ? error.message : '無法讀取待傳工作。'); }
   });
