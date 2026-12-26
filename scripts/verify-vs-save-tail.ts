@@ -48,6 +48,8 @@ async function closeBrowser() {
   assert(!remaining, '自有瀏覽器未退出；保留鎖')
 }
 try {
+  // 先在取得全域媒體測試鎖前備妥 .cache 模型，避免首次冷啟動下載期間長時間佔用互斥鎖。
+  await ensureVisionModel(root)
   // 與既有檔案鎖、目錄鎖互斥；有界等待自然釋放，不接管、不刪鎖，也不提早啟動瀏覽器。
   const lockDeadline = Date.now() + 90000
   while (!ownedLock) {
@@ -57,7 +59,6 @@ try {
       evidence.waitingForLockSince ??= new Date().toISOString(); save(); await Bun.sleep(1000)
     }
   }
-  await ensureVisionModel(root)
   // 同時核對固定模型與轉換後的虛擬路徑，否則新增同源資源會在真正驗證前誤報缺檔。
   for (const file of webFiles) if (file !== 'sw.js') assert.equal(hash(readFileSync(join(root, 'dist/web', file))), hash(webAssetBytes(root, file)), `資源 bytes 不符：${file}`)
   evidence.staticVersion = readFileSync(join(root, 'dist/web/sw.js'), 'utf8').match(/const version = '([a-f0-9]{16})'/)?.[1]; assert(evidence.staticVersion)
