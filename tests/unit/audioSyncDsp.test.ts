@@ -130,6 +130,16 @@ test('邊界條件：短於 3 秒拒絕、非合約速度拋錯、selfWindowStar
 
   // 空訊號與不足一幀不崩潰
   expect(extractOnsetEnvelope(new Float32Array(FFT_FRAME_SIZE - 1)).envelope.length).toBe(0);
+
+  // 44.1kHz 非整除步長（220.5 樣本／5ms）須維持精確 200Hz 格線，30 秒片段大偏移不得累積漂移
+  const sr441 = 44100;
+  const ref441 = synthesizeSalsaTrack({ durationSec: 30, bpm: 180, sampleRate: sr441, seed: 7044 });
+  const shiftSamples = Math.round(18.76 * sr441);
+  const self441 = new Float32Array(shiftSamples + ref441.length);
+  self441.set(ref441, shiftSamples);
+  const aligned441 = alignAudioPcm({ refPcm: ref441, selfPcm: self441, rate: 1, sampleRate: sr441 });
+  expect(aligned441.confident).toBe(true);
+  expect(Math.abs((aligned441.offsetMs ?? 0) - 18760)).toBeLessThanOrEqual(10);
 });
 
 // 直接執行單輪 60s × 120s 壓力對拍並保留 30s 逾時，避免在 --coverage 插樁下重複跑完整套件而超時。

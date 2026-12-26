@@ -267,8 +267,10 @@ export function extractOnsetEnvelope(pcm, sampleRate = TARGET_SAMPLE_RATE) {
     return { envelope: new Float32Array(0), rms, activeOnsets: 0 };
   }
 
-  const hopSamples = Math.max(1, Math.round((sampleRate * HOP_MS) / 1000));
-  // 採用零填充置中 STFT（每幀視窗對齊 f * hopSamples），避免非置中半窗（+16ms）在 0.5x/0.75x 慢速重採樣時放大為 >20ms 系統偏差。
+  // 必須保留精確 5ms（200Hz）浮點步長，避免 44100Hz 等非整除取樣率（220.5 樣本／格）四捨五入後隨片長累積毫秒漂移。
+  const hopSamples = (sampleRate * HOP_MS) / 1000;
+  if (!Number.isFinite(hopSamples) || hopSamples <= 0) return { envelope: new Float32Array(0), rms, activeOnsets: 0 };
+  // 採用零填充置中 STFT（每幀視窗對齊 Math.round(f * hopSamples)），避免非置中半窗（+16ms）在 0.5x/0.75x 慢速重採樣時放大為 >20ms 系統偏差。
   const halfFrame = FFT_FRAME_SIZE >> 1;
   const frames = Math.floor(pcm.length / hopSamples);
   if (frames <= 2) return { envelope: new Float32Array(0), rms, activeOnsets: 0 };
@@ -301,7 +303,7 @@ export function extractOnsetEnvelope(pcm, sampleRate = TARGET_SAMPLE_RATE) {
   const envelope = new Float32Array(frames);
 
   for (let f = 0; f < frames; f++) {
-    const start = f * hopSamples - halfFrame;
+    const start = Math.round(f * hopSamples) - halfFrame;
     for (let i = 0; i < FFT_FRAME_SIZE; i++) {
       const idx = start + i;
       fftRe[i] = (idx >= 0 && idx < pcm.length ? pcm[idx] : 0) * hann[i];
