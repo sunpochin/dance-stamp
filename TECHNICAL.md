@@ -1,9 +1,9 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-**P2 Service Worker 增量雜湊複用與子路徑相容（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像搬新家時如果大箱子裡的東西沒變，核對條碼一樣就直接搬過去，不必整箱重買一份。以前只要網站改了一行字，離線更新就會把約 31 MB 的 AI 模型與 WASM 全部重抓一次；現在新版安裝時會先比對舊快取裡相同檔案的 SHA-256 指紋，完全一樣就直接複用、有改才重抓，同時支援放在網站子目錄（例如 `/dance-stamp/`）也能正常離線運作。
+**P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
 
-技術決策：在 [sw.js](web/sw.js) 的 `install` 流程新增 `reuseVerified(path, previousCaches)`：先掃描既有的 `dance-stamp-web-*` 舊快取（不碰無關快取），**僅針對純二進位大型模型／WASM（`.wasm`、`.tflite`）**且舊快取實際 bytes 通過新版 manifest 的 `SHA-256` 雜湊驗證時才直接複用寫入新快取；HTML／JS／CSS／MD 等帶回應政策標頭（CSP、Permissions-Policy）之資源每次升版皆一律重抓（維持 `scripts/build-web.ts` 以 `pagesHeaders` 觸發標頭更新的語意），其餘缺失、異動或損壞資源亦維持 `fetch(new Request(..., { cache: 'reload' }))` 與雜湊驗證，保留「安裝不自動 `skipWaiting`、任一失敗整批刪除候選快取」原不變量。另以 `scopePrefix()`、`resolveAsset()`、`manifestPath()` 依 `worker.registration?.scope` 動態對應根目錄或子路徑託管（無 `registration` 時維持根目錄相容），不改動 `scripts/build-web.ts` 既定 manifest 格式。新增獨立單元回歸 [swIncremental.test.ts](tests/unit/swIncremental.test.ts)（保留 `offlineCache.test.ts` 原樣）；真實子路徑靜態站與實體手機離線更新仍標記未驗證。
+技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
 
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
@@ -12,6 +12,10 @@
 **零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學反解 `drawLayer` 算出「一樣高的疊影」（縮放誤差 `0.00%`、投影誤差 `0.01%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.19 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.8 ms` 即產出通過接地與評分守衛的小抄**與 5 工具深度隔離保全；第三波通過 8 拍精準切片（開跳誤差 `0 ms`）、時間不變手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
 
 技術設計、實測數據、Chrome 探針限制與執行命令見 [三波驗證證據](docs/evidence/ai-native-wave-validations.md) 與 [隔離實驗說明](scripts/qa/ai-native/README.md)；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
+
+**AI-Native MVE-1 音訊自動對時與 MVE-2 骨架／解碼基準（#269）**：先用隔離開發實驗驗證兩個提效槓桿，不改動 `web/` 產品碼。白話說，MVE-1 讓電腦在 25 毫秒內比對兩片聲音自動找起點與速度；MVE-2 把跳轉抓圖換成連續解碼並改用 33 點人體骨架，60 秒分析從 32.96 秒降到 6.33 秒（快 5.21×），10 秒離線裁切匯出只要 0.85 秒（快 11.71×）。
+
+技術設計、實測數字、工具入口與真實舞片 Kill 條件見 [MVE 基準證據](docs/evidence/ai-native-mve-benchmarks.md) 與 [執行說明](scripts/qa/ai-mve/README.md)；目前僅通過合成基準，待本機實拍驗證後才決定是否接入產品。
 
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
@@ -575,6 +579,10 @@ PR #84 的獨立續審另重現新 QA runner 的兩個收尾缺陷：launch 已�
 更新保留原生等待生命週期，不呼叫 skipWaiting、clients.claim，也不因 controllerchange 重載。顯示新版待用，要求先另存工作及原片、關閉所有本站舊分頁後再開啟。只有 activate 清理本產品舊的公開 cache，不碰 IndexedDB 或其他 cache 名稱。首次在線備妥並重開受控制頁面後才可離線重開；影片需已有副本，或重新選取本機原檔。瀏覽器清除／回收仍可能使應用與媒體分別缺少，重新檢查會報不完整，不承諾永久離線或首次離線開站。生命週期依 [W3C Service Workers](https://www.w3.org/TR/service-workers/)；本節不宣告所有瀏覽器已支援或實測。
 
 2026-10-31（#103）：連按「重新檢查」時，以最後一輪的離線結論為準；像先後問兩次門是否鎖好，遲來的舊答案不能蓋掉較新的檢查。啟動、worker 事件與手動重查共用 `refresh` 的遞增序號，在容量前置、原生回覆及錯誤後核對當前輪次。舊通道仍照原五秒期限清理，不序列化而阻擋新檢查，不另設版號或更改 worker／快取／資料格式；建置仍依內容產生新指紋。修正前的誤報、真正 MessageChannel 逾時、原生 SW 回覆與資料保全證據見 [離線回覆順序](docs/evidence/issue-103-offline-status-order.md)。
+
+**P2 Service Worker 增量雜湊複用與子路徑相容（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像搬新家時如果大箱子裡的東西沒變，核對條碼一樣就直接搬過去，不必整箱重買一份。以前只要網站改了一行字，離線更新就會把約 31 MB 的 AI 模型與 WASM 全部重抓一次；現在新版安裝時會先比對舊快取裡相同檔案的 SHA-256 指紋，完全一樣就直接複用、有改才重抓，同時支援放在網站子目錄（例如 `/dance-stamp/`）也能正常離線運作。
+
+技術決策：在 [sw.js](web/sw.js) 的 `install` 流程新增 `reuseVerified(path, previousCaches)`：先掃描既有的 `dance-stamp-web-*` 舊快取（不碰無關快取），**僅針對純二進位大型模型／WASM（`.wasm`、`.tflite`）**且舊快取實際 bytes 通過新版 manifest 的 `SHA-256` 雜湊驗證時才直接複用寫入新快取；HTML／JS／CSS／MD 等帶回應政策標頭（CSP、Permissions-Policy）之資源每次升版皆一律重抓（維持 `scripts/build-web.ts` 以 `pagesHeaders` 觸發標頭更新的語意），其餘缺失、異動或損壞資源亦維持 `fetch(new Request(..., { cache: 'reload' }))` 與雜湊驗證，保留「安裝不自動 `skipWaiting`、任一失敗整批刪除候選快取」原不變量。另以 `scopePrefix()`、`resolveAsset()`、`manifestPath()` 依 `worker.registration?.scope` 動態對應根目錄或子路徑託管（無 `registration` 時維持根目錄相容），不改動 `scripts/build-web.ts` 既定 manifest 格式。新增獨立單元回歸 [swIncremental.test.ts](tests/unit/swIncremental.test.ts)（保留 `offlineCache.test.ts` 原樣）；真實子路徑靜態站與實體手機離線更新仍標記未驗證。
 
 ### 不需人工版號的自動更新檢查（2026-10-30，#13）
 

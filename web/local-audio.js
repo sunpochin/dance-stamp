@@ -1,11 +1,12 @@
-/* 檔案用途：有界讀取本機 MP4 的 AAC 片段，避開 Safari 元素來源漏音。所在層：媒體。主要關聯：main.js、timeline.js、RECORD_COMPARE.md。 */
+/* 檔案用途：有界讀取本機 MP4／MOV 的 AAC 片段，避開 Safari 元素來源漏音。所在層：媒體。主要關聯：main.js、timeline.js、RECORD_COMPARE.md。 */
 import { MAX_COMPARISON_MS } from './timeline.js';
-// ponytail: 只支援單軌 AAC-LC 的一般 MP4；其餘格式明確拒絕，之後有實片需求才擴充 demux。
+// ponytail: 支援一般 MP4 與 QuickTime／iPhone MOV（mp4a v0／v1）的單軌 AAC-LC；其餘格式明確拒絕，避免猜測未驗證封包結構。
 export const audioBudget = Object.freeze({ metadata: 8 * 1024 * 1024, samples: 250_000, packet: 16 * 1024, batch: 8, seconds: MAX_COMPARISON_MS / 1000, sampleRate: 48_000, channels: 2 });
-const unsupported = () => new Error('Safari 音訊相容合成目前支援一般 MP4 的單一 AAC-LC 音軌（最多雙聲道、48kHz）。此片格式或資源超出範圍，請改用 Chrome；原片與前次 VS 保留。');
+const unsupported = () => new Error('Safari 音訊相容合成目前支援一般 MP4／MOV 的單一 AAC-LC 音軌（最多雙聲道、48kHz）。此片格式或資源超出範圍，請改用 Chrome；原片與前次 VS 保留。');
 const require = value => { if (!value) throw unsupported(); };
 export function safariAudio(userAgent = navigator.userAgent) {
-  return /AppleWebKit/.test(userAgent) && !/Chrome|Chromium|Edg|OPR|Android/.test(userAgent);
+  // iOS 上所有瀏覽器（含 EdgiOS／CriOS）皆使用 WebKit 引擎；僅排除非 iOS 的 Chromium／Edge／Opera 與 Android。
+  return /AppleWebKit/.test(userAgent) && !/Chrome|Chromium|Edg(?!iOS)|OPR|Android/.test(userAgent);
 }
 const u32 = (v, p) => v.getUint32(p);
 const u64 = (v, p) => { const n = Number(v.getBigUint64(p)); require(Number.isSafeInteger(n)); return n; };
@@ -46,9 +47,20 @@ function descriptor(v, p, end) {
 function aacConfig(v, stsd) {
   const p = need(stsd, 8); require(u32(v, p) === 0 && u32(v, p + 4) === 1);
   const entry = one(boxes(v, p + 8, stsd.end), 'mp4a'); need(entry, 28);
-  // QuickTime v1/v2、外部資料參照與加密 entry 另有語意；不能猜它們的封包位置。
-  require(v.getUint16(entry.start + 8) === 0 && v.getUint16(entry.start + 6) === 1);
-  const esds = one(boxes(v, entry.start + 28, entry.end), 'esds'); need(esds, 4);
+  const version = v.getUint16(entry.start + 8);
+  // 支援標準 MP4（v0，28B）與 QuickTime／iPhone MOV 的 mp4a v1（多 16B 欄位，共 44B）；仍拒絕 v2、外部資料參照與加密 entry。
+  require((version === 0 || version === 1) && v.getUint16(entry.start + 6) === 1);
+  if (version === 1) need(entry, 44);
+  const entryChildren = boxes(v, entry.start + (version === 1 ? 44 : 28), entry.end);
+  let esds = one(entryChildren, 'esds', true);
+  if (!esds && version === 1) {
+    // QuickTime MOV 常將 esds 包在 wave（siDecompressionParam）內；若帶 frma 必須確認原格式仍是 mp4a。
+    const waveChildren = children(v, one(entryChildren, 'wave'));
+    const frma = one(waveChildren, 'frma', true);
+    if (frma) require(frma.end - frma.start === 4 && text(v, frma.start) === 'mp4a');
+    esds = one(waveChildren, 'esds');
+  }
+  require(esds); need(esds, 4);
   require(u32(v, esds.start) === 0);
   const es = descriptor(v, esds.start + 4, esds.end); require(es.tag === 3 && es.end - es.start >= 3 && v.getUint8(es.start + 2) === 0);
   const config = descriptor(v, es.start + 3, es.end); require(config.tag === 4 && config.end - config.start >= 13 && v.getUint8(config.start) === 0x40 && v.getUint8(config.start + 1) === 0x15);
@@ -91,9 +103,12 @@ export async function readAudioTrack(file, signal) {
   const track = children(v, audio[0]), mdia = children(v, one(track, 'mdia')), scale = timescale(v, one(mdia, 'mdhd'));
   const minf = children(v, one(mdia, 'minf')), stbl = children(v, one(minf, 'stbl')), stsd = one(stbl, 'stsd'), config = aacConfig(v, stsd);
   require(scale === config.sampleRate && !stbl.some(b => ['ctts', 'stz2', 'senc', 'saiz', 'saio'].includes(b.type)));
-  // 只接受自包含資料，不可依外部 URL 讀取來源或將壞 offset 當音訊。
+  // 只接受自包含資料（MP4 的 url  或 QuickTime MOV 的 alis，旗標均須為 1 且無外部位址），不可依外部參照讀取來源。
   const dref = one(children(v, one(minf, 'dinf')), 'dref'), dr = need(dref, 8);
-  require(u32(v, dr + 4) === 1); const url = one(boxes(v, dr + 8, dref.end), 'url '); require(url.end - url.start === 4 && u32(v, url.start) === 1);
+  require(u32(v, dr + 4) === 1);
+  const drefEntries = boxes(v, dr + 8, dref.end);
+  require(drefEntries.length === 1 && (drefEntries[0].type === 'url ' || drefEntries[0].type === 'alis'));
+  require(drefEntries[0].end - drefEntries[0].start === 4 && u32(v, drefEntries[0].start) === 1);
   let shift = 0, audioStart = 0, audioEnd = Infinity;
   const edts = one(track, 'edts', true);
   if (edts) {
@@ -104,7 +119,8 @@ export async function readAudioTrack(file, signal) {
       const q = p + 8 + i * stride, duration = version ? u64(v, q) : u32(v, q), at = version ? Number(v.getBigInt64(q + 8)) : v.getInt32(q + 4);
       require(Number.isSafeInteger(at) && u32(v, q + stride - 4) === 0x10000);
       if (at === -1) { require(i === 0 && n === 2); delay = duration / movieScale; }
-      else { require(at >= 0 && i === n - 1); shift = delay - at / scale; audioStart = delay; audioEnd = delay + duration / movieScale; }
+      // ISO/IEC 14496-12 §8.6.6：segment_duration === 0 代表開放結尾（一路播到音軌結束），不可誤算為 0 秒導致整段靜音。
+      else { require(at >= 0 && i === n - 1); shift = delay - at / scale; audioStart = delay; audioEnd = duration === 0 ? Infinity : delay + duration / movieScale; }
     }
   }
   const sz = one(stbl, 'stsz'), sp = need(sz, 12), fixed = u32(v, sp + 4), n = u32(v, sp + 8);
