@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "baseBranches": [
+    "main"
+  ],
+  "releaseBranches": [],
+  "requiredChecks": [
+    {
+      "name": "harness",
+      "appId": 15368
+    },
+    {
+      "name": "linux-install-restart",
+      "appId": 15368
+    },
+    {
+      "name": "app-coverage",
+      "appId": 15368
+    }
+  ],
+  "review": {
+    "kind": "codex",
+    "logins": [
+      "chatgpt-codex-connector[bot]"
+    ],
+    "minimum": 1
+  },
+  "mergeMethod": "merge"
+}

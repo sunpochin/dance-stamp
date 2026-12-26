@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { webFiles as files, notices, pagesHeaders, webNotice, visionAssets, binaryAssetHashes, webAssetBytes } from './web-assets'
+import { webFiles as files, notices, pagesHeaders, webNotice, visionAssets, binaryAssetHashes, webAssetBytes, ensureVisionModel } from './web-assets'
 import { readAllowed } from './package-web'
 const root = resolve(import.meta.dir, '..'), target = resolve(root, 'dist/web')
 // 必須先檢查才寫入；打包後才拒絕，已可能沿輸出連結改到別處的檔案。
@@ -11,6 +11,8 @@ if (lstatSync(target, { throwIfNoEntry: false })) readAllowed(target, [...files,
 const result = await Bun.build({ entrypoints: files.filter(f => f.endsWith('.js') && f !== 'sw.js' && !visionAssets[f]).map(f => resolve(root, 'web', f)), target: 'browser', write: false })
 if (!result.success) { console.error(result.logs); process.exit(1) }
 const digest = createHash('sha256')
+// 建置前先確保本機快取已有符合 SHA-256 的模型檔，讓 dist/web 仍完整隨包離線提供。
+await ensureVisionModel(root)
 // 版本、manifest 與實際輸出共用轉換後的 bytes，避免修好授權連結卻讓離線校驗仍期待根文件內容。
 const resourceBytes = new Map([...files, ...notices].map(file => [file, notices.includes(file)
   ? new TextEncoder().encode(webNotice(file, readFileSync(resolve(root, file), 'utf8')))
