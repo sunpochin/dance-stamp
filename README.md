@@ -2,7 +2,7 @@
 
 這是最近一次 main 成功完整量測；新測試失敗時保留上次成功數字，最新狀態請看首頁 CI。
 
-來源：[76bddfff90d09930f742a836ce14bbb2a9f9dfad](https://github.com/sunpochin/dance-stamp/commit/76bddfff90d09930f742a836ce14bbb2a9f9dfad) · [CI 執行與可下載報告](https://github.com/sunpochin/dance-stamp/actions/runs/42530952497)
+來源：[d10953ad30aec84dac70b66ba2b3b7ee1e2bbc43](https://github.com/sunpochin/dance-stamp/commit/d10953ad30aec84dac70b66ba2b3b7ee1e2bbc43) · [CI 執行與可下載報告](https://github.com/sunpochin/dance-stamp/actions/runs/51872297013)
 
 25 個 web/*.js 全列入分母；83 個瀏覽器流程通過。單元、VM 與隔離 Chromium 的插樁合成測試不代表真機或影音品質驗收。
 
