@@ -110,7 +110,7 @@
     {
       "source": "vendor/reviewlatch/src/cli.ts",
       "destination": "vendor/reviewlatch/src/cli.ts",
-      "sha256": "6a233a35a833cea979626a8c24604b1d5dd7a34413bfff7fc8aadf54b06c132f",
+      "sha256": "81088b867bede68c197ab266982a9052dac02d61774b2bf8c161485cb0545098",
       "treatment": "active-copy",
       "distribution": "public"
     },
@@ -124,14 +124,14 @@
     {
       "source": "vendor/reviewlatch/src/gate.ts",
       "destination": "vendor/reviewlatch/src/gate.ts",
-      "sha256": "5f86bed7ec364c4ad01792b39e1ca994c1d5531ab95a42ed8b8764814df0f8bd",
+      "sha256": "fe406e04cd8e84478c0ead751946fb1880d12bcb3e5a2d6ad1b457e508ae6046",
       "treatment": "active-copy",
       "distribution": "public"
     },
     {
       "source": "vendor/reviewlatch/src/github.ts",
       "destination": "vendor/reviewlatch/src/github.ts",
-      "sha256": "bd602952035bc96798e9d8eaea1469c994efed90c7c3eb8698dbda4418d32437",
+      "sha256": "fe8ca932198616dfa6646dd2861ac90eaf4a9f523f997d9a0548f5d3745784b6",
       "treatment": "active-copy",
       "distribution": "public"
     },
@@ -173,28 +173,28 @@
     {
       "source": "vendor/reviewlatch/src/review-loop.ts",
       "destination": "vendor/reviewlatch/src/review-loop.ts",
-      "sha256": "764a7664891f9fa9b4f2ba127771b20ce5df2b19213dc694cc1a4dc02d5f8292",
+      "sha256": "42292cc35951a08e09f2cf7be6bc2eee5cd2026856f1ac10f025f7afcf832401",
       "treatment": "active-copy",
       "distribution": "public"
     },
     {
       "source": "vendor/reviewlatch/src/review-post.ts",
       "destination": "vendor/reviewlatch/src/review-post.ts",
-      "sha256": "388860241c4a4a9e92b78c7ecb9604d1505f55b5109ad47d5f03516ef1897761",
+      "sha256": "9422b1b29bb8bfc65ecb7fc9b3a01fbbf7c6945373e01d5254233b68465bc1aa",
       "treatment": "active-copy",
       "distribution": "public"
     },
     {
       "source": "vendor/reviewlatch/src/threads-write.ts",
       "destination": "vendor/reviewlatch/src/threads-write.ts",
-      "sha256": "ffd5d2426f065421c2df19873212751118024593dbd0d1827febbfa8b6deff59",
+      "sha256": "cad9577abb505748d95afbfc5f42ef825fccee6543bcecf005178641687a9660",
       "treatment": "active-copy",
       "distribution": "public"
     },
     {
       "source": "vendor/reviewlatch/manifest.json",
       "destination": "vendor/reviewlatch/manifest.json",
-      "sha256": "12baa3efad6e644f21aa15ecb8a7338401b635fe72ea50f3944361e7b068661d",
+      "sha256": "dc95d41bc44a8ff463b0e1f29c2f60758f70149028971f9068d186f6c4cc0bb2",
       "treatment": "active-copy",
       "distribution": "public"
     }
