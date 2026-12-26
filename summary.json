@@ -1,7 +1,7 @@
 {
-  "sourceHead": "d10953ad30aec84dac70b66ba2b3b7ee1e2bbc43",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51872297013",
-  "generatedAt": "2026-12-26T01:04:05.726Z",
+  "sourceHead": "633d2707c2b113f9cfffd6d2795a74b32ac2e9d5",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51896605322",
+  "generatedAt": "2026-12-26T04:52:57.908Z",
   "scope": "All web/*.js; unit + VM + isolated Chromium; synthetic checks",
   "sourceHashes": {
     "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
@@ -40,9 +40,9 @@
     },
     "statements": {
       "total": 6306,
-      "covered": 5923,
+      "covered": 5924,
       "skipped": 0,
-      "pct": 93.92
+      "pct": 93.94
     },
     "functions": {
       "total": 1139,
@@ -52,9 +52,9 @@
     },
     "branches": {
       "total": 3719,
-      "covered": 3228,
+      "covered": 3230,
       "skipped": 0,
-      "pct": 86.79
+      "pct": 86.85
     },
     "branchesTrue": {
       "total": 0,
@@ -608,15 +608,15 @@
       },
       "statements": {
         "total": 2483,
-        "covered": 2329,
+        "covered": 2330,
         "skipped": 0,
-        "pct": 93.79
+        "pct": 93.83
       },
       "branches": {
         "total": 1453,
-        "covered": 1240,
+        "covered": 1242,
         "skipped": 0,
-        "pct": 85.34
+        "pct": 85.47
       },
       "uncoveredLines": [
         249,
