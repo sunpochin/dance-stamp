@@ -9,6 +9,7 @@ import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recover
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
 import { exportExplicitPts } from './export-pts.js';
+import { chooseExportTargetMode } from './pts-plan.js';
 import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
 
@@ -139,6 +140,23 @@ function mediaFilename(blob, prefix, output = false) {
 /** @param {'reference-download' | 'take-download' | 'output-download' | 'partial-download'} id @param {Blob} blob @param {string} prefix */
 function download(id, blob, prefix) {
   const link = $(id); link.href = urlFor(id, blob); link.download = mediaFilename(blob, prefix, id === 'output-download'); link.hidden = false;
+}
+function canShareOutputFile() {
+  if (!outputBlob || typeof navigator.share !== 'function') return false;
+  if (typeof navigator.canShare !== 'function') return true;
+  try {
+    // 以既有 outputBlob 建立輕量 File 參照檢查影片檔分享能力（不複製底層 bytes），避免在僅支援網址分享的瀏覽器露出無法分享影片的按鈕。
+    const file = new File([outputBlob], $('output-download').download || mediaFilename(outputBlob, 'dance-vs', true), { type: outputBlob.type });
+    return navigator.canShare({ files: [file] });
+  } catch { return false; }
+}
+function syncShareControl() {
+  const button = $('share'), hasOutput = !!outputBlob;
+  // 精簡比較介面只在已成檔且瀏覽器實際支援系統檔案分享（如 iPhone Safari 存相簿／AirDrop）時顯示；
+  // 完整介面維持既有行為（成檔後一律顯示，由點擊當下執行 navigator.canShare 並回報退路訊息）。
+  const visible = hasOutput && (!comparisonOnly || canShareOutputFile());
+  button.hidden = !visible;
+  button.disabled = comparisonOnly ? !visible : !hasOutput;
 }
 function releaseCamera() {
   cameraWatch?.abort(); cameraWatch = null;
@@ -963,6 +981,7 @@ $('export').addEventListener('click', () => operation(async signal => {
       let result;
       try {
         result = await exportExplicitPts({ reference: currentReferenceFile, self: takeBlob, recipe: value, presentation,
+        targetMode: chooseExportTargetMode(comparison(value).durationMs),
         tracks: { reference: following.track('reference'), self: following.track('self') }, signal,
         progress: ({ stage, fraction }) => {
           // 音畫並行，audio 只是局部百分比；沿逐格進度且等兩軌提交完 finalizing 才滿格，避免倒退或提早100%。
@@ -1040,7 +1059,7 @@ $('export').addEventListener('click', () => operation(async signal => {
     $('output-download').textContent = presentation ? '下載疊影影片' : '下載 VS 影片';
     $('output-status').textContent = `這支${$('export-layout').value === 'overlay' ? '疊影' : '左右並排'}影片對應目前的比較設定。`;
     output.pause(); output.src = urls.get('output-download'); output.hidden = false;
-    $('share').disabled = false;
+    syncShareControl();
     try {
       await persistExport(blob, exportInfo.decodedDurationMs, presentation);
       status('VS 影片已成檔並保存在此瀏覽器。請下載，離開本站後重新播放驗證。');
@@ -1304,7 +1323,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   }
   if (outputAssetId && !state.data.assets.some(a => a.id === outputAssetId)) {
     clearDeletedPlayer('output', ['output-download']); $('output-download').hidden = true; output.hidden = true;
-    outputAssetId = null; outputBlob = null; outputRecipe = undefined; $('share').disabled = true; $('output-status').textContent = '此 VS 已移除，仍可用保留的原片重新合成。';
+    outputAssetId = null; outputBlob = null; outputRecipe = undefined; syncShareControl(); $('output-status').textContent = '此 VS 已移除，仍可用保留的原片重新合成。';
   }
   closeDeleteDialog(false); renderLibrary();
   status('指定的本站資料已移除；原始檔、原相簿與其他筆記保留。');
@@ -1368,7 +1387,7 @@ function renderLibrary() {
         outputBlob = blob; outputAssetId = artifact.assetId; outputRecipe = undefined; download('output-download', blob, artifact.presentation ? 'dance-overlay' : 'dance-vs');
         $('output-download').textContent = artifact.presentation ? '下載疊影影片' : '下載 VS 影片';
         $('output-status').textContent = `已取回當時保存的${artifact.presentation ? '疊影影片' : 'VS'}；影片對應其原本的比較設定。`;
-        output.src = urls.get('output-download'); output.hidden = false; $('share').disabled = false;
+        output.src = urls.get('output-download'); output.hidden = false; syncShareControl();
         status('已取回保存的 VS，可用下方連結下載。');
       }, `export:${artifact.id}:download`));
       li.append(button('刪除此 VS 輸出…', () => showDelete('export', artifact.id), `export:${artifact.id}:delete`));
@@ -2162,7 +2181,7 @@ ready = (async () => {
   state = await readLibrary(); validateBackup(state.data);
   // 不自動改寫其他分頁可能仍在錄製的 take；恢復操作會先取得該 take 的互斥鎖。
   renderLibrary(); $('storage-status').textContent = `此瀏覽器有 ${state.data.videos.length} 份影片筆記。`;
-  applyPracticeSettings(); updateControls();
+  applyPracticeSettings(); updateControls(); syncShareControl();
   // 能力檢查獨立於筆記開啟；離線服務或 persist 失敗不能讓既有資料無法使用。
   startOffline({ offline: $('offline-status'), capacity: $('capacity-status'), persistence: $('persistence-status'), updates: $('update-status'), updateNotice: $('update-notice'), applyUpdate: $('apply-update'),
     // 保存佇列、播放與相機也要結束；已選 File 則由提示明說重載後須重新選取。

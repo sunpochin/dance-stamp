@@ -1,6 +1,6 @@
 /* 用途：以純數值／合成索引核對產品引擎邊界，不啟 Worker 或 codec。所在層：隔離單元。關聯：pts-plan.js、pts-audio.js、pts-input.js。 */
 import { expect, test } from 'bun:test'
-import { exportPlan, outputFrames, validateFrame, validateSourceRange, validateTrack } from '../../web/pts-plan.js'
+import { exportPlan, outputFrames, validateFrame, validateSourceRange, validateTrack, FRAGMENTED_TARGET_THRESHOLD_MS, chooseExportTargetMode } from '../../web/pts-plan.js'
 import { comparison, positions } from '../../web/timeline.js'
 import { pcmCursor, copyPcm } from '../../web/pts-audio.js'
 import { auditEdits } from '../../web/pts-input.js'
@@ -264,4 +264,41 @@ test('fMP4 moof 碎片邊界 20ms 內微縫可通過，掉格或超限缺口與�
   expect(() => validateFrame({ timestamp: 0, duration: 0.1 }, 0.2, 1)).toThrow('覆蓋')
   // 未來影格（timestamp > target）絕對禁止提前顯示。
   expect(() => validateFrame({ timestamp: 0.05, duration: 0.0333 }, 0.04, 1)).toThrow('覆蓋')
+})
+
+test('超過 60 秒門檻自動切換分塊 fMP4 target，並保留未實測旗標於 owner 診斷', async () => {
+  expect(FRAGMENTED_TARGET_THRESHOLD_MS).toBe(60_000)
+  for (const ms of [1, 3000, 15000, 60000, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(chooseExportTargetMode(ms)).toBe('buffer')
+  }
+  for (const ms of [60001, 120000, 300000]) {
+    expect(chooseExportTargetMode(ms)).toBe('fragmented')
+  }
+  await fakeOwner(async instances => {
+    const promise = exportExplicitPts({ recipe: { ...base, endMs: 120000, selfDurationMs: 120000 }, targetMode: 'fragmented' })
+    const worker = instances[0]
+    expect(worker.sent.request.targetMode).toBe('fragmented')
+    const blob = new Blob(['synthetic'], { type: 'video/mp4' })
+    worker.onmessage({
+      isTrusted: true,
+      target: worker,
+      data: {
+        id: worker.sent.id,
+        kind: 'result',
+        blob,
+        diagnostics: {
+          backend: 'explicit-pts',
+          plannedDurationMs: 120000,
+          submittedFrames: 3600,
+          cleanupCallsCompleted: true,
+          cleanupErrors: [],
+          memoryPolicy: { targetMode: 'fragmented', contiguousBufferAvoided: true, retainedEncodedWholeFile: true, pcmCopyChunkBytes: 4194304, libraryResamplerSeconds: 5, fullPcmNotRetained: true, peakMemoryVerified: false },
+          output: { mime: 'video/mp4', bytes: blob.size, targetMode: 'fragmented', encodedChunks: 42, fmp4CompatibilityVerified: false },
+        },
+      },
+    })
+    const result = await promise
+    expect(result.diagnostics.memoryPolicy).toMatchObject({ targetMode: 'fragmented', contiguousBufferAvoided: true, peakMemoryVerified: false })
+    expect(result.diagnostics.output).toMatchObject({ targetMode: 'fragmented', encodedChunks: 42, fmp4CompatibilityVerified: false })
+  })
 })

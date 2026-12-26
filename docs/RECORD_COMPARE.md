@@ -30,7 +30,7 @@
 
 例：老師 A=12、B=32 秒、自己的 C=4 秒、r=1，則比較第 0 秒對應老師第 12 秒／自己第 4 秒，兩片足長時輸出 20 秒。設定比較區間不修改原片；原片可長於 5 分鐘，選定區間的 `(B-A)/r` 最多 300 秒。合法交集為空時禁止播放比較／合成，尾端不足先顯示縮短結果；正負微調與越界均依第 4 節。
 
-比較與輸出共用同一配方、鏡像、全身 fit 與音訊來源，左老師／右自己。自己原片的音軌預設不播放、不混入，老師無音軌時清楚顯示將輸出無聲。完成後保存可編輯配方，兩片原檔不刪除；外部選取的原片預設 session-only，保存副本由使用者明確選擇。重開缺任一片時保留配方並逐側人工確認重連，見 [DATA_FORMAT.md](DATA_FORMAT.md)。
+比較與輸出共用同一配方、鏡像、全身 fit 與音訊來源，左老師／右自己。自己原片的音軌預設不播放、不混入，老師無音軌時清楚顯示將輸出無聲。完成後保存可編輯配方，兩片原檔不刪除；在精簡比較介面中，若瀏覽器支援系統檔案分享（`navigator.canShare({ files })`，如 iPhone Safari 存入照片相簿或 AirDrop），成檔後會一併開放「系統分享 VS」（不支援檔案分享的環境則維持隱藏，僅提供下載）。外部選取的原片預設 session-only，保存副本由使用者明確選擇。重開缺任一片時保留配方並逐側人工確認重連，見 [DATA_FORMAT.md](DATA_FORMAT.md)。
 
 桌面入口已實作，合成雙片與備份重連實測見[既有影片證據](evidence/existing-comparison.md)。G2–G4、G7 的桌面數據與十次「選片 → 校正 → 匯出」穩定性分別記錄，不延伸宣稱 G5 iPhone 保存或原本 G6 相機擷取通過；數值仍以第 5 節為準。G1 相機擷取在此路徑記為不適用，原本錄影路徑仍須獨立通過完整 G1–G7。
 
@@ -193,6 +193,6 @@ Safari 在錄影期間保留示範元素的音高設定並暫時靜音，使用�
 
 ### Safari 明確時間戳比較匯出候選（#11／#229）
 
-白話：同一個輸出按鈕改用「先排好每格與老師聲音，再製片」的本機工具，不再追著即時播放器擷取。配方、兩側鏡像／跟隨、並排／疊影與保存救援沿原流程；目前只是工程候選，尚不能說成品同步已通過。
+白話：同一個輸出按鈕改用「先排好每格與老師聲音，再製片」的本機工具，不再追著即時播放器擷取。配方、兩側鏡像／跟隨、並排／疊影與保存救援沿原流程；超過一分鐘（最長五分鐘）的長片改用「一段一段裝箱」的分塊寫法（fragmented fMP4），避開整支成片塞進同一塊連續記憶體導致手機閃退的風險。目前只是工程候選，尚不能說成品同步或 iOS 相簿／QuickTime 相容性已通過。
 
-技術：Safari export用專屬Worker、固定同源Mediabunny1.65.0與原positions計算PTS；PCM逐包裁切後以Fs×r自然變調，輸出AVC/AAC MP4。舊Safari即時VS/WebM描述保留為原版本歷史，不是失敗後fallback。Chrome與預覽仍原路；Safari錄影供聲守門另依上節候選，不能拿source sample age當舊PCM-clock drift，也不能造觀測漂移0。輸出仍獨立讀回原始片長±100ms後才交換／保存；G1–G7、完整A/B覆蓋與格式真實下載門檻完全維持。300秒BufferTarget峰值、取消物理資源、完整Safari/裝置品質未驗，60秒≤90秒仍需完整流程實測，不以owner interval替代。庫授權／source取得方式見 [第三方告知](../THIRD_PARTY_NOTICES.md)。
+技術：Safari export用專屬Worker、固定同源Mediabunny1.65.0與原positions計算PTS；PCM逐包裁切後以Fs×r自然變調，輸出AVC/AAC MP4。`chooseExportTargetMode(durationMs)` 依 `FRAGMENTED_TARGET_THRESHOLD_MS = 60_000` 決定容器目標：60 秒以內維持 `BufferTarget` 單一 `moov`（保留既有桌面 Safari 60 秒 G7 基準），大於 60 秒自動切至 `AppendOnlyStreamTarget` 與 `Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 })` 收集分塊 `Uint8Array[]`，並在診斷記錄 `memoryPolicy.contiguousBufferAvoided` 與 `output.encodedChunks`。`peakMemoryVerified` 與 `fmp4CompatibilityVerified` 誠實維持 `false`。舊Safari即時VS/WebM描述保留為原版本歷史，不是失敗後fallback。Chrome與預覽仍原路；Safari錄影供聲守門另依上節候選，不能拿source sample age當舊PCM-clock drift，也不能造觀測漂移0。輸出仍獨立讀回原始片長±100ms後才交換／保存；G1–G7、完整A/B覆蓋與格式真實下載門檻完全維持。300秒記憶體峰值、fMP4 實機相簿／QuickTime 相容性、取消物理資源、完整Safari/裝置品質未驗，60秒≤90秒仍需完整流程實測，不以owner interval替代。庫授權／source取得方式見 [第三方告知](../THIRD_PARTY_NOTICES.md)。

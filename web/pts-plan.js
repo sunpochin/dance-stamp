@@ -4,6 +4,13 @@ import { comparison, positions } from './timeline.js';
 export const FPS = 30, AUDIO_RATE = 48000;
 // Chrome MediaRecorder fMP4 在 moof 碎片邊界會有 ~5ms 捨入微縫，設 20ms 容差（嚴格小於 30fps 一格 33.3ms）避免誤殺正常片段，同時仍攔截真掉格與 100ms 缺口。
 export const FRAME_GAP_TOLERANCE_SEC = 0.02;
+// 超過 60 秒（最長 5 分鐘）改用分塊 fMP4，避免 BufferTarget 連續 ArrayBuffer 成長及轉 Blob 時瞬間倍增記憶體，降低 iPhone Safari Jetsam 風險。
+export const FRAGMENTED_TARGET_THRESHOLD_MS = 60_000;
+/** @param {number} durationMs @returns {'buffer' | 'fragmented'} */
+export function chooseExportTargetMode(durationMs) {
+  // 60 秒以下維持單一 moov 緩衝（與既有桌面 Safari 60 秒 G7 證據對齊）；超過 60 秒才切換分塊串流。
+  return Number.isFinite(durationMs) && durationMs > FRAGMENTED_TARGET_THRESHOLD_MS ? 'fragmented' : 'buffer';
+}
 export function exportPlan(recipe) {
   const { durationMs } = comparison(recipe);
   const first = positions(recipe, 0), last = positions(recipe, durationMs);

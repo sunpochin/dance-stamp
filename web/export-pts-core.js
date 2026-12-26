@@ -1,20 +1,20 @@
 /* 用途：依原共同時間線逐格合成完整合法片段。所在層：專用 Worker 匯出。關聯：comparison-renderer.js、pts-audio.js、pts-plan.js、Mediabunny1.65.0。 */
 import { Input, BlobSource, MP4, QTFF, WEBM, MATROSKA, VideoSampleSink, AudioSampleSink, AudioSample, AudioSampleSource, CanvasSource, Output, Mp4OutputFormat, BufferTarget, AppendOnlyStreamTarget, Quality, canEncodeVideo, canEncodeAudio } from './mediabunny.js';
 import { drawSideBySide, drawOverlay } from './comparison-renderer.js';
-import { exportPlan, outputFrames, validateFrame, validateSourceRange, validateTrack, FPS, AUDIO_RATE } from './pts-plan.js';
+import { exportPlan, outputFrames, validateFrame, validateSourceRange, validateTrack, chooseExportTargetMode, FPS, AUDIO_RATE } from './pts-plan.js';
 import { pcmCursor, copyPcm } from './pts-audio.js';
 import { auditEdits } from './pts-input.js';
 import { useSamples, runProducer, closeSource } from './pts-lifecycle.js';
 
 /** @param {import('./pts-types').Request} request @param {AbortSignal} signal @param {(value: import('./pts-types').Progress) => void} [progress] */
 export async function exportPts(request, signal, progress = () => {}) {
-  const { reference, self, recipe, presentation, tracks = {}, targetMode = 'buffer' } = request;
-  const plan = exportPlan(recipe), inputs = [], iterators = [];
+  const { reference, self, recipe, presentation, tracks = {} } = request;
+  const plan = exportPlan(recipe), targetMode = request.targetMode ?? chooseExportTargetMode(plan.durationMs), inputs = [], iterators = [];
   /** @type {import('./pts-types').Diagnostics} */
   const diagnostics = { backend: 'explicit-pts', recipe: { ...recipe }, plannedDurationMs: plan.durationMs,
     submittedFrames: 0, sourceVideoFrameCloseCalls: 0, audio: null, sources: [], cleanupErrors: [],
     selectedPresentationLagMs: { reference: 0, self: 0 }, maxFragmentGapMs: { reference: 0, self: 0 }, checkpoints: [],
-    memoryPolicy: { targetMode, retainedEncodedWholeFile: true, pcmCopyChunkBytes: 4 * 1024 * 1024, libraryResamplerSeconds: 5, fullPcmNotRetained: true, peakMemoryVerified: false },
+    memoryPolicy: { targetMode, contiguousBufferAvoided: targetMode === 'fragmented', retainedEncodedWholeFile: true, pcmCopyChunkBytes: 4 * 1024 * 1024, libraryResamplerSeconds: 5, fullPcmNotRetained: true, peakMemoryVerified: false },
     measurements: 'source-PTS scheduling only; encoded pixel/AV quality independently unverified' };
   let output, videoSource, audioSource, firstError, failed = false, candidate, cancelPromise, heldAudio;
   const remember = error => { if (!failed) { failed = true; firstError = error; } };
@@ -174,7 +174,7 @@ export async function exportPts(request, signal, progress = () => {}) {
     if (target instanceof BufferTarget && !(target.buffer instanceof ArrayBuffer)) throw Error('成檔 buffer 尚未完成。');
     candidate = new Blob(target instanceof BufferTarget && target.buffer ? [target.buffer] : parts, { type: mime });
     if (!candidate.size) throw Error('成檔大小無效。');
-    diagnostics.output = { mime, bytes: candidate.size, targetMode, fmp4CompatibilityVerified: false };
+    diagnostics.output = { mime, bytes: candidate.size, targetMode, encodedChunks: targetMode === 'fragmented' ? parts.length : 1, fmp4CompatibilityVerified: false };
     diagnostics.maximumPcmChunkFrames = maximumPcmChunkFrames; diagnostics.maximumTargetEndBytes = encodedBytes;
   } catch (error) { remember(error); }
   finally {
