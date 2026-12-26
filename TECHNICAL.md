@@ -1,17 +1,21 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-**V1 非產品孤兒檔無損清理驗證（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把教室旁邊沒人用的舊紙箱和實驗道具搬回歷史檔案館，練舞教室本身（`web/`）跟所有安全門鎖（AI harness）一根螺絲都沒動，做出來的網頁檔案跟原本一模一樣大、連指紋都完全相同。
+**P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
 
-技術決策：為後續 Phase 0a（模型移出 Git）＋ Phase 1（瀏覽器測試表驅動整併）＋ Phase 2（`web/` 宣告式 UI 重構）做低風險前導驗證，先在不碰 `web/`、AI harness 與 `package-web.ts` 33 份授權證據的前提下，以 `git rm` 移除 49 份零產品／零 CI／零 harness 相依的檔案（隔離 R&D 原型 `scripts/qa/ai-native/` 9 檔＋3 支單元測試＋1 份證據檔、25 支未被 `run-app.ts` 或 CI 呼叫的 `tests/browser/` 孤兒檔、9 支無引用頂層 `scripts/` 檔，以及已結束的單一分支工作流 `keyboard-linux-controls.yml` 與其腳本；另保留 `tests/browser/metronome-startup.ts` 供 `scripts/verify-metronome.ts` 匯入、`scripts/prepare-phone-preview.py` 供 `docs/PHONE_MEDIA_CHECK.md` 區網 HTTPS 測試憑證準備、`tests/browser/dev-reload.ts` 供本機即時更新回歸，以及由 `tests/app-coverage/prepare-fixtures.ts` 動態組裝字串呼叫的 `scripts/make-beat-fixtures.ts`）。取捨：被移除的隔離實驗與診斷腳本仍完整保存於 Git 歷史（commit `633d270`），未動主線產品與 AI harness，可隨時單檔還原；經 `bun run check`、`bun run package:web` 與 `bun run check:package` 驗證，`dist/web` 建置指紋仍維持 `f93e85db5c676d0a`（位元級零變動）。後續步驟依序為 Phase 0a（`.tflite` 改建置期 SHA-256 拉取快取）、Phase 1（其餘 83 支瀏覽器規格整併）與 Phase 2（`web/` 精簡重構）。
+技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
 
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
-技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至上游 commit `2248e1848346a93341fba3cac3ed1be278cd2e9e`（新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。
+技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至已併入上游 `main` 的 commit `a35538452662d5e4e7f8645775c78c9208934403`（ReviewLatch PR #4 已合併：新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`、嚴格 HTTP 422 行號回退保護、resolve 狀態確認與 Codex v1 完成摘要解析），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。
 
 **零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學反解 `drawLayer` 算出「一樣高的疊影」（縮放誤差 `0.00%`、投影誤差 `0.01%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.19 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.8 ms` 即產出通過接地與評分守衛的小抄**與 5 工具深度隔離保全；第三波通過 8 拍精準切片（開跳誤差 `0 ms`）、時間不變手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
 
 技術設計、實測數據、Chrome 探針限制與執行命令原置於 `docs/evidence/ai-native-wave-validations.md` 與 `scripts/qa/ai-native/README.md`（已於 [#281](https://github.com/sunpochin/dance-stamp/issues/281) V1 封存於 Git 歷史 commit `633d270`）；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
+
+**AI-Native MVE-1 音訊自動對時與 MVE-2 骨架／解碼基準（#269）**：先用隔離開發實驗驗證兩個提效槓桿，不改動 `web/` 產品碼。白話說，MVE-1 讓電腦在 25 毫秒內比對兩片聲音自動找起點與速度；MVE-2 把跳轉抓圖換成連續解碼並改用 33 點人體骨架，60 秒分析從 32.96 秒降到 6.33 秒（快 5.21×），10 秒離線裁切匯出只要 0.85 秒（快 11.71×）。
+
+技術設計、實測數字、工具入口與真實舞片 Kill 條件見 [MVE 基準證據](docs/evidence/ai-native-mve-benchmarks.md) 與 [執行說明](scripts/qa/ai-mve/README.md)；目前僅通過合成基準，待本機實拍驗證後才決定是否接入產品。
 
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
@@ -427,6 +431,10 @@ FFmpeg.wasm 官方也指出與原生效能差距、多執行緒資源需求及�
 ## 9. AI harness 與開發流程
 
 #249 的 [AWM 漂移指引與固定 Spec Kit Lean 試用](docs/evidence/issue-249-spec-kit-lean.md)只調整 AWM 路徑的錯誤提示：回上游修正，再用升版 PR 採用已審版本；其他來源沿原適配規則。保留全部指紋與失敗護欄，未改固定副本、lock 或入口；局部工具試用沒有成為產品必要依賴。
+
+**V1 非產品孤兒檔無損清理驗證（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把教室旁邊沒人用的舊紙箱和實驗道具搬回歷史檔案館，同時把操作手冊裡還會用到的對照量尺留在原位；練舞教室本身（`web/`）跟所有安全門鎖（AI harness）一根螺絲都沒動，做出來的網頁檔案跟原本一模一樣大、連指紋都完全相同。
+
+技術決策：為後續 Phase 0a（模型移出 Git）＋ Phase 1（瀏覽器測試表驅動整併）＋ Phase 2（`web/` 宣告式 UI 重構）做低風險前導驗證，在不碰 `web/`、AI harness 與 `package-web.ts` 33 份授權證據的前提下，以 `git rm` 移除 43 份零產品／零 CI／零 harness 相依的檔案（隔離 R&D 原型 `scripts/qa/ai-native/` 9 檔＋3 支單元測試＋1 份證據檔、23 支未被 `run-app.ts` 或活躍工具配對呼叫的 `tests/browser/` 單次探針、5 支無引用頂層 `scripts/` 檔，以及已結束的單一分支工作流 `keyboard-linux-controls.yml` 與其腳本；保留 `metronome-startup.ts`、`prepare-phone-preview.py`、`dev-reload.ts`、`make-beat-fixtures.ts`，並依獨立審查保留與現行活躍工具／手冊配對的 `launch-native-browser.ts`、`capture-background.js`、`check-media-analyzer.py`、`compare-follow-benchmarks.ts`、`make-storage-fixtures.ts` 與 `storage-size.js`，同時於 [MEDIA_PROBE.md](docs/MEDIA_PROBE.md) 標註封存提交）。取捨：被移除的隔離實驗與單次診斷腳本仍完整保存於 Git 歷史（commit `633d270`，可以 `git show 633d270:<path>` 單檔查閱或還原），未動主線產品與 AI harness；經 `bun run check`、`bun run package:web` 與 `bun run check:package` 驗證，`dist/web` 建置指紋維持位元級一致。
 
 - [AI 協作憲法](AGENTS.md)：唯一規則來源；工具入口保持薄轉接。
 - [開發工作流程](docs/agents/workflow.md)：issue → 獨立分支 → 本機檢查／真機證據 → PR；AI 開票的標題標示實際開票廠商與模型 → 明確核准後發布。
