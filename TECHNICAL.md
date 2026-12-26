@@ -27,6 +27,10 @@
 
 技術決策：靜態 Web 先用 GIS OAuth token model／後續 Dropbox PKCE 直接連接個人空間，區分身分登入、檔案授權與同步；首版不建自有帳號後端。先以選定資料、不可覆寫快照及明確衝突選擇完成手動接續，再評估前景自動同步。分享只對獨立成品副本建立供應商唯讀連結，匿名觀看先用供應商頁面。排除整庫默默上傳、單檔最後寫入覆蓋、公開私人同步根目錄及將分享頁假當媒體 CDN。權限、資料封套、失敗保全、成本與驗收只在上述文件維護；既有本機交換格式維持相容，新增雲端 runtime 與未驗證界線見該文件第 11 節。
 
+**P1-B 雲端多段練習譜系隔離與本機暫存容錯（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像幫同一支老師影片的不同次練習各放一本獨立筆記本，以前只記老師影片編號，錄第二段時會蓋掉第一段的雲端版本紀錄；另外如果瀏覽器暫存裡有一筆文字不小心壞掉，整個雲端清單就會打不開。現在每次練習各自記錄自己的版本樹，遇到壞掉的暫存紀錄也會安全跳過不崩潰。
+
+技術決策：在 [cloud-practice-ui.js](web/cloud-practice-ui.js) 抽出 `practiceBindingKey(account, rootId, videoId, takeId)`、`readPracticeBinding` 與 `parseStoredJson`；寫入綁定鍵改為納入 `takeId`（`dance-stamp-cloud-binding:${account}:${rootId}:${videoId}:${takeId}`），避免同一 `videoId` 的多個練習段（`take`）互相覆寫 `dataset`/`parent`/`mapping` 譜系；讀取時保留舊版 `videoId` 單鍵相容回退，但僅在舊 `mapping.takes` 值明確包含同一 `takeId` 時才沿用，防止新 take 誤掛舊譜系。同步於 [cloud-practice-ui.js](web/cloud-practice-ui.js) 與 [cloud-share-ui.js](web/cloud-share-ui.js) 將全部裸 `JSON.parse(localStorage.getItem(...))` 改為 `parseStoredJson`（對齊 `cloud-ui.js` 既有容錯）。明確保留 [google-drive.js](web/google-drive.js)／[cloud-sharing.js](web/cloud-sharing.js) 上傳後分塊讀回校驗（`download` + `chunkHashes`），不改為僅信任伺服器回傳 `sha256Checksum`。回歸測試補於 [cloudUiStorage.test.ts](tests/unit/cloudUiStorage.test.ts)；真實 Google Drive OAuth 與跨裝置實測仍標記未驗證。
+
 #11／#229 的共用影格 renderer（2026-11-03）：像把排照片的規則留在同一張桌子上，現在的影片畫面仍照原樣排成左右或疊影；未來的解碼照片可用同一張桌子，不必重寫鏡像、人物裁切與文字。此輪只抽取畫圖程式，沒有接入 WebCodecs／Worker，沒有修好 Safari 聲畫失步，也未改預覽／匯出的時間、PCM、Recorder、取消、保存與原品質護欄。
 
 技術上，[comparison-renderer.js](web/comparison-renderer.js) 接受 `{width,height,time,draw(context,sx,sy,sw,sh,dx,dy,dw,dh)}`，透過 `frameCrop` 重用來源秒數的跟隨插值；並排維持 1280×720、兩個 640×672 半框、靠中線與非鏡像標籤，疊影維持自己先畫／老師覆蓋，調整側仍複用原畫布並限縮在各自半框。現有 `videoFrame` 只轉交原 `drawImage(video,...)`，時間採 getter 且無跟隨時不讀，避免純抽取額外碰原生時間快取；不假稱是固定 PTS 快照。主畫面仍擁有 UI／來源／跟隨狀態，單側跟隨沿原 `sourceCrop` adapter。排除複製另一套新引擎專用 renderer、假 video 物件與為新介面重新排版；新模組納入原同源白名單、建置／離線 hash 及下載包。驗證記錄於本次 PR；原生 Safari、實體裝置與完整 G1–G7 本次未驗證，不能由像素回歸替代。
