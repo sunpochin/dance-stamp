@@ -239,14 +239,53 @@ async (page, options) => {
     return { engine: 'Chromium', selectedWebKitBranch: true, safariDeviceAcceptance: false, originalSnapshot, phases, downloads, audioInterruptControl: await page.evaluate(() => window.webkitCapture.audioInterruptControl), audioStateLedger: await page.evaluate(() => window.webkitCapture.audioStateLedger) };
   } catch (error) {
     let observed;
-    try { observed = await page.evaluate(() => {
+    try { observed = await page.evaluate(async () => {
       const a = window.webkitCapture, reference = document.getElementById('reference');
       let capture = null, diagnosticsReadError = null;
       // 原產品首guard packet已存於capture；只在失敗後帶走，不增加正式期媒體時鐘讀取。
       try { capture = JSON.parse(document.getElementById('diagnostics').textContent).capture ?? null; }
       catch (caught) { diagnosticsReadError = caught.name; }
       const rect = reference.getBoundingClientRect();
-      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, referenceTrace: a.referenceTrace, env: { cores: navigator.hardwareConcurrency ?? null, refRect: { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: Math.round(rect.height), innerHeight: window.innerHeight } }, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
+      // 僅在失敗後於獨立暫存 <video> 跑六組 450ms 對照，區分 WSOLA／muted NullAudioSink／可視區／2x暖機成因。
+      const clockProbe = [];
+      const ctx = a.contexts[0]?.context;
+      const runCase = async ({ name, muted, preservesPitch, rate, warmup, visible }) => {
+        const v = document.createElement('video');
+        v.playsInline = true; v.preload = 'auto'; v.src = reference.src;
+        if (visible) { v.style.cssText = 'position:fixed;top:0;left:0;width:160px;height:90px;z-index:99999'; document.body.appendChild(v); }
+        try {
+          await new Promise((res, rej) => { if (v.readyState >= 2) return res(); v.addEventListener('loadeddata', res, { once: true }); v.addEventListener('error', () => rej(new Error('load')), { once: true }); setTimeout(() => rej(new Error('load-timeout')), 3000); });
+          v.muted = muted; if ('preservesPitch' in v) v.preservesPitch = preservesPitch;
+          if (warmup) {
+            v.playbackRate = 2; await v.play();
+            await new Promise(r => setTimeout(r, 120));
+            v.pause();
+            await new Promise(r => { v.addEventListener('seeked', r, { once: true }); v.currentTime = 0; setTimeout(r, 1000); });
+          }
+          v.playbackRate = rate;
+          await v.play();
+          await new Promise(r => setTimeout(r, 150));
+          const t0 = performance.now(), r0 = v.currentTime, a0 = ctx ? ctx.currentTime : null;
+          await new Promise(r => setTimeout(r, 450));
+          const t1 = performance.now(), r1 = v.currentTime, a1 = ctx ? ctx.currentTime : null;
+          v.pause();
+          const dWallMs = Math.round((t1 - t0) * 10) / 10;
+          const dRefMs = Math.round((r1 - r0) * 10000) / 10;
+          const dAudMs = a0 !== null && a1 !== null ? Math.round((a1 - a0) * 10000) / 10 : null;
+          clockProbe.push({ name, dWallMs, dRefMs, dAudMs, ratio: dWallMs > 0 ? Math.round(((dRefMs / rate) / dWallMs) * 1000) / 1000 : null });
+        } catch (err) {
+          clockProbe.push({ name, error: String(err) });
+        } finally { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
+      };
+      for (const spec of [
+        { name: 'muted_pitch_05', muted: true, preservesPitch: true, rate: 0.5, warmup: false, visible: false },
+        { name: 'muted_nopitch_05', muted: true, preservesPitch: false, rate: 0.5, warmup: false, visible: false },
+        { name: 'unmuted_pitch_05', muted: false, preservesPitch: true, rate: 0.5, warmup: false, visible: false },
+        { name: 'muted_pitch_10', muted: true, preservesPitch: true, rate: 1, warmup: false, visible: false },
+        { name: 'muted_pitch_05_visible', muted: true, preservesPitch: true, rate: 0.5, warmup: false, visible: true },
+        { name: 'muted_pitch_05_warmup', muted: true, preservesPitch: true, rate: 0.5, warmup: true, visible: false },
+      ]) await runCase(spec);
+      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, referenceTrace: a.referenceTrace, clockProbe, env: { cores: navigator.hardwareConcurrency ?? null, refRect: { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: Math.round(rect.height), innerHeight: window.innerHeight } }, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
     }); } catch (observationError) { observed = { observationError: { name: observationError.name, message: observationError.message } }; }
     reportedFailure = new Error(String(error) + '\n錄影分支原生紀錄：' + JSON.stringify(observed), { cause: error });
     throw reportedFailure;
