@@ -1,6 +1,8 @@
 <!-- 檔案用途：重現合成媒體及本機資料驗證。所在層：驗收指南。主要關聯：WEB_PREVIEW.md、RECORD_COMPARE.md。 -->
 # Web 回歸與媒體證據
 
+> 封存說明（[#281](https://github.com/sunpochin/dance-stamp/issues/281) V1）：本文件歷史段落所引用的單次手動瀏覽器探針與診斷輔助腳本（如 `long-comparison.js`、`comparison-pitch.js`、`analyze-comparison-pitch.py`、`safari-save-stop-observer.js`、`check-safari-save-stop.py`、`serve-safari-private-rescue.ts`、`check-safari-private-guard.py`、`safari-private-rescue-observer.js`、`file-audio-player.html`、`check-file-audio.py` 等）已封存於 Git 歷史 commit `633d270`；如需本機重跑單次歷史探針，可用 `git show 633d270:<path>` 檢視或單檔取回。
+
 ## 五分鐘既有影片比較（#195）
 
 白話驗法：準備兩支超過五分鐘的合成影片，確認太長會提示、縮短後可用、取消不丟資料，最後真的下載完整五分鐘 VS。原相機 60 秒矩陣不變；這個案例只用本機測片，不呼叫相機／麥克風。
