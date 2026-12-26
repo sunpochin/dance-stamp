@@ -25,9 +25,10 @@ function setupSw({
   const fetched: string[] = []
   const handlers: Record<string, (event: any) => void> = {}
   const manifestObj = Object.fromEntries(Object.entries(manifestEntries).map(([path, body]) => [path, sha256(body)]))
+  // 沿用 offlineCache.test.ts 注入方式，避免 app-coverage Istanbul 儀表化移除 /* __MANIFEST__ */ 註解導致 manifest 為空。
   const source = sourceForVm('web/sw.js')
     .replace('__BUILD__', version)
-    .replace('/* __MANIFEST__ */ {}', JSON.stringify(manifestObj))
+    .replace('const files =', `Object.assign(manifest, ${JSON.stringify(manifestObj)});\nconst files =`)
 
   runInNewContext(source, {
     ...vmCoverageContext(),
@@ -77,41 +78,45 @@ function setupSw({
   return { stores, fetched, install, handleFetch }
 }
 
-test('install 複用通過新 manifest SHA-256 驗證的舊快取大檔，僅重抓變動或損壞資源', async () => {
+test('install 僅複用通過 SHA-256 驗證的舊快取大型二進位（WASM／模型）；文件／程式資源一律重抓以套用最新回應政策標頭', async () => {
   const sw = setupSw({
     version: 'v2',
     manifestEntries: {
-      '/': 'index-v2',
+      '/': 'unchanged-html-new-csp',
+      '/timeline.js': 'unchanged-js-new-headers',
       '/vision_wasm_internal.wasm': 'unchanged-31mb-wasm',
       '/efficientdet.tflite': 'unchanged-model',
-      '/corrupt.js': 'good-js-v2',
+      '/corrupt.wasm': 'good-wasm-v2',
     },
     existingCaches: {
       'dance-stamp-web-v1': {
-        '/': 'index-v1-old',
+        '/': 'unchanged-html-new-csp',
+        '/timeline.js': 'unchanged-js-new-headers',
         '/vision_wasm_internal.wasm': 'unchanged-31mb-wasm',
         '/efficientdet.tflite': 'unchanged-model',
-        '/corrupt.js': 'tampered-bytes',
+        '/corrupt.wasm': 'tampered-bytes',
       },
       // 無關快取絕不列入複用來源。
-      'unrelated-cache': { '/': 'index-v2' },
+      'unrelated-cache': { '/corrupt.wasm': 'good-wasm-v2' },
     },
     network: {
-      '/': 'index-v2',
-      '/corrupt.js': 'good-js-v2',
+      '/': 'unchanged-html-new-csp',
+      '/timeline.js': 'unchanged-js-new-headers',
+      '/corrupt.wasm': 'good-wasm-v2',
       '/vision_wasm_internal.wasm': 'unchanged-31mb-wasm',
       '/efficientdet.tflite': 'unchanged-model',
     },
   })
 
   await sw.install()
-  // 未變動的 WASM 與模型直接由舊快取經 SHA-256 驗證複用，不重新走網路。
-  expect(sw.fetched).toEqual(['/', '/corrupt.js'])
+  // 未變動的 WASM 與模型直接由舊快取經 SHA-256 驗證複用；HTML／JS 即使位元組未變也一律重抓以更新回應標頭，損壞 WASM 亦須重抓。
+  expect(sw.fetched).toEqual(['/', '/timeline.js', '/corrupt.wasm'])
   const v2 = sw.stores.get('dance-stamp-web-v2')!
   expect(v2.get('/vision_wasm_internal.wasm')).toBe('unchanged-31mb-wasm')
   expect(v2.get('/efficientdet.tflite')).toBe('unchanged-model')
-  expect(v2.get('/')).toBe('index-v2')
-  expect(v2.get('/corrupt.js')).toBe('good-js-v2')
+  expect(v2.get('/')).toBe('unchanged-html-new-csp')
+  expect(v2.get('/timeline.js')).toBe('unchanged-js-new-headers')
+  expect(v2.get('/corrupt.wasm')).toBe('good-wasm-v2')
 })
 
 test('子路徑部署（如 /dance-stamp/）正確對應 install 下載與 fetch 攔截，且不接管範圍外路徑', async () => {

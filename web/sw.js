@@ -34,10 +34,12 @@ async function matches(response, path) {
 }
 /** @param {string} path @param {Cache[]} previousCaches */
 async function reuseVerified(path, previousCaches) {
+  // 僅對純二進位大型模型／WASM（約 31 MB）進行舊快取複用；HTML／JS／CSS 等帶回應政策標頭（CSP／Permissions-Policy）之資源每次升版皆須重抓。
+  if (!/\.(?:wasm|tflite)$/.test(path)) return undefined;
   for (const previous of previousCaches) {
     try {
       const cached = await previous.match(path);
-      // 只有既有快取的實際 bytes 通過新版 manifest SHA-256 驗證才複用，避免每次小改都重抓 ~31 MB WASM／模型檔。
+      // 只有既有快取的實際 bytes 通過新版 manifest SHA-256 驗證才複用，避免每次小改都重抓 ~31 MB 未變動 WASM／模型檔。
       if (cached && await matches(cached, path)) return cached;
     } catch { /* 舊快取讀取失敗時直接退回網路重新下載與驗證。 */ }
   }
