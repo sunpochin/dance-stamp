@@ -70,7 +70,7 @@ function watchPage(page: Page) {
 
 let server: ReturnType<typeof Bun.serve> | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 // 獨立跟隨結果也走真正預設頁；整合時不能退回暫藏工具全開的介面。
-const defaultInterfaceScenarios = new Set(['simplified-comparison', 'adjusted-side-preview', 'person-follow', 'follow-results', 'follow-performance', 'webkit-follow-results', 'follow-runtime', 'cloud-integration', 'metronome-integration', 'cloud-pending-recovery', 'cloud-probe-reconnect', 'cloud-share-recovery'])
+const defaultInterfaceScenarios = new Set(['simplified-comparison', 'adjusted-side-preview', 'person-follow', 'follow-results', 'follow-performance', 'webkit-follow-results', 'follow-runtime', 'cloud-integration', 'metronome-integration', 'cloud-pending-recovery', 'cloud-probe-reconnect', 'cloud-share-recovery', 'audio-sync'])
 // 停止路徑名稱直接沿用原回歸模組，避免完整量測另抄清單而漏掉已存在的入口。
 // 原metadata-stop種類與全案順序由platform-plan單一來源保留。
 // 新介面與更新排程必須進同一輪，否則舊版的高覆蓋率不能替整合後的來源背書。
@@ -180,7 +180,7 @@ try {
     updateMode = 'current'
     assert(/^[a-z][a-z-]+$/.test(name), '只接受明確的瀏覽器回歸名稱')
     // exact Worker route 必須走網路；SW 的離線／更新驗收仍由原其他案例負責，不以此代驗。
-    const routedWorker = ['follow-runtime', 'webkit-audio-branch', 'webkit-capture-branch', 'explicit-pts-owner', 'native-aac-refusal'].includes(name)
+    const routedWorker = ['follow-runtime', 'webkit-audio-branch', 'webkit-capture-branch', 'explicit-pts-owner', 'native-aac-refusal', 'audio-sync'].includes(name)
     const selectedSafari = ['webkit-audio-branch', 'webkit-capture-branch', 'webkit-follow-results', 'explicit-pts-owner'].includes(name)
     const context = await browser.newContext({ ...(routedWorker ? { serviceWorkers: 'block' as const } : {}), ...(selectedSafari ? { userAgent: 'AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15' } : {}) }), page = await context.newPage(), started = Date.now()
     try {

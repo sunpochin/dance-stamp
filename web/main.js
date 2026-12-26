@@ -9,6 +9,7 @@ import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recover
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
 import { exportExplicitPts } from './export-pts.js';
+import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
@@ -61,6 +62,8 @@ const sourceTimelines = [
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
 let operationTrigger, operationFocus, comparisonPlayback;
+/** @type {{ takeId: string, previousOffsetMs: number, appliedOffsetMs: number } | null} */
+let lastAutoSyncUndo = null;
 /** @type {{ file: File, revision: number } | null} */
 let shareDraft = null;
 let shareSending = false;
@@ -79,6 +82,12 @@ let beatEditorVideoId, beatDirty = false;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
 
+function clearAutoSyncUndo(resetStatus = false) {
+  lastAutoSyncUndo = null;
+  $('auto-sync-undo').hidden = true;
+  $('auto-sync-undo').disabled = true;
+  if (resetStatus) $('auto-sync-status').textContent = '';
+}
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
   const stoppable = !!active || !!camera || looping || practiceStarting || !reference.paused || !self.paused || following.playing();
@@ -177,6 +186,11 @@ function updateControls() {
   $('new-take').disabled = !referenceDurationMs || !currentVideoId || !!active;
   $('capture').disabled = !camera;
   $('compare').disabled = !referenceDurationMs || !selfDurationMs || !!pendingTakeId || !activeTakeId || !!active;
+  const canAutoSync = !active && !pendingTakeId && !!currentReferenceFile && !!takeBlob && !!activeTakeId && referenceDurationMs > 0 && selfDurationMs > 0 && !storageUnconfirmed();
+  $('auto-sync').disabled = !canAutoSync;
+  const canUndoAutoSync = !active && !storageUnconfirmed() && !!lastAutoSyncUndo && lastAutoSyncUndo.takeId === activeTakeId;
+  $('auto-sync-undo').hidden = !canUndoAutoSync;
+  $('auto-sync-undo').disabled = !canUndoAutoSync;
   $('existing-mode').disabled = !!active;
   $('existing-mode').setAttribute('aria-pressed', String(existingMode));
   for (const id of /** @type {const} */ (['reference-start', 'reference-end'])) $(id).disabled = !referenceDurationMs || !existingMode || !!active;
@@ -267,6 +281,7 @@ async function operation(task) {
   for (const id of /** @type {const} */ (['reference-start', 'reference-end', 'self-start'])) $(id).disabled = true;
   stopPractice();
   $('controls').disabled = true; $('compare').disabled = true;
+  $('auto-sync').disabled = true; $('auto-sync-undo').disabled = true;
   reference.controls = false; self.controls = false;
   updateOverlayControls();
   $('practice').disabled = true;
@@ -547,7 +562,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   // 選片先給完整範圍，避免每次練整支影片都要手動解除 15 秒預設。
   $('start').value = '0'; $('end').value = String(selected.duration / 1000);
   $('offset').value = '0'; $('rate').value = '1';
-  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true;
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; clearAutoSyncUndo(true);
   if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔仍保留，新片請重新對齊及匯出。';
   self.pause(); self.removeAttribute('src'); self.load();
   const previous = urls.get('self'); if (previous) URL.revokeObjectURL(previous); urls.delete('self');
@@ -575,7 +590,7 @@ $('self-file').addEventListener('change', () => operation(async signal => {
   selfDurationMs = selected.duration; takeBlob = selected.file; self.muted = true;
   existingMode = true; download('take-download', takeBlob, 'dance-self');
   if (pendingTakeId) { $('confirm-take').hidden = false; status('請播放預覽自拍原片，再確認連結到待恢復的 take。'); return; }
-  activeTakeId = savedTake.id; $('rate').value = '1'; $('offset').value = '0';
+  activeTakeId = savedTake.id; $('rate').value = '1'; $('offset').value = '0'; clearAutoSyncUndo(true);
   sessionMedia.set(savedTake.cameraAssetId, selected.file);
   status(comparisonOnly ? '兩片已載入。設定同一個動作的起點，再一起預覽或輸出 VS。原片不會自動上傳。' : '兩片已載入，原片只在本次開啟。各自選起點，或直接共同預覽；需要重開自動取回時再保存副本。'); updateIntersection(); draw(recipe());
 }));
@@ -588,7 +603,7 @@ $('new-take').addEventListener('click', () => operation(async () => {
   if (takeBlob && !confirm('請先下載目前自拍與 VS。準備新一段後，已保存的舊 take 仍會保留，確定繼續？')) { releaseCamera(); status('已取消準備下一段，原自拍仍保留。'); return; }
   releaseCamera(); self.pause(); self.removeAttribute('src'); self.load();
   const old = urls.get('self'); if (old) { URL.revokeObjectURL(old); urls.delete('self'); }
-  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0';
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0'; clearAutoSyncUndo(true);
   $('intersection').textContent = '請設定新片段與速度，再開啟相機。'; status('已準備下一段；原有錄影與筆記仍保留。');
 }));
 $('camera').addEventListener('click', () => operation(async signal => {
@@ -1559,6 +1574,7 @@ async function openTakeUnlocked(take, signal) {
   const interrupted = recovered || take.state !== 'ready';
   // 只有從 chunks 組回的原片需要落盤；外部 File 與已存中斷片段不能因狀態標籤被自動複製。
   if (recovered) await finalizeTake(take, blob, selfDurationMs, true);
+  clearAutoSyncUndo(true);
   updateIntersection(); draw(recipe()); status(interrupted ? '已取回可播放的中斷片段，仍標示中斷；請檢查長度並下載原片。' : '自拍與校正配方已取回。原片可另外下載。');
 }
 $('confirm-take').addEventListener('click', () => operation(async signal => {
@@ -1576,7 +1592,7 @@ $('confirm-take').addEventListener('click', () => operation(async signal => {
 async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
-  releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null;
+  releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; clearAutoSyncUndo(true);
   $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
@@ -1975,14 +1991,119 @@ function changeComparison(change) {
     updateControls();
   });
 }
-for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror'])) $(id).addEventListener('change', () => changeComparison(() => {}));
+for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror'])) $(id).addEventListener('change', () => {
+  if (id === 'offset') clearAutoSyncUndo(false);
+  changeComparison(() => {});
+});
 for (const [id, target, video] of /** @type {const} */ ([['reference-start', 'start', reference], ['reference-end', 'end', reference], ['self-start', 'offset', self]])) $(id).addEventListener('click', () => {
+  if (target === 'offset') clearAutoSyncUndo(false);
   const time = video.currentTime.toFixed(3);
   changeComparison(() => { $(target).value = time; });
 });
-for (const el of $('offset-controls').querySelectorAll('button')) el.addEventListener('click', () => changeComparison(() => {
-  $('offset').value = String((Math.round(Number($('offset').value) * 1000) + Number(el.dataset.offset)) / 1000);
+for (const el of $('offset-controls').querySelectorAll('button')) el.addEventListener('click', () => {
+  clearAutoSyncUndo(false);
+  changeComparison(() => {
+    $('offset').value = String((Math.round(Number($('offset').value) * 1000) + Number(el.dataset.offset)) / 1000);
+  });
+});
+$('auto-sync').addEventListener('click', () => operation(async signal => {
+  if (!currentReferenceFile || !takeBlob || !activeTakeId) throw new Error('請先載入示範與練習影片。');
+  const value = recipe(), previousOffsetMs = value.offsetMs;
+  // 先清除上一輪復原鈕，避免本輪取消或失敗後仍留著無效的舊按鈕。
+  clearAutoSyncUndo(false);
+  $('auto-sync-status').textContent = '正在分析兩片音軌節拍，請保持前景…';
+  status('正在分析兩片音軌節拍，請保持前景；可隨時取消，原起點與影片保留。');
+  let res;
+  try {
+    res = await autoSyncAudio({
+      reference: currentReferenceFile,
+      self: takeBlob,
+      recipe: value,
+      selfFocusMs: Math.round(self.currentTime * 1000),
+      signal,
+    });
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    // 取消或 Worker 異常不能污染原有 offset、IndexedDB 與已匯出的 VS。
+    diagnostics.autoSync = { confident: false, reason: 'unsupported-or-cancelled', offsetMs: null };
+    $('auto-sync-status').textContent = refusalMessage('unsupported-or-cancelled');
+    throw error;
+  }
+
+  if (!res.confident || res.offsetMs === null) {
+    diagnostics.autoSync = {
+      confident: false,
+      reason: res.reason ?? 'low-correlation',
+      offsetMs: null,
+      correlation: res.correlation,
+      psr: res.psr,
+      peakRatio: res.peakRatio,
+      overlapMs: res.overlapMs,
+      rate: res.rate,
+      elapsedMs: res.diagnostics?.ownerElapsedMs,
+    };
+    const message = refusalMessage(res.reason);
+    $('auto-sync-status').textContent = message;
+    status(message);
+    return;
+  }
+
+  let nextRange;
+  try {
+    nextRange = comparison({ ...value, offsetMs: res.offsetMs });
+  } catch {
+    nextRange = { durationMs: 0 };
+  }
+  if (!nextRange.durationMs || nextRange.durationMs <= 0) {
+    diagnostics.autoSync = {
+      confident: false,
+      reason: 'empty-intersection',
+      offsetMs: null,
+      correlation: res.correlation,
+      psr: res.psr,
+      peakRatio: res.peakRatio,
+      overlapMs: res.overlapMs,
+      rate: res.rate,
+      elapsedMs: res.diagnostics?.ownerElapsedMs,
+    };
+    const message = refusalMessage('empty-intersection');
+    $('auto-sync-status').textContent = message;
+    status(message);
+    return;
+  }
+
+  diagnostics.autoSync = {
+    confident: true,
+    reason: null,
+    offsetMs: res.offsetMs,
+    correlation: res.correlation,
+    psr: res.psr,
+    peakRatio: res.peakRatio,
+    overlapMs: res.overlapMs,
+    rate: res.rate,
+    elapsedMs: res.diagnostics?.ownerElapsedMs,
+  };
+  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表。
+  $('offset').value = (res.offsetMs / 1000).toFixed(3);
+  const nextValue = recipe();
+  await saveCurrentRecipe(nextValue, signal);
+  await align(nextValue, 0, signal);
+  updateIntersection();
+  updateSourceTimelines();
+  lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
+  const message = `已依音軌自動對齊起點為 ${(res.offsetMs / 1000).toFixed(3)} 秒（相關係數 ${res.correlation.toFixed(2)}）；可按播放確認，或點「還原原起點」及 ±10／50 毫秒微調。`;
+  $('auto-sync-status').textContent = message;
+  status(message);
 }));
+$('auto-sync-undo').addEventListener('click', () => {
+  const undo = lastAutoSyncUndo;
+  if (!undo || undo.takeId !== activeTakeId || active || pendingTakeId) return;
+  clearAutoSyncUndo(false);
+  changeComparison(() => {
+    $('offset').value = (undo.previousOffsetMs / 1000).toFixed(3);
+  });
+  $('auto-sync-status').textContent = `已還原原起點為 ${(undo.previousOffsetMs / 1000).toFixed(3)} 秒。`;
+});
 $('copy-self').addEventListener('click', () => operation(async signal => {
   const take = state.data.takes.find(t => t.id === activeTakeId), blob = takeBlob;
   if (!take || !blob) throw new Error('請先選取並連結我的影片。');

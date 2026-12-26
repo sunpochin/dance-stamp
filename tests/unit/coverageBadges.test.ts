@@ -57,11 +57,11 @@ test('只有 main 成功後的獨立工作可寫入 badge 分支', () => {
 })
 
 // 平台拆分不能用少一案／重複一案的every(pass)冒充完整，也不混合兩台counter。
-test('Linux82／Mac3精確catalog，保留原81案順序及真正拒絕案', () => {
-  expect(fullCatalog).toHaveLength(84); expect(new Set(fullCatalog).size).toBe(84)
+test('Linux83／Mac3精確catalog，保留原81案順序及真正拒絕案', () => {
+  expect(fullCatalog).toHaveLength(85); expect(new Set(fullCatalog).size).toBe(85)
   expect(macPtsCatalog).toEqual(['webkit-audio-branch', 'explicit-pts-owner', 'webkit-capture-branch'])
   expect(linuxCatalog).toEqual([...fullCatalog.filter(name => !macPtsCatalog.includes(name)), 'native-aac-refusal'])
-  expect(linuxCatalog).toHaveLength(82)
+  expect(linuxCatalog).toHaveLength(83)
   for (const [matrix, catalog, platform] of [['linux-full', linuxCatalog, 'linux'], ['mac-pts-selected', macPtsCatalog, 'darwin']] as const) {
     const run = { status: 'passed', matrix, environment: { platform }, scenarios: catalog.map(name => ({ name, status: 'passed' })) }
     expect(() => assertCompleteRun(run)).not.toThrow()
@@ -73,7 +73,7 @@ test('Linux完整平台badge明示範圍，Macselected不得拿來出全球badge
   const f = fixture()
   f.write('run.json', { ...f.run, matrix: 'linux-full', scenarios: linuxCatalog.map(name => ({ name, status: 'passed' })) }); f.generate()
   const summary = JSON.parse(readFileSync(join(f.output, 'summary.json'), 'utf8'))
-  expect(summary.scope).toContain('Linux complete platform catalog (82 cases)')
+  expect(summary.scope).toContain('Linux complete platform catalog (83 cases)')
   expect(summary.scope).toContain('counters are not combined')
   expect(JSON.parse(readFileSync(join(f.output, 'lines.json'), 'utf8')).label).toBe('Linux App lines')
   f.write('run.json', { ...f.run, matrix: 'mac-pts-selected', environment: { platform: 'darwin' }, scenarios: macPtsCatalog.map(name => ({ name, status: 'passed' })) })

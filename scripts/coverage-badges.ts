@@ -14,7 +14,7 @@ export function createCoverageBadges(directory: string, destination: string, sou
   assert.equal(run.sourceHead, sourceHead, '提交不同')
   assert.equal(run.status, 'passed', '量測未通過')
   assertCompleteRun(run, ['full', 'linux-full'])
-  const linux = run.matrix === 'linux-full', scope = linux ? 'All web/*.js; Linux complete platform catalog (82 cases); unit + VM + isolated Chromium. Three native AAC success cases are required on macOS separately; counters are not combined.' : 'All web/*.js; unit + VM + isolated Chromium; synthetic checks'
+  const linux = run.matrix === 'linux-full', scope = linux ? 'All web/*.js; Linux complete platform catalog (83 cases); unit + VM + isolated Chromium. Three native AAC success cases are required on macOS separately; counters are not combined.' : 'All web/*.js; unit + VM + isolated Chromium; synthetic checks'
   assert.equal(run.trackedChanges, false, '來源不是乾淨提交')
   assert.deepEqual(run.appFiles, appFiles, '產品分母不同')
   assert.deepEqual(run.sourceHashes, sourceHashes, '產品來源不同')
