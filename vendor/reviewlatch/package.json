@@ -7,7 +7,7 @@
   "repository": { "type": "git", "url": "https://github.com/sunpochin/reviewlatch.git" },
   "bin": { "reviewlatch": "src/cli.ts" },
   "exports": "./src/index.ts",
-  "files": ["src", "examples", "docs", "action.yml", "AGENTS.md", "TECHNICAL.md", "CHANGELOG.md", "README.md", "README.zh-TW.md", "LICENSE", "NOTICE.md"],
+  "files": ["src", "examples", "docs", "integrations", "action.yml", "AGENTS.md", "TECHNICAL.md", "CHANGELOG.md", "README.md", "README.zh-TW.md", "LICENSE", "NOTICE.md"],
   "engines": { "bun": ">=1.4.2" },
   "scripts": {
     "test": "bun test --isolate tests",
