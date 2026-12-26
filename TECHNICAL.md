@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**V3（Phase 1 試點）瀏覽器測試共用輔助與表驅動整併（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把原本 6 位同學各自抄了整套工具箱的檢查表，改成先放一套共用工具盒（`helpers.js`），再合併成兩本清晰的總檢查冊（`backup-suite.js`、`comparison-resilience.js`）；實際用 Chrome 跑完全部 7 個情境，測到的程式碼覆蓋率一丁點都沒少，反而更好維護。
+
+技術決策：將 6 支活躍瀏覽器回歸檔（`backup-{conflicts,recovery,keyboard}.js` 與 `comparison-{recovery,save-failure,capture-fallback}.js`，共 386 極端塞行／39,482 bytes）重構為共用 ESM 輔助模組 `tests/browser/helpers.js`（80 行）＋兩支模式化套件 `tests/browser/backup-suite.js`（198 行）與 `tests/browser/comparison-resilience.js`（143 行，三檔共 37,994 bytes，檔案數 6→3），並於 `tests/app-coverage/run-app.ts` 改以原生 `import()` 取代 `(0, eval)` 轉接。取捨：單看 6 檔試點時，因不再將多句硬塞同一行且納入可複用至其餘 70+ 支測試的 `helpers.js`，展開行數為 421 vs 386（但體積已減 1,488 bytes，檔案數減半）；後續推廣至剩餘瀏覽器腳本即可攤平 `helpers.js` 並達成大幅減行。實機 Chrome 覆蓋率量測（`existing-comparison` + 6 試點情境）確認行數 67.91%（2288/3369）、函式 60.75%（692/1139）不變，分支覆蓋率由 57.08% 略升至 57.13%，總耗時由 35,229ms 降至 34,048ms；`web/` 與 AI harness 皆 0 變動。
+
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
 技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至上游 commit `2248e1848346a93341fba3cac3ed1be278cd2e9e`（新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。

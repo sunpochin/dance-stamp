@@ -231,10 +231,15 @@ try {
       // 影格守門也以recovery開頭，必須留在原TS函式入口，不能被一般恢復分流攔走。
       const recovery = !frameGuard && name.startsWith('recovery-') ? name.slice('recovery-'.length) : undefined
       const cloud = ['cloud-integration', 'cloud-pending-recovery', 'cloud-probe-reconnect', 'cloud-share-recovery'].includes(name)
-      const path = name === 'metronome-integration' ? resolve(root, 'scripts/verify-metronome.ts') : cloud ? resolve(root, 'scripts/verify-cloud.ts') : resolve(root, 'tests/browser', `${recovery ? 'coverage-recovery' : metadataKind ? 'metadata-stop' : practiceError ? 'practice-native-errors' : tail ? 'vs-save-tail' : name.startsWith('storage-recovery-') ? 'storage-recovery-keyboard' : name === 'webkit-follow-results' ? 'follow-results' : name}.${frameGuard ? 'ts' : 'js'}`)
+      const backupMode = ['backup-conflicts', 'backup-recovery', 'backup-keyboard'].includes(name) ? name.slice('backup-'.length) : undefined
+      const comparisonMode = ['comparison-recovery', 'comparison-save-failure', 'comparison-capture-fallback'].includes(name) ? name.slice('comparison-'.length) : undefined
+      const path = name === 'metronome-integration' ? resolve(root, 'scripts/verify-metronome.ts') : cloud ? resolve(root, 'scripts/verify-cloud.ts') : resolve(root, 'tests/browser', `${backupMode ? 'backup-suite' : comparisonMode ? 'comparison-resilience' : recovery ? 'coverage-recovery' : metadataKind ? 'metadata-stop' : practiceError ? 'practice-native-errors' : tail ? 'vs-save-tail' : name.startsWith('storage-recovery-') ? 'storage-recovery-keyboard' : name === 'webkit-follow-results' ? 'follow-results' : name}.${frameGuard ? 'ts' : 'js'}`)
       assert(existsSync(path), `找不到既有瀏覽器測試：${name}`)
       let result
-      if (name === 'metronome-integration') {
+      if (backupMode || comparisonMode) {
+        const { default: scenario } = await import(pathToFileURL(path).href)
+        result = await scenario(page, { mode: backupMode || comparisonMode, media })
+      } else if (name === 'metronome-integration') {
         const { runMetronomeScenario } = await import(pathToFileURL(path).href)
         result = await runMetronomeScenario(browser, origin)
         result.scenarioSha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
