@@ -1,7 +1,8 @@
 /* 檔案用途：用既有編碼工具製作帶原片聲音的單側跟隨影片。所在層：本機媒體流程。主要關聯：follow.js、recorder.js、local-audio.js、follow-ui.js。 */
 import { load, seek, presentedFrame, record, mediaAction } from './recorder.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
-import { drawFollow, followSize } from './follow.js';
+import { drawFollow, followSize, validateFollowRange, followAudioSchedule } from './follow.js';
+import { advanceCaptureBudget } from './timeline.js';
 
 /** @param {Blob} file @param {import('./follow').Track} track @param {boolean} mirror @param {AbortSignal} parentSignal @param {(fraction:number)=>void} progress @param {AudioContext} [preparedAudio] */
 export async function exportFollow(file, track, mirror, parentSignal, progress, preparedAudio) {
@@ -14,8 +15,7 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
   document.addEventListener('visibilitychange', hidden);
   try {
     signal.throwIfAborted();
-    const durationMs = (track.end - track.start) * 1000;
-    if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 60_001) throw new Error('單側跟隨結果每次最多 60 秒，請縮短片段後重新框選。');
+    const durationMs = validateFollowRange(track.start, track.end);
     await load(video, url, signal);
     Object.assign(canvas, followSize(video, track));
     const context = canvas.getContext('2d', { alpha: false }); if (!context) throw new Error('無法建立跟隨結果畫面。');
@@ -41,19 +41,44 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
     let canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]);
     if (typeof canvasTrack.requestFrame !== 'function') { stream.getTracks().forEach(t => { t.stop(); }); stream = canvas.captureStream(30); canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]); }
     if (!bounded || bufferSource) destination.stream.getAudioTracks().forEach(t => { stream.addTrack(t.clone()); });
+    await mediaAction(video, 'playing', () => video.play(), signal);
+    signal.throwIfAborted();
+    drawFollow(context, video, track, mirror);
+    let audioStarted = false;
+    if (bufferSource) {
+      // 先在啟動 MediaRecorder 前預檢起播區間，避免已越界或漂移超過 100ms 時白白建立錄影器。
+      if (!followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000)) throw new Error('音訊排程失敗，未完成跟隨影片。');
+    } else if (video.currentTime - track.start > 0.1) {
+      throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
+    }
     recording = record(stream, undefined, undefined, { webmOnly: bounded });
     recording.done.catch(error => controller.abort(error));
-    audioStart = sound.currentTime + 0.01; bufferSource?.start(audioStart);
-    await mediaAction(video, 'playing', () => video.play(), signal);
+    signal.throwIfAborted();
+    if (bufferSource) {
+      // record() 在 Safari／行動端可能同步耗時數十毫秒；必須在返回後緊鄰 start() 重新取樣最新時鐘，避免 scheduleAt 落入過去並遮蔽 100ms 護欄。
+      const liveSchedule = followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000);
+      if (!liveSchedule) throw new Error('音訊排程失敗，未完成跟隨影片。');
+      audioStart = liveSchedule.audioStart;
+      bufferSource.start(liveSchedule.scheduleAt, liveSchedule.offset);
+      audioStarted = true;
+    } else if (video.currentTime - track.start > 0.1) {
+      throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
+    }
     const began = performance.now();
     await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-      let frame, videoFrame, finished = false, lastCapture = -Infinity, lastTime = -1, lastProgress = began;
+      let frame, videoFrame, finished = false, lastCapture = began - 1000 / 30, lastTime = -1, lastProgress = began;
       const finish = error => {
         if (finished) return; finished = true; cancelAnimationFrame(frame); if (videoFrame !== undefined) video.cancelVideoFrameCallback(videoFrame);
         signal.removeEventListener('abort', aborted); error ? reject(error) : resolve();
       };
       const aborted = () => finish(signal.reason);
-      const paint = now => { if (now - lastCapture >= 1000 / 30 - 1) { drawFollow(context, video, track, mirror); canvasTrack.requestFrame?.(); lastCapture = now; } };
+      const paint = now => {
+        if (now - lastCapture >= 1000 / 30 - 1) {
+          drawFollow(context, video, track, mirror); canvasTrack.requestFrame?.();
+          // 與主畫面共用 30fps 相位推進，避免 rVFC 與 rAF 在 1ms 容差區重複消耗同一拍點。
+          lastCapture = advanceCaptureBudget(lastCapture, now);
+        }
+      };
       const watch = () => {
         if (!video.requestVideoFrameCallback || finished) return;
         videoFrame = video.requestVideoFrameCallback(() => { if (finished) return; try { paint(performance.now()); watch(); } catch (error) { finish(error); } });
@@ -62,7 +87,7 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
         if (signal.aborted) return aborted();
         const elapsed = (video.currentTime - track.start) * 1000, now = performance.now();
         // 沿用既有 100ms 聲畫護欄；原生 PCM 時鐘停住或領先時不交付錯位影片。
-        if (bufferSource && (sound.state !== 'running' || Math.abs((sound.currentTime - audioStart) * 1000 - elapsed) > 100)) return finish(new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。'));
+        if (audioStarted && (sound.state !== 'running' || Math.abs((sound.currentTime - audioStart) * 1000 - elapsed) > 100)) return finish(new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。'));
         if (elapsed >= durationMs - 20 || video.ended && elapsed >= durationMs - 100) return finish();
         if (video.paused || video.ended) return finish(new Error('原片播放提前中斷，跟隨結果未完成。'));
         if (elapsed > lastTime + 1) { lastTime = elapsed; lastProgress = now; }
@@ -72,7 +97,7 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
       };
       signal.addEventListener('abort', aborted, { once: true }); if (signal.aborted) aborted(); else { watch(); tick(); }
     }));
-    video.pause(); if (bufferSource) { bufferSource.stop(); bufferSource.disconnect(); bufferSource.buffer = null; }
+    video.pause(); if (bufferSource) { if (audioStarted) bufferSource.stop(); bufferSource.disconnect(); bufferSource.buffer = null; }
     const blob = await recording.stop(); signal.throwIfAborted();
     const validation = document.createElement('video'), resultUrl = URL.createObjectURL(blob); validation.muted = true; validation.playsInline = true;
     try {

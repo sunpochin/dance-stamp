@@ -1,5 +1,5 @@
 /* 檔案用途：雙側共用的本機框選與可取消人物分析。所在層：畫面控制。主要關聯：follow.js、person-worker.js、main.js。 */
-import { validBox, matchPerson, followBox, smoothTrack } from './follow.js';
+import { validBox, matchPerson, followBox, smoothTrack, validateFollowRange } from './follow.js';
 import { load, seek, extension } from './recorder.js';
 import { exportFollow } from './follow-export.js';
 import { followMeasurements } from './follow-metrics.js';
@@ -160,6 +160,8 @@ export function createFollowUI(videos, options) {
     button(side).addEventListener('click', () => options.operate(async signal => {
       closeDraft(); const source = options.source(side), [start, end] = options.range(side);
       if (!source) throw new Error('請先選好兩側影片。');
+      // 比較上限已放寬至 5 分鐘，開啟框選前先驗證 60 秒單側跟隨上限，避免先跑完耗時 WASM 分析才在匯出被拒。
+      validateFollowRange(start, end);
       const video = document.createElement('video'); video.muted = true; video.playsInline = true; video.preload = 'auto';
       const trigger = button(side);
       const measuring = metricsEnabled.checked;
@@ -212,8 +214,9 @@ export function createFollowUI(videos, options) {
       if (probe) { probe.workerConstructorMs = (probe.workerConstructorMs ?? 0) + performance.now() - began; probe.workerAttempts++; }
     };
     try {
-      // 音訊若已拒絕啟動，不能再建立 Worker；相容回退仍沿用原有中止檢查。
+      // 音訊若已拒絕啟動，不能再建立 Worker；同時在 try 內再次核對 60 秒上限，確保失敗訊息直接顯示於 modal 內。
       signal.throwIfAborted();
+      validateFollowRange(current.start, current.end);
       createWorker();
       const detect = async search => {
         signal.throwIfAborted();
