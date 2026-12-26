@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Runner } from './github.ts';
+import { OperationError, type Runner } from './github.ts';
 import { object, repository } from './model.ts';
 import {
   buildInlineThreadApiArgs,
@@ -97,8 +97,8 @@ export function postReviewRound(
           url: typeof resp.html_url === 'string' ? resp.html_url : null,
         });
       } catch (lineError) {
-        // 若行號不在 diff hunk 範圍內，自動降級為檔案層級 thread，確保阻擋意見一定進入未結案閘門。
-        if (finding.line !== undefined) {
+        // 僅在確認 GitHub 明確因 422 行號／hunk 驗證拒絕時，才降級為檔案層級 thread；逾時或不明失敗必須 fail closed 停在 failedThreads。
+        if (finding.line !== undefined && lineError instanceof OperationError && lineError.invalidLine) {
           level = 'file';
           try {
             const resp = object(run(buildInlineThreadApiArgs({ owner, name }, payload, finding, bodyPath, true)), 'reviewComment');

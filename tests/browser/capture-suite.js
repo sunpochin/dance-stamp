@@ -1,7 +1,7 @@
 /* 檔案用途：合併合成相機故障與恢復、有拍數倒數完整錄影及早停／短片完整性回歸。所在層：隔離合成媒體回歸。主要關聯：helpers.js、web/main.js、web/storage.js。 */
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { assert, openComparisonPair, openPanel, readLibrary, saveAndVerifyDownload, setField, verifyFileDigest, waitControlsEnabled, waitIdle } from './helpers.js';
+import { assert, openComparisonPair, openPanel, readLibrary, saveAndVerifyDownload, setField, waitControlsEnabled, waitIdle } from './helpers.js';
 
 async function openCameraControl(page, buttonId) {
   await openPanel(page, 'camera-tools');
@@ -440,9 +440,8 @@ async function runIntegrity(page, media, origin) {
   };
   const phases = [];
   const run = async (phase, mode = '') => {
+    // 下載雜湊與長度已在 step 內由 saveAndVerifyDownload 即時核對，外層不重複讀檔計算第二次 SHA-256。
     const value = await step(phase, mode);
-    const downloadedPath = value.actualPartialDownload || value.actualRetryDownload;
-    if (downloadedPath) await verifyFileDigest(downloadedPath, value.expectedDownload || { bytes: value.partialBytes, sha256: value.partialSha }, `${phase}:${mode}`);
     phases.push({ phase, mode, result: value });
     return value;
   };
