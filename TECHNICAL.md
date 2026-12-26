@@ -468,6 +468,10 @@ Service Worker 只快取已知靜態資源，cache 版本來自建置內容 SHA-
 
 CI 已由主分支啟用，本次加 frozen lockfile／ignore-scripts 安裝，再執行同一 `bun run check`。建置產物帶根授權與第三方 notices，伺服器只提供白名單資源，不需金鑰、登入或伺服器 API。這是工程骨架驗收，不表示 #3 的實體媒體 gates 已通過；使用者先做桌面 Web 的決定保留。
 
+**V3（Phase 1 試點）瀏覽器測試共用輔助與表驅動整併（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把原本 6 位同學各自抄了整套工具箱的檢查表，改成先放一套共用工具盒（`helpers.js`），再合併成兩本清晰的總檢查冊（`backup-suite.js`、`comparison-resilience.js`）；實際用 Chrome 跑完全部 7 個情境，測到的程式碼覆蓋率一丁點都沒少，反而更好維護。
+
+技術決策：將 6 支活躍瀏覽器回歸檔（`backup-{conflicts,recovery,keyboard}.js` 與 `comparison-{recovery,save-failure,capture-fallback}.js`，共 386 極端塞行／39,482 bytes）重構為共用 ESM 輔助模組 `tests/browser/helpers.js`（80 行）＋兩支模式化套件 `tests/browser/backup-suite.js`（198 行）與 `tests/browser/comparison-resilience.js`（143 行，三檔共 37,994 bytes，檔案數 6→3），並於 `tests/app-coverage/run-app.ts` 改以原生 `import()` 取代 `(0, eval)` 轉接。取捨：單看 6 檔試點時，因不再將多句硬塞同一行且納入可複用至其餘 70+ 支測試的 `helpers.js`，展開行數為 421 vs 386（但體積已減 1,488 bytes，檔案數減半）；後續推廣至剩餘瀏覽器腳本即可攤平 `helpers.js` 並達成大幅減行。實機 Chrome 覆蓋率量測（`existing-comparison` + 6 試點情境）確認行數 67.91%（2288/3369）、函式 60.75%（692/1139）不變，分支覆蓋率由 57.08% 略升至 57.13%，總耗時由 35,229ms 降至 34,048ms；`web/` 與 AI harness 皆 0 變動，並同步更新 [MEDIA_PROBE.md](docs/MEDIA_PROBE.md) 手動驗證命令改為 `prepare-fixtures.ts` + `run-app.ts`（含備份產生的前置執行順序）。
+
 ## 12. #5 短交易、缺片與安全恢復
 
 IndexedDB 明確實作 0→1 migration；未知路徑拒絕、交易回滾並保留舊版本，錯誤後可重試，不自動 reset。開啟後驗證三個 store、metadata 格式與 revision。讀 metadata 與媒體 key 清單在同一 readonly transaction，依實際 Blob 推導 ready／missing／interrupted；不把失效 object URL 存入 DB，也不以 state 字串取代實際讀回。
