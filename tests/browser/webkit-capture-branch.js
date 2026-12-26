@@ -38,6 +38,25 @@ async (page, options) => {
       return { rows: Object.fromEntries(Object.entries(a.ids).map(([key, ids]) => [key, data[key].filter(row => ids.includes(row.id))])), media };
     };
     a.before = await a.fingerprint(); a.oldUrls = a.urls(); a.muted = document.getElementById('reference').muted;
+    // Chromium 以偽 Safari UA 跑本回歸時，若把 <video muted=true> 寫入底層元素，AudioRendererImpl 會切換至 NullAudioSink／FakeAudioWorker，
+    // 在 macos-15 VM 因計時器合併降至 0.55–0.65×（實測 unmuted 為 0.999×；真 Safari 走 AVFoundation 無此問題）。
+    // 瀏覽器已以 --mute-audio 靜音輸出；此處保留並驗證產品每次 muted 讀寫與還原，僅不讓底層 Chromium 退入 FakeAudioWorker，使示範與 AudioContext 共用同一 CoreAudio 時鐘。
+    a.mutedWrites = [];
+    {
+      const refEl = document.getElementById('reference');
+      const mutedDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted');
+      let logicalMuted = mutedDesc.get.call(refEl);
+      Object.defineProperty(refEl, 'muted', {
+        configurable: true,
+        get() { return logicalMuted; },
+        set(value) {
+          logicalMuted = Boolean(value);
+          a.mutedWrites.push({ mode: a.mode, value: logicalMuted });
+          if (!logicalMuted) mutedDesc.set.call(this, false);
+        },
+      });
+      a.restore.push(() => { delete refEl.muted; mutedDesc.set.call(refEl, a.muted); });
+    }
     // CSP不允許fetch(blob:)；旁聽原Blob與原生URL對應，不放寬產品政策或替換下載bytes。
     a.blobs.set(document.getElementById('output-download').href, await store.readMedia(before.data.exports.at(-1).assetId));
     wrap(window, 'confirm', () => () => true);
@@ -124,6 +143,8 @@ async (page, options) => {
     if (!a.streams.every(stream => stream.getTracks().every(track => track.readyState === 'ended'))) throw new Error(mode + ' 相機未釋放');
     const reference = document.getElementById('reference');
     if (!reference.paused || reference.muted !== a.muted) throw new Error(mode + ' 示範未停止／靜音未還原');
+    const mutedWrites = a.mutedWrites.filter(row => row.mode === mode);
+    if (!mutedWrites.some(row => row.value === true) || mutedWrites.at(-1)?.value !== a.muted) throw new Error(mode + ' 示範靜音切換／還原紀錄不完整');
     const nodes = a.nodes.filter(row => row.mode === mode), recordings = a.recorders.filter(row => row.mode === mode && row.camera);
     const sharedMonitors = a.gains.filter(row => row.role === 'shared-monitor'), captureGains = a.gains.filter(row => row.mode === mode && row.role !== 'shared-monitor');
     if (a.contexts.length !== 1 || sharedMonitors.length !== 1 || sharedMonitors.some(row => row.connectCalls || row.connectReturns)) throw new Error('冷 context 共用 monitor 未被正確辨識，或 Safari monitor 意外接入聲路');
@@ -203,11 +224,11 @@ async (page, options) => {
     let observed;
     try { observed = await page.evaluate(() => {
       const a = window.webkitCapture, reference = document.getElementById('reference');
-      let capture = null, diagnosticsReadError = null;
-      // 原產品首guard packet已存於capture；只在失敗後帶走，不增加正式期媒體時鐘讀取。
-      try { capture = JSON.parse(document.getElementById('diagnostics').textContent).capture ?? null; }
+      let capture = null, exportFailure = null, diagnosticsReadError = null;
+      // 原產品首guard packet與匯出首錯已存於diagnostics；只在失敗後帶走，不增加正式期媒體時鐘讀取。
+      try { const diag = JSON.parse(document.getElementById('diagnostics').textContent); capture = diag.capture ?? null; exportFailure = diag.exportFailure ?? null; }
       catch (caught) { diagnosticsReadError = caught.name; }
-      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
+      return { mode: a.mode, status: document.getElementById('status').textContent, capture, exportFailure, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
     }); } catch (observationError) { observed = { observationError: { name: observationError.name, message: observationError.message } }; }
     reportedFailure = new Error(String(error) + '\n錄影分支原生紀錄：' + JSON.stringify(observed), { cause: error });
     throw reportedFailure;

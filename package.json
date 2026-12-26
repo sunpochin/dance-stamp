@@ -16,7 +16,12 @@
     "check:package": "bun --no-env-file scripts/package-web.ts --check",
     "dev": "bun --watch --no-clear-screen --no-env-file scripts/serve-web.ts --watch",
     "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.sw.json",
-    "lint": "biome lint web --error-on-warnings"
+    "lint": "biome lint web --error-on-warnings",
+    "pr:status": "bun --no-env-file scripts/pr-cli.ts status",
+    "pr:threads": "bun --no-env-file scripts/pr-cli.ts threads",
+    "pr:merge": "bun --no-env-file scripts/pr-cli.ts merge",
+    "agy:review-post": "bun --no-env-file scripts/pr-cli.ts review-post",
+    "reviewlatch:sync": "bun --no-env-file scripts/sync-reviewlatch.ts"
   },
   "license": "PolyForm-Noncommercial-1.0.0",
   "devDependencies": {

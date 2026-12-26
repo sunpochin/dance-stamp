@@ -55,78 +55,6 @@
       "blob": "69125fa69a4a80f676881db84bfcf4743ba61b7b"
     },
     {
-      "source": "vendor/reviewlatch/LICENSE",
-      "destination": "vendor/reviewlatch/LICENSE",
-      "sha256": "c9fbb67b1786fe95dad71460d775a7cb33821e7fb4d6e593dbd0f3e7ba03e31a",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "43e4e96fa21f343cc57d5cb010c8e563a312ea9f"
-    },
-    {
-      "source": "vendor/reviewlatch/package.json",
-      "destination": "vendor/reviewlatch/package.json",
-      "sha256": "06dee2d5f58e01fe4e5586829db6efb1781f587cda5b10a01c1dce98c13bb94e",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "4d3ae56fb59fdf66660c4989fe556cd70c313f3f"
-    },
-    {
-      "source": "vendor/reviewlatch/manifest.json",
-      "destination": "vendor/reviewlatch/manifest.json",
-      "sha256": "60f5255115ead32a8c03f9828d00a4eeade6c2b7324c73b60d63d105d36e08e8",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "e98abea0d0861f1107b8a0e3dbeb86650a986075"
-    },
-    {
-      "source": "vendor/reviewlatch/NOTICE.md",
-      "destination": "vendor/reviewlatch/NOTICE.md",
-      "sha256": "12ec804cc17d03abf6d197ce0e47812a48c0eba67f84577581845df1329bda39",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "2c4db62c4c889d42c284358a47e42ed7d02007d9"
-    },
-    {
-      "source": "vendor/reviewlatch/src/readiness.ts",
-      "destination": "vendor/reviewlatch/src/readiness.ts",
-      "sha256": "917a6c72197ccd24667ffb070aeee427396f5713bb05ea8aacc71780aaf4725a",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "52c4df71b6e2ad76fcaf4b83203cb6fd58d6af53"
-    },
-    {
-      "source": "vendor/reviewlatch/src/gate.ts",
-      "destination": "vendor/reviewlatch/src/gate.ts",
-      "sha256": "5f86bed7ec364c4ad01792b39e1ca994c1d5531ab95a42ed8b8764814df0f8bd",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "0fc2cc357d15d3a1a54ea51521379dee510a540f"
-    },
-    {
-      "source": "vendor/reviewlatch/src/model.ts",
-      "destination": "vendor/reviewlatch/src/model.ts",
-      "sha256": "1f26765c93d5e92f38503b06bfd7f7f95c3561d7e103cb70ec19017a60e03ffb",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "a9f8cdad8d6649b0f715d7a95b21e29d77748452"
-    },
-    {
-      "source": "vendor/reviewlatch/src/policy.ts",
-      "destination": "vendor/reviewlatch/src/policy.ts",
-      "sha256": "3f08b1d76a40c763c79df5293ce8cc044c386a7279cde03f3e5292548e80780f",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "0afb13c99359a96fbd574638735679b6c37ef41c"
-    },
-    {
-      "source": "vendor/reviewlatch/src/checks.ts",
-      "destination": "vendor/reviewlatch/src/checks.ts",
-      "sha256": "87b917ef17ce41d269f8c23e96ad44f6772e8b169a975d35445e277b4bc2594e",
-      "treatment": "active-copy",
-      "distribution": "public",
-      "blob": "288a26992981a7d2d2a41d6d630d8cd2ae3ecdde"
-    },
-    {
       "source": ".claude/hooks/destructive-guard.sh",
       "destination": ".claude/hooks/destructive-guard.sh",
       "sha256": "df0b5a47e4927fa329d9d1bb2fdc8032bef6e1b0a4cd29106b0cbedb499b5744",
@@ -150,6 +78,125 @@
       "reason": "Retain the original MIT license under a product-neutral directory.",
       "distribution": "public",
       "blob": "43e4e96fa21f343cc57d5cb010c8e563a312ea9f"
+    },
+    {
+      "source": "vendor/reviewlatch/LICENSE",
+      "destination": "vendor/reviewlatch/LICENSE",
+      "sha256": "c9fbb67b1786fe95dad71460d775a7cb33821e7fb4d6e593dbd0f3e7ba03e31a",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/NOTICE.md",
+      "destination": "vendor/reviewlatch/NOTICE.md",
+      "sha256": "12ec804cc17d03abf6d197ce0e47812a48c0eba67f84577581845df1329bda39",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/package.json",
+      "destination": "vendor/reviewlatch/package.json",
+      "sha256": "7b29f3bb40113f4c0a7406a0af4b04bb4ef0650d802429bc11a4fc3f48dd1c9a",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/checks.ts",
+      "destination": "vendor/reviewlatch/src/checks.ts",
+      "sha256": "87b917ef17ce41d269f8c23e96ad44f6772e8b169a975d35445e277b4bc2594e",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/cli.ts",
+      "destination": "vendor/reviewlatch/src/cli.ts",
+      "sha256": "81088b867bede68c197ab266982a9052dac02d61774b2bf8c161485cb0545098",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/delivery.ts",
+      "destination": "vendor/reviewlatch/src/delivery.ts",
+      "sha256": "d068dcc7541698f8502384c42bf93d50853b31d2268140a35b890c8f2b7dd157",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/gate.ts",
+      "destination": "vendor/reviewlatch/src/gate.ts",
+      "sha256": "fe406e04cd8e84478c0ead751946fb1880d12bcb3e5a2d6ad1b457e508ae6046",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/github.ts",
+      "destination": "vendor/reviewlatch/src/github.ts",
+      "sha256": "fe8ca932198616dfa6646dd2861ac90eaf4a9f523f997d9a0548f5d3745784b6",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/i18n.ts",
+      "destination": "vendor/reviewlatch/src/i18n.ts",
+      "sha256": "1920081dc7a2ce7ec5241e5cf06abc23e17a99124cf9d06b35bd99ca51617667",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/index.ts",
+      "destination": "vendor/reviewlatch/src/index.ts",
+      "sha256": "ccc47824d5a4e86b9df795b829a2c6ac081b656a87755e779cf3199faf664813",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/model.ts",
+      "destination": "vendor/reviewlatch/src/model.ts",
+      "sha256": "1f26765c93d5e92f38503b06bfd7f7f95c3561d7e103cb70ec19017a60e03ffb",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/policy.ts",
+      "destination": "vendor/reviewlatch/src/policy.ts",
+      "sha256": "3f08b1d76a40c763c79df5293ce8cc044c386a7279cde03f3e5292548e80780f",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/readiness.ts",
+      "destination": "vendor/reviewlatch/src/readiness.ts",
+      "sha256": "917a6c72197ccd24667ffb070aeee427396f5713bb05ea8aacc71780aaf4725a",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/review-loop.ts",
+      "destination": "vendor/reviewlatch/src/review-loop.ts",
+      "sha256": "42292cc35951a08e09f2cf7be6bc2eee5cd2026856f1ac10f025f7afcf832401",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/review-post.ts",
+      "destination": "vendor/reviewlatch/src/review-post.ts",
+      "sha256": "9422b1b29bb8bfc65ecb7fc9b3a01fbbf7c6945373e01d5254233b68465bc1aa",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/src/threads-write.ts",
+      "destination": "vendor/reviewlatch/src/threads-write.ts",
+      "sha256": "cad9577abb505748d95afbfc5f42ef825fccee6543bcecf005178641687a9660",
+      "treatment": "active-copy",
+      "distribution": "public"
+    },
+    {
+      "source": "vendor/reviewlatch/manifest.json",
+      "destination": "vendor/reviewlatch/manifest.json",
+      "sha256": "dc95d41bc44a8ff463b0e1f29c2f60758f70149028971f9068d186f6c4cc0bb2",
+      "treatment": "active-copy",
+      "distribution": "public"
     }
   ]
 }

@@ -1,5 +1,7 @@
 /* 檔案用途：驗證自動對拍 Worker owner 的生命週期、取消、背景防護、協議驗證與誠實拒絕訊息。所在層：隔離單元測試。主要關聯：audio-sync.js。 */
 import { expect, test } from 'bun:test'
+import { synthesizeSalsaTrack } from '../../scripts/benchmark-audio-sync.ts'
+import { TARGET_SAMPLE_RATE, alignAudioPcm, createDownsampler, createPacketTimelineFeeder, isPracticeWindowLongEnough } from '../../web/audio-sync-dsp.js'
 import { REFUSAL_MESSAGES, autoSyncAudio, refusalMessage } from '../../web/audio-sync.js'
 
 const baseRecipe = {
@@ -171,4 +173,81 @@ test('取消、Worker error 與 10 秒無進展 watchdog 都會確定性終止 W
   } finally {
     Object.assign(globalThis, savedTimers)
   }
+})
+
+function makePacket(pcm: Float32Array, timestamp: number, sampleRate: number) {
+  return {
+    timestamp,
+    sampleRate,
+    numberOfChannels: 1,
+    numberOfFrames: pcm.length,
+    copyTo(dest: Float32Array, options: { planeIndex: number; format: 'f32-planar'; frameOffset: number; frameCount: number }) {
+      dest.set(pcm.subarray(options.frameOffset, options.frameOffset + options.frameCount))
+    },
+  }
+}
+
+test('最短重疊門檻以練習時間計算：0.5× 與 0.75× 接受換算後達 3 秒的老師片段，自拍仍以原速計算', () => {
+  expect(isPracticeWindowLongEnough(0, 2.0, 0.5)).toBe(true)
+  expect(isPracticeWindowLongEnough(0, 1.49, 0.5)).toBe(false)
+  expect(isPracticeWindowLongEnough(0, 2.25, 0.75)).toBe(true)
+  expect(isPracticeWindowLongEnough(0, 2.24, 0.75)).toBe(false)
+  expect(isPracticeWindowLongEnough(0, 3.0, 1)).toBe(true)
+  expect(isPracticeWindowLongEnough(0, 2.99, 1)).toBe(false)
+  expect(isPracticeWindowLongEnough(5, 5, 0.5)).toBe(false)
+})
+
+test('封包餵送器遇時間戳缺口補齊靜音保持時間軸，不靜默壓縮成錯誤高信心偏移', () => {
+  const sampleRate = 48000
+  const music = synthesizeSalsaTrack({ durationSec: 6, bpm: 180, seed: 4201, sampleRate })
+
+  // 模擬 Codex #277 情境：0..0.1s 靜音後跳至 1.1s 才送出音樂封包，真偏移應為 1100ms 而非 100ms。
+  const refDs = createDownsampler(sampleRate, Math.ceil(6.05 * TARGET_SAMPLE_RATE))
+  refDs.push(music)
+  const selfDs = createDownsampler(sampleRate, Math.ceil(8.05 * TARGET_SAMPLE_RATE))
+  const feeder = createPacketTimelineFeeder({ effStartSec: 0, effEndSec: 8, sourceRate: sampleRate, downsampler: selfDs })
+  expect(feeder.pushSample(makePacket(new Float32Array(Math.round(0.1 * sampleRate)), 0, sampleRate))).toEqual({ ok: true, pushedFrames: 4800 })
+  expect(feeder.pushSample(makePacket(music, 1.1, sampleRate)).ok).toBe(true)
+  expect(feeder.stats().filledGapFrames).toBe(Math.round(1.0 * sampleRate))
+
+  const aligned = alignAudioPcm({ refPcm: refDs.finish(), selfPcm: selfDs.finish(), rate: 1, sampleRate: TARGET_SAMPLE_RATE })
+  expect(aligned.confident).toBe(true)
+  expect(Math.abs((aligned.offsetMs ?? -9999) - 1100)).toBeLessThanOrEqual(15)
+
+  // 模擬 Codex #278 情境：0..0.5s 靜音後跳至 1.0s 才送出音樂封包，真偏移應為 1000ms 而非 500ms。
+  const selfDs2 = createDownsampler(sampleRate, Math.ceil(8.05 * TARGET_SAMPLE_RATE))
+  const feeder2 = createPacketTimelineFeeder({ effStartSec: 0, effEndSec: 8, sourceRate: sampleRate, downsampler: selfDs2 })
+  expect(feeder2.pushSample(makePacket(new Float32Array(Math.round(0.5 * sampleRate)), 0, sampleRate)).ok).toBe(true)
+  expect(feeder2.pushSample(makePacket(music, 1.0, sampleRate)).ok).toBe(true)
+
+  const aligned2 = alignAudioPcm({ refPcm: refDs.finish(), selfPcm: selfDs2.finish(), rate: 1, sampleRate: TARGET_SAMPLE_RATE })
+  expect(aligned2.confident).toBe(true)
+  expect(Math.abs((aligned2.offsetMs ?? -9999) - 1000)).toBeLessThanOrEqual(15)
+})
+
+test('封包餵送器容忍 WebM 1ms 捨入抖動，但明確拒絕超過 2ms 的重疊／倒退封包與格式突變', () => {
+  const sampleRate = 48000
+  const music = synthesizeSalsaTrack({ durationSec: 4, bpm: 180, seed: 4202, sampleRate })
+  const ds = createDownsampler(sampleRate, Math.ceil(5.05 * TARGET_SAMPLE_RATE))
+  const feeder = createPacketTimelineFeeder({ effStartSec: 0, effEndSec: 5, sourceRate: sampleRate, downsampler: ds })
+  // 1024 樣本 @ 48kHz = 21.333ms，以 WebM 整數毫秒時間戳模擬 ±0.5ms 抖動不應誤拒。
+  const packetFrames = 1024
+  for (let offset = 0; offset + packetFrames <= music.length; offset += packetFrames) {
+    const roundedMsSec = Math.round(((offset / sampleRate) * 1000)) / 1000
+    const res = feeder.pushSample(makePacket(music.subarray(offset, offset + packetFrames), roundedMsSec, sampleRate))
+    expect(res.ok).toBe(true)
+  }
+  expect(feeder.stats().filledGapFrames).toBe(0)
+
+  // 超過 2ms 的重疊／倒退封包必須拒絕。
+  const dsOverlap = createDownsampler(sampleRate, Math.ceil(2.05 * TARGET_SAMPLE_RATE))
+  const overlapFeeder = createPacketTimelineFeeder({ effStartSec: 0, effEndSec: 2, sourceRate: sampleRate, downsampler: dsOverlap })
+  expect(overlapFeeder.pushSample(makePacket(new Float32Array(24000), 0, sampleRate)).ok).toBe(true)
+  expect(overlapFeeder.pushSample(makePacket(new Float32Array(24000), 0.3, sampleRate))).toEqual({ ok: false, reason: 'unsupported-or-cancelled' })
+
+  // 中途變更 sampleRate 必須拒絕。
+  const dsRateChange = createDownsampler(sampleRate, Math.ceil(2.05 * TARGET_SAMPLE_RATE))
+  const rateFeeder = createPacketTimelineFeeder({ effStartSec: 0, effEndSec: 2, sourceRate: sampleRate, downsampler: dsRateChange })
+  expect(rateFeeder.pushSample(makePacket(new Float32Array(1024), 0, sampleRate)).ok).toBe(true)
+  expect(rateFeeder.pushSample(makePacket(new Float32Array(1024), 1024 / sampleRate, 44100))).toEqual({ ok: false, reason: 'unsupported-or-cancelled' })
 })

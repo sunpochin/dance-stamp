@@ -7,6 +7,9 @@ export const HOP_MS = 5;
 export const ENVELOPE_HZ = 200;
 export const MAX_REF_PRACTICE_MS = 60_000;
 export const MAX_SELF_WINDOW_MS = 120_000;
+// 容忍 WebM／Matroska 1ms 整數時間戳捨入（±0.5ms）等容器微抖動，但大於 2ms 的缺口須補靜音、大於 2ms 的倒退／重疊須拒絕。
+export const PACKET_JITTER_TOLERANCE_SEC = 0.002;
+const ZERO_CHUNK_FRAMES = 4096;
 
 /** @type {readonly number[]} */
 export const ALLOWED_RATES = Object.freeze([0.5, 0.75, 1]);
@@ -264,8 +267,10 @@ export function extractOnsetEnvelope(pcm, sampleRate = TARGET_SAMPLE_RATE) {
     return { envelope: new Float32Array(0), rms, activeOnsets: 0 };
   }
 
-  const hopSamples = Math.max(1, Math.round((sampleRate * HOP_MS) / 1000));
-  // 採用零填充置中 STFT（每幀視窗對齊 f * hopSamples），避免非置中半窗（+16ms）在 0.5x/0.75x 慢速重採樣時放大為 >20ms 系統偏差。
+  // 必須保留精確 5ms（200Hz）浮點步長，避免 44100Hz 等非整除取樣率（220.5 樣本／格）四捨五入後隨片長累積毫秒漂移。
+  const hopSamples = (sampleRate * HOP_MS) / 1000;
+  if (!Number.isFinite(hopSamples) || hopSamples <= 0) return { envelope: new Float32Array(0), rms, activeOnsets: 0 };
+  // 採用零填充置中 STFT（每幀視窗對齊 Math.round(f * hopSamples)），避免非置中半窗（+16ms）在 0.5x/0.75x 慢速重採樣時放大為 >20ms 系統偏差。
   const halfFrame = FFT_FRAME_SIZE >> 1;
   const frames = Math.floor(pcm.length / hopSamples);
   if (frames <= 2) return { envelope: new Float32Array(0), rms, activeOnsets: 0 };
@@ -298,7 +303,7 @@ export function extractOnsetEnvelope(pcm, sampleRate = TARGET_SAMPLE_RATE) {
   const envelope = new Float32Array(frames);
 
   for (let f = 0; f < frames; f++) {
-    const start = f * hopSamples - halfFrame;
+    const start = Math.round(f * hopSamples) - halfFrame;
     for (let i = 0; i < FFT_FRAME_SIZE; i++) {
       const idx = start + i;
       fftRe[i] = (idx >= 0 && idx < pcm.length ? pcm[idx] : 0) * hann[i];
@@ -715,5 +720,107 @@ export function alignAudioPcm(input) {
     selfOnsets: selfExtracted.activeOnsets,
     refRms: refExtracted.rms,
     selfRms: selfExtracted.rms,
+  };
+}
+
+/**
+ * 依練習時間軸驗證有效抽取窗是否至少達最短重疊秒數。
+ * 示範片在 0.5×／0.75× 下須先換算為練習時間（÷ rate），避免 2 秒示範片於 0.5×（4 秒練習）被提前誤拒。
+ * @param {number} effStartSec
+ * @param {number} effEndSec
+ * @param {number} [rate=1]
+ */
+export function isPracticeWindowLongEnough(effStartSec, effEndSec, rate = 1) {
+  if (!Number.isFinite(effStartSec) || !Number.isFinite(effEndSec) || !Number.isFinite(rate) || rate <= 0) return false;
+  if (effEndSec <= effStartSec) return false;
+  return (effEndSec - effStartSec) / rate >= SYNC_THRESHOLDS.minOverlapMs / 1000;
+}
+
+/**
+ * 建立保時間軸的解碼音訊封包餵送器：
+ * - 正向缺口（> 2ms）以有限零塊補齊靜音，保持 PCM 索引嚴格對齊 effStartSec，避免壓縮時間軸導致錯誤高信心偏移。
+ * - 負向重疊或倒退封包（< -2ms）或格式突變一律拒絕，絕不靜默拉長或猜測時間軸。
+ * - ±2ms 內容器時間戳捨入抖動沿連續取樣推進，不讓 WebM 1ms 量化誤殺合法錄影。
+ * @param {{ effStartSec: number, effEndSec: number, sourceRate: number, downsampler: ReturnType<typeof createDownsampler> }} config
+ */
+export function createPacketTimelineFeeder({ effStartSec, effEndSec, sourceRate, downsampler }) {
+  const totalWindowFrames = Math.max(0, Math.round((effEndSec - effStartSec) * sourceRate));
+  const jitterFrames = Math.max(1, Math.round(PACKET_JITTER_TOLERANCE_SEC * sourceRate));
+  const zeroChunk = new Float32Array(ZERO_CHUNK_FRAMES);
+  /** @type {Float32Array[]} */
+  let planeBuffers = [];
+  let expectedFrame = 0;
+  let decodedFrames = 0;
+  let filledGapFrames = 0;
+
+  /**
+   * 餵入單個解碼後的 AudioSample，回傳是否合法及實際寫入的來源取樣幀數。
+   * @param {{
+   *   timestamp: number,
+   *   sampleRate: number,
+   *   numberOfChannels: number,
+   *   numberOfFrames: number,
+   *   copyTo: (dest: Float32Array, options: { planeIndex: number, format: 'f32-planar', frameOffset: number, frameCount: number }) => void,
+   * }} sample
+   * @returns {{ ok: true, pushedFrames: number } | { ok: false, reason: 'unsupported-or-cancelled' }}
+   */
+  function pushSample(sample) {
+    if (
+      !Number.isFinite(sample.timestamp) ||
+      !Number.isFinite(sample.sampleRate) ||
+      sample.sampleRate !== sourceRate ||
+      !Number.isInteger(sample.numberOfChannels) ||
+      sample.numberOfChannels <= 0 ||
+      !Number.isInteger(sample.numberOfFrames) ||
+      sample.numberOfFrames <= 0
+    ) {
+      return { ok: false, reason: 'unsupported-or-cancelled' };
+    }
+
+    const packetStartFrame = Math.round((sample.timestamp - effStartSec) * sourceRate);
+    const packetEndFrame = packetStartFrame + sample.numberOfFrames;
+    const winStart = Math.max(0, packetStartFrame);
+    const winEnd = Math.min(totalWindowFrames, packetEndFrame);
+    if (winEnd <= winStart) return { ok: true, pushedFrames: 0 };
+
+    const delta = winStart - expectedFrame;
+    if (delta < -jitterFrames) {
+      return { ok: false, reason: 'unsupported-or-cancelled' };
+    }
+    if (delta > jitterFrames) {
+      let remaining = delta;
+      while (remaining > 0) {
+        const chunk = Math.min(remaining, ZERO_CHUNK_FRAMES);
+        downsampler.push(zeroChunk.subarray(0, chunk));
+        remaining -= chunk;
+      }
+      expectedFrame += delta;
+      filledGapFrames += delta;
+    }
+
+    const trimStart = winStart - packetStartFrame;
+    const copyCount = Math.min(winEnd - winStart, totalWindowFrames - expectedFrame);
+    if (copyCount <= 0) return { ok: true, pushedFrames: 0 };
+
+    const channels = sample.numberOfChannels;
+    if (planeBuffers.length !== channels || planeBuffers[0].length < copyCount) {
+      const allocFrames = Math.max(copyCount, planeBuffers[0]?.length ?? 0);
+      planeBuffers = Array.from({ length: channels }, () => new Float32Array(allocFrames));
+    }
+    const views = [];
+    for (let ch = 0; ch < channels; ch++) {
+      const view = planeBuffers[ch].subarray(0, copyCount);
+      sample.copyTo(view, { planeIndex: ch, format: 'f32-planar', frameOffset: trimStart, frameCount: copyCount });
+      views.push(view);
+    }
+    downsampler.push(views);
+    expectedFrame += copyCount;
+    decodedFrames += copyCount;
+    return { ok: true, pushedFrames: copyCount };
+  }
+
+  return {
+    pushSample,
+    stats: () => ({ expectedFrame, decodedFrames, filledGapFrames }),
   };
 }
