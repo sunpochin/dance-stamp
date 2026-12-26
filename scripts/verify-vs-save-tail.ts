@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFile
 import { resolve, join } from 'node:path'
 import { tmpdir, release } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { webHeaders, webPaths, webFiles, webAssetBytes } from './web-assets'
+import { webHeaders, webPaths, webFiles, webAssetBytes, ensureVisionModel } from './web-assets'
 import verify, { cases } from '../tests/browser/vs-save-tail.js'
 
 const [modulePath, executablePath] = process.argv.slice(2)
@@ -48,6 +48,8 @@ async function closeBrowser() {
   assert(!remaining, '自有瀏覽器未退出；保留鎖')
 }
 try {
+  // 先在取得全域媒體測試鎖前備妥 .cache 模型，避免首次冷啟動下載期間長時間佔用互斥鎖。
+  await ensureVisionModel(root)
   // 與既有檔案鎖、目錄鎖互斥；有界等待自然釋放，不接管、不刪鎖，也不提早啟動瀏覽器。
   const lockDeadline = Date.now() + 90000
   while (!ownedLock) {

@@ -1,21 +1,47 @@
 /* 檔案用途：共用靜態白名單與回應政策，避免下載包和本機主機漂移。所在層：建置工具。主要關聯：build-web.ts、serve-web.ts、package-web.ts。 */
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 // 拍點與有界音訊都沿用同一白名單，建置、離線快取及下載包才不會漏掉依賴。
 // 只複製固定版套件的必要檔；平面路徑讓裸包、本機主機與離線 manifest 共用相同白名單。
+export const visionModelUrl = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite'
 export const visionAssets: Record<string, string> = {
   'vision-bundle.js': 'node_modules/@mediapipe/tasks-vision/vision_bundle.js',
   'vision-wasm.js': 'node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_nosimd_internal.js',
   'vision-wasm.wasm': 'node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_nosimd_internal.wasm',
   'vision-simd.js': 'node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.js',
   'vision-simd.wasm': 'node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm',
-  'person-model.tflite': 'vendor/mediapipe/efficientdet-lite0.tflite',
+  // 模型二進位改放 .cache/（已納入 .gitignore），避免 4.5 MB 模型常駐 Git 卻仍隨建置產出完整離線包。
+  'person-model.tflite': '.cache/mediapipe/efficientdet-lite0.tflite',
 }
 // 二進位不能當文字做秘密掃描；兩種 runtime 與模型都固定指紋，不因加速放寬完整性。
 export const binaryAssetHashes: Record<string, string> = {
   'vision-wasm.wasm': 'ed5e5e5812490bd90d6a440290845ff9e4c516f696847a28a0c0e0573470d469',
   'vision-simd.wasm': 'bcc13df22d3d69ec8cbe8e280989356d844ae00f4523eb82072d2484f44134dc',
   'person-model.tflite': '0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb',
+}
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+export async function ensureVisionModel(root: string, fetcher: typeof fetch = fetch): Promise<string> {
+  const target = resolve(root, visionAssets['person-model.tflite'])
+  const expected = binaryAssetHashes['person-model.tflite']
+  // 快取指紋已符合就不發網路請求，確保離線開發與二次建置 0 網路開銷。
+  if (existsSync(target) && sha256(readFileSync(target)) === expected) return target
+  const response = await fetcher(visionModelUrl, { signal: AbortSignal.timeout(30_000) })
+  if (!response.ok) throw new Error(`下載人物分析模型失敗：HTTP ${response.status}`)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  // 先驗證 SHA-256 再寫入暫存並原子換名，確保毀損或不相符檔案永遠不會落地成為快取。
+  if (sha256(bytes) !== expected) throw new Error('人物分析二進位指紋不符')
+  mkdirSync(dirname(target), { recursive: true })
+  // 加入隨機 UUID，避免同程序並行呼叫 ensureVisionModel 時於同一毫秒撞上相同暫存檔名。
+  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, bytes)
+    renameSync(temp, target)
+  } catch (error) {
+    try { unlinkSync(temp) } catch {}
+    throw error
+  }
+  return target
 }
 export function webAssetBytes(root: string, file: string) {
   const bytes = readFileSync(visionAssets[file] ? resolve(root, visionAssets[file]) : resolve(root, 'web', file))

@@ -651,6 +651,10 @@ UI 退出忙碌後暫停可能換掉影片或寫入的操作，保留當次原�
 
 2026-11-02（#15，託管 QA 收據）：`scripts/response-receipts.ts` 在任何非同步讀取前建立唯一收據與 pending，重複 URL 分開保存 body；headers／body 各項完成即保存、寫檔錯誤逐筆留下，不讓掛住的另一項連帶丟失已知訊號；drain 以總期限收完期間新到的工作，任何錯誤都拋出 AggregateError。逾時先固定失敗收據，遲到回覆不得補寫或改標；只在頁面／context 仍活著時收尾，不要求產品延後釋放 Worker。排除只把 browser.close 往後移、覆蓋單一 responseError、只 await 一次 pending 快照或吞掉已關閉錯誤。新固定預覽整輪仍 failed：未找到人物分支結束 Worker 後，最後模型 body 無法讀取；所有 70 個回應已有終態收據、原函式與兩份離站下載各自通過。直接 HTTP 原始 bytes 與 CDP 文字 body 分開比較，不重編碼下載或改產品／CSP 來補綠。原輪缺逐筆識別，唯一根因仍不能回填；來源、工具探測失敗及限制見 [#15 收據續驗](docs/evidence/issue-15-web-package.md#2026-11-02-託管操作的逐筆回應收據)。
 
+**V2（Phase 0a）將人物分析模型移出 Git 並於建置期依 SHA-256 快取（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把 4.5 MB 重的大音響搬出倉庫，改在需要組裝教室時才從官方原廠拿同一型號、對過序號再放進工具箱，做好的教室成品（`dist/web` 與離線下載包）照樣 100% 附帶音響、完全不用連網就能用，但倉庫本身立刻瘦了 34,351 行。
+
+技術決策：將 `vendor/mediapipe/efficientdet-lite0.tflite`（4.50 MB、34,351 行）移出 Git，維持 `vendor/mediapipe/LICENSE` 與第三方授權不變；`scripts/web-assets.ts` 新增 `visionModelUrl` 與 `ensureVisionModel(root)`，將模型落地至 `.gitignore` 已忽略的 `.cache/mediapipe/efficientdet-lite0.tflite`。`ensureVisionModel` 在寫入磁碟前先驗證 `binaryAssetHashes['person-model.tflite']`（SHA-256 `0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb`）再以含 `randomUUID()` 之唯一暫存檔原子換名，命中快取即 0 網路請求，並在 `build-web.ts`、`run-app.ts`、`verify-vs-save-tail.ts`、`dev-reload.ts`、`run-mve2-benchmark.ts` 與 `releasePackage.test.ts`（`beforeAll` 顯式設定 `35_000` ms 逾時以涵蓋冷啟動 30 秒下載上限）統一呼叫。取捨：把 4.5 MB 二進位抽離 Git 可降低 clone 與行數噪訊約 41%，代價是全新環境首次建置／測試需可存取官方 GCS URL（離線環境只需預置 `.cache/mediapipe/efficientdet-lite0.tflite`）；產出的 `dist/web` 指紋維持位元級一致。
+
 ## 22. #3 首輪成檔量測與手機測試入口
 
 沿用 main 已有的原生媒體流程，不為可行性驗證重寫框架或帶入未合併的 #9。合成測片加入逐幀二進位時間碼，下載每段原 take 與 VS 後，使用本機 FFmpeg 與 Python 標準函式庫獨立解碼，核對配方起／中／末、漂移、編碼 fps、重複畫面與提示音。已知 200ms 偏移的負向自查必須拒絕；JS 時鐘僅作診斷，不當成成檔同步。選擇可機器讀取的色塊，避免新增 OCR／影像辨識依賴。

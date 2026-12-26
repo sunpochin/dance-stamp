@@ -5,6 +5,7 @@ import { copyFileSync, constants, existsSync, mkdirSync, readFileSync, statSync,
 import { tmpdir } from 'node:os';
 import { extname, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
+import { ensureVisionModel } from '../../web-assets';
 
 const root = resolve(import.meta.dir, '../../..');
 const bunVersion = readFileSync(resolve(root, '.bun-version'), 'utf8').trim();
@@ -46,6 +47,8 @@ const args = parseArgs(Bun.argv.slice(2));
 const directory = resolve(root, 'output', `mve2-pose-benchmark-${Date.now()}`);
 const lock = resolve(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'dance-stamp-p0-media-test.lock');
 const nonce = randomUUID();
+// 在取得全域媒體測試鎖前先確保 .cache 模型備妥，避免冷啟動下載佔用互斥鎖。
+const effModelPath = await ensureVisionModel(root);
 
 // 沿用專案原子鎖契約，確保一次只跑一個媒體瀏覽器基準。
 writeFileSync(lock, JSON.stringify({ owner: 'ai-mve2-pose-benchmark', pid: process.pid, nonce }), { flag: 'wx' });
@@ -98,7 +101,7 @@ try {
   const analyzeSeconds = Math.min(args.seconds, Math.floor(videoDuration * 10) / 10);
 
   const poseModelBytes = readFileSync(args.modelPath);
-  const effModelBytes = readFileSync(resolve(root, 'vendor/mediapipe/efficientdet-lite0.tflite'));
+  const effModelBytes = readFileSync(effModelPath);
   evidence.fixture = {
     synthetic: !args.videoPath,
     width: probe.streams[0].width,
@@ -134,7 +137,7 @@ try {
     ['/vision-simd.wasm', { file: resolve(root, 'node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm'), mime: 'application/wasm' }],
     ['/vision-wasm.js', { text: nosimdJs, mime: 'text/javascript' }],
     ['/vision-wasm.wasm', { file: resolve(root, 'node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_nosimd_internal.wasm'), mime: 'application/wasm' }],
-    ['/efficientdet.tflite', { file: resolve(root, 'vendor/mediapipe/efficientdet-lite0.tflite'), mime: 'application/octet-stream' }],
+    ['/efficientdet.tflite', { file: effModelPath, mime: 'application/octet-stream' }],
     ['/pose-landmarker.task', { file: args.modelPath, mime: 'application/octet-stream' }],
     ['/fixture.video', { file: fixturePath, mime: extname(fixturePath).toLowerCase() === '.mov' ? 'video/quicktime' : 'video/mp4' }],
   ]);
