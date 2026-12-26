@@ -13,7 +13,6 @@ function paintSyntheticComparisonFrame(canvas) {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#080c0e';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  // 左側示範者與右側練習者簡圖，供多模態 image input 實測。
   ctx.fillStyle = '#65e8c2';
   ctx.fillRect(120, 70, 80, 220);
   ctx.fillStyle = '#ffd166';
@@ -58,21 +57,23 @@ async function probeLanguageModel(ir, canvas) {
     }
   }
 
-  // 僅在模型已立即可用（available）時實際建立會話，避免無頭測試觸發大型模型背景下載阻塞。
   if (report.availability.text === 'available') {
     const began = performance.now();
     let session;
     try {
       const useImage = report.availability.image === 'available';
       session = await LanguageModel.create({
-        expectedInputs: useImage ? [{ type: 'text' }, { type: 'image' }] : [{ type: 'text' }],
-        expectedOutputs: [{ type: 'text' }],
+        expectedInputs: useImage ? [{ type: 'text', languages: ['en'] }, { type: 'image' }] : [{ type: 'text', languages: ['en'] }],
+        expectedOutputs: [{ type: 'text', languages: ['en'] }],
       });
-      const promptParts = [
-        `Convert the following DanceSemanticIR hotspots JSON into a JSON array of practice notes grounded strictly to each hotspotId and windowStartMs/windowEndMs, with NO scores or grades: ${JSON.stringify(ir.hotspots)}`,
+      const content = [
+        {
+          type: 'text',
+          value: `Convert the following DanceSemanticIR hotspots JSON into a JSON array of practice notes grounded strictly to each hotspotId and windowStartMs/windowEndMs, with NO scores or grades: ${JSON.stringify(ir.hotspots)}`,
+        },
       ];
-      if (useImage) promptParts.push(canvas);
-      const raw = await session.prompt(promptParts, {
+      if (useImage) content.push({ type: 'image', value: canvas });
+      const raw = await session.prompt([{ role: 'user', content }], {
         responseConstraint: {
           type: 'array',
           items: {
@@ -147,10 +148,10 @@ async function probeWebMcp(ir) {
     }
   }
 
-  // 驗證意圖解析 -> 5 工具正常呼叫 -> 越界與評分拒絕後狀態完整保全。
   const intentActions = parseDanceIntent('把 0:03 到 0:06 放慢到 0.75 倍循環，並開啟自動疊影', {
     overlay: { scale: ir.overlayAlignment.scale, x: ir.overlayAlignment.x, y: ir.overlayAlignment.y },
     offsetMs: ir.motionSync.offsetMs,
+    durationMs: ir.durationMs,
   });
 
   const execResults = [];

@@ -1,7 +1,7 @@
 /* 檔案用途：MVE-4／MVE-5 隔離瀏覽器探針排程器，實測本機 Chrome LanguageModel 與 WebMCP 真實支援度及降級安全性。所在層：scripts/qa/ai-native。主要關聯：mve4-runner.js、note-drafts.ts、aiNativeWave2Mve.test.ts。 */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -12,11 +12,23 @@ const root = resolve(import.meta.dir, '../../..');
 const bunVersion = readFileSync(resolve(root, '.bun-version'), 'utf8').trim();
 assert.equal(Bun.version, bunVersion, `請使用 Bun ${bunVersion}，目前為 ${Bun.version}`);
 
+function resolveBrowserExecutable(): string {
+  const candidates = [
+    process.env.DANCE_STAMP_CHROMIUM,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((p): p is string => !!p);
+  const found = candidates.find(p => existsSync(p));
+  if (!found) throw new Error('找不到本機 Chrome / Chromium 執行檔，請設定 DANCE_STAMP_CHROMIUM。');
+  return found;
+}
+
 const directory = resolve(root, 'output', `mve4-genai-webmcp-${Date.now()}`);
 const lock = resolve(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'dance-stamp-p0-media-test.lock');
 const nonce = randomUUID();
 
-// 沿用專案原子鎖契約，確保一次只跑一個瀏覽器隔離探針。
 writeFileSync(lock, JSON.stringify({ owner: 'ai-mve4-genai-webmcp', pid: process.pid, nonce }), { flag: 'wx' });
 
 const evidence: Record<string, any> = {
@@ -25,7 +37,9 @@ const evidence: Record<string, any> = {
   probe: null,
   errors: [],
 };
-const save = () => writeFileSync(resolve(directory, 'run.json'), JSON.stringify(evidence, null, 2));
+const save = () => {
+  if (existsSync(directory)) writeFileSync(resolve(directory, 'run.json'), JSON.stringify(evidence, null, 2));
+};
 
 let server: ReturnType<typeof Bun.serve> | undefined;
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -34,7 +48,6 @@ let closed = false;
 
 try {
   mkdirSync(directory, { recursive: true });
-  // 用 Bun.build 把 TS 模組轉為單檔 ESM，讓隔離測試頁直接載入與測試同一份邏輯。
   const built = await Bun.build({
     entrypoints: [resolve(import.meta.dir, 'note-drafts.ts')],
     target: 'browser',
@@ -71,12 +84,13 @@ try {
   });
   const ir = buildDanceSemanticIR(ref, self, { offsetMs: 0 });
 
-  const executablePath = process.env.DANCE_STAMP_CHROMIUM || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const executablePath = resolveBrowserExecutable();
   attempted = true;
+  // 保留 Chromium 預設沙箱（與 scripts/benchmark-follow.ts 一致）。
   browser = await chromium.launch({
     executablePath,
     headless: true,
-    args: ['--no-sandbox'],
+    args: ['--mute-audio'],
   });
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -89,6 +103,9 @@ try {
 
   assert(probeResult.tier0Fallback.validation.ok, 'Tier 0 接地檢驗失敗');
   assert(probeResult.tier0Fallback.draftsCount === 3, 'Tier 0 應產出 3 筆草稿');
+  if (probeResult.languageModel.multimodalExecuted) {
+    assert(probeResult.languageModel.builtInValidation?.ok, 'Chrome Built-in AI 輸出未通過接地守衛');
+  }
   assert(probeResult.webMcp.allValidToolCallsOk, 'WebMCP / ToolRegistry 正常工具呼叫失敗');
   assert(probeResult.webMcp.rejectGuardOk, '越界與評分拒絕後未能完整保留原狀態');
 

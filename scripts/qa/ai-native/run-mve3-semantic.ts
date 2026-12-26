@@ -1,4 +1,4 @@
-/* 檔案用途：執行 MVE-3 合成骨架基準（等高疊影、Top-3 差異熱點與無聲對時），並產出匿名 JSON 收據。所在層：scripts/qa/ai-native。主要關聯：dance-semantic-ir.ts、danceSemanticIrMve.test.ts。 */
+/* 檔案用途：執行 MVE-3 合成骨架基準（等高疊影經 drawLayer 投影、Top-3 差異熱點與無聲對時），並產出匿名 JSON 收據。所在層：scripts/qa/ai-native。主要關聯：dance-semantic-ir.ts、danceSemanticIrMve.test.ts。 */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -16,10 +16,30 @@ const bunVersion = readFileSync(resolve(root, '.bun-version'), 'utf8').trim();
 assert.equal(Bun.version, bunVersion, `請使用 Bun ${bunVersion}，目前為 ${Bun.version}`);
 
 /**
+ * 依據 web/comparison-renderer.js drawLayer 的中心縮放／鏡像／contain 變換投影歸一化點位。
+ */
+export function projectViaDrawLayer(
+  u: number,
+  v: number,
+  opts: { scale: number; x: number; y: number; mirror?: boolean; sourceAspect?: number; canvasAspect?: number },
+): { x: number; y: number } {
+  const canvasAspect = opts.canvasAspect ?? 16 / 9;
+  const sourceAspect = opts.sourceAspect ?? canvasAspect;
+  const rwRatio = sourceAspect >= canvasAspect ? 1 : sourceAspect / canvasAspect;
+  const rhRatio = sourceAspect >= canvasAspect ? canvasAspect / sourceAspect : 1;
+  const sign = opts.mirror ? -1 : 1;
+  return {
+    x: 0.5 + opts.x + opts.scale * sign * (u - 0.5) * rwRatio,
+    y: 0.5 + opts.y + opts.scale * (v - 0.5) * rhRatio,
+  };
+}
+
+/**
  * 產生包含真實舞步律動（手腳擺動 + 律動重心 + 複雜加速包絡）的合成 33 點骨架幀。
  */
 export function makeSyntheticPoseSequence(options: {
   durationMs: number;
+  startMs?: number;
   fps?: number;
   scale?: number;
   dx?: number;
@@ -30,6 +50,7 @@ export function makeSyntheticPoseSequence(options: {
   localLagAtMs?: { start: number; end: number; lagMs: number };
 }): PoseFrame[] {
   const fps = options.fps ?? 20;
+  const startMs = options.startMs ?? 0;
   const stepMs = 1000 / fps;
   const scale = options.scale ?? 1;
   const dx = options.dx ?? 0;
@@ -39,14 +60,12 @@ export function makeSyntheticPoseSequence(options: {
   const frames: PoseFrame[] = [];
 
   const poseAt = (tSec: number, frameTimeMs: number): PoseFrame => {
-    // 非週期性律動包絡確保局部與全域互相關只有唯一峰值，不會因週期重複造成假高峰。
     const groove = Math.sin(2.1 * tSec) + 0.55 * Math.sin(5.3 * tSec + 0.7) + 0.35 * Math.cos(8.7 * tSec);
     const bounce = 0.015 * Math.sin(4.2 * tSec) * scale;
     const sway = 0.03 * Math.sin(1.9 * tSec + 0.4) * scale;
 
     let hipDeltaY = 0;
     if (options.hipLiftAtMs && frameTimeMs >= options.hipLiftAtMs.start && frameTimeMs <= options.hipLiftAtMs.end) {
-      // 正百分比代表重心抬高（影像 Y 減小）。
       hipDeltaY = -(options.hipLiftAtMs.deltaPct / 100) * 0.46 * scale;
     }
 
@@ -79,7 +98,7 @@ export function makeSyntheticPoseSequence(options: {
   };
 
   for (let i = 0; i < count; i++) {
-    const timeMs = i * stepMs;
+    const timeMs = startMs + i * stepMs;
     let effectiveSec = (timeMs - timeShiftMs) / 1000;
     if (options.localLagAtMs && timeMs >= options.localLagAtMs.start && timeMs <= options.localLagAtMs.end) {
       effectiveSec -= options.localLagAtMs.lagMs / 1000;
@@ -99,14 +118,15 @@ if (import.meta.main) {
   const irIdentical = buildDanceSemanticIR(refIdentical, selfIdentical, { offsetMs: 0 });
   const passIdentical = Math.abs(irIdentical.overlayAlignment.scale - 1) <= 0.01 && irIdentical.hotspots.length === 0;
 
-  // 案例 2：身高縮放 0.72x + 平移 (dx=+0.12, dy=-0.06) 自動疊影還原
+  // 案例 2：身高縮放 0.72x + 平移 (dx=+0.12, dy=-0.06)，直接經 drawLayer 投影核對兩側重心誤差 <= 1%
   const selfScaled = makeSyntheticPoseSequence({ durationMs: 16_000, scale: 0.72, dx: 0.12, dy: -0.06 });
   const overlayFit = computeAutoOverlayAlignment(refIdentical, selfScaled);
   const expectedScale = 1 / 0.72;
   const scaleErrPct = Math.abs(overlayFit.scale - expectedScale) / expectedScale * 100;
-  const dxErrPct = Math.abs(overlayFit.x - (-0.12)) * 100;
-  const dyErrPct = Math.abs(overlayFit.y - 0.06) * 100;
-  const passFit = overlayFit.confident && scaleErrPct <= 3 && dxErrPct <= 3 && dyErrPct <= 3;
+  const projectedSelfHip = projectViaDrawLayer(0.62, 0.52 - 0.06, overlayFit);
+  const projectedRefHip = projectViaDrawLayer(0.5, 0.52, { scale: 1, x: 0, y: 0 });
+  const projErrPct = Math.hypot(projectedSelfHip.x - projectedRefHip.x, projectedSelfHip.y - projectedRefHip.y) * 100;
+  const passFit = overlayFit.confident && scaleErrPct <= 1 && projErrPct <= 1;
 
   // 案例 3：注入 Top-3 客觀差異（4.0s 左臂低 28°、8.5s 重心高 12%、12.5s 延遲 +200ms）
   const selfDiffs = makeSyntheticPoseSequence({
@@ -132,7 +152,7 @@ if (import.meta.main) {
 
   const summary = [
     { case: 'identical-control', result: passIdentical ? 'PASS' : 'FAIL', metric: `hotspots=${irIdentical.hotspots.length}, scale=${irIdentical.overlayAlignment.scale}` },
-    { case: 'scale-translate-fit', result: passFit ? 'PASS' : 'FAIL', metric: `scale=${overlayFit.scale} (err=${scaleErrPct.toFixed(2)}%), x=${overlayFit.x}, y=${overlayFit.y}` },
+    { case: 'scale-translate-fit', result: passFit ? 'PASS' : 'FAIL', metric: `scale=${overlayFit.scale} (scaleErr=${scaleErrPct.toFixed(2)}%, drawLayerProjErr=${projErrPct.toFixed(2)}%), x=${overlayFit.x}, y=${overlayFit.y}` },
     { case: 'injected-diffs-top3', result: passDiffs ? 'PASS' : 'FAIL', metric: hotspots.map(h => `${h.kind}:${h.magnitude}${h.unit}@${h.timeMs}ms`).join(' | ') },
     { case: 'silent-motion-sync', result: passSync ? 'PASS' : 'FAIL', metric: `offset=${syncRes.offsetMs}ms (err=${syncErrMs}ms), corr=${syncRes.correlation}, dsp=${syncRes.elapsedMs}ms` },
   ];

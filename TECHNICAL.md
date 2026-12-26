@@ -1,7 +1,7 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-**零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學算出「一樣高的疊影」（誤差 `0.00%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.14 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.5 ms` 即產出零幻覺、零評分小抄**與 5 工具狀態保全；第三波通過 8 拍切片、動態手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
+**零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學反解 `drawLayer` 算出「一樣高的疊影」（縮放誤差 `0.00%`、投影誤差 `0.01%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.19 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.8 ms` 即產出通過接地與評分守衛的小抄**與 5 工具深度隔離保全；第三波通過 8 拍精準切片（開跳誤差 `0 ms`）、時間不變手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
 
 技術設計、實測數據、Chrome 探針限制與執行命令見 [三波驗證證據](docs/evidence/ai-native-wave-validations.md) 與 [隔離實驗說明](scripts/qa/ai-native/README.md)；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
 

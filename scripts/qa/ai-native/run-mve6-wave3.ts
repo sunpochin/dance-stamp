@@ -1,4 +1,4 @@
-/* 檔案用途：執行 MVE-6 第三波合成基準（8 拍切片、手勢防誤觸、以舞找舞指紋檢索與進步對照），產出匿名收據。所在層：scripts/qa/ai-native。主要關聯：wave3-dance-ai.ts、wave3DanceAiMve.test.ts。 */
+/* 檔案用途：執行 MVE-6 第三波合成基準（8 拍切片、時間不變手勢防誤觸、以舞找舞指紋檢索與進步對照），產出匿名收據。所在層：scripts/qa/ai-native。主要關聯：wave3-dance-ai.ts、wave3DanceAiMve.test.ts。 */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -58,7 +58,6 @@ export function makeStaticGestureSequence(
 
 export function makeDistinctDanceMove(variantIndex: number, durationMs = 4000): PoseFrame[] {
   const base = makeSyntheticPoseSequence({ durationMs, fps: 16 });
-  // 每個舞步變體調整手臂節奏與步幅特徵，模擬不同動作庫片段。
   const phase = variantIndex * 0.7;
   const armBias = ((variantIndex % 5) - 2) * 0.08;
   return base.map((frame, i) => {
@@ -76,7 +75,6 @@ if (import.meta.main) {
   const dir = resolve(root, 'output', `mve6-wave3-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
 
-  // 1. 自動 8 拍切片：前 8 秒講解（人聲有、動作幾乎靜止），第 8 秒開始 120 BPM（每 8 拍 4000ms）共 24 秒跳舞
   const hopMs = 50;
   const totalSteps = Math.round(32_000 / hopMs);
   const audioEnergy = new Float64Array(totalSteps);
@@ -92,14 +90,12 @@ if (import.meta.main) {
     }
   }
   const segRes = segmentEightCounts(audioEnergy, motionEnergy, hopMs, 120);
-  const startErrMs = Math.abs(segRes.danceStartMs - 8000);
-  const passSeg = startErrMs <= 250 && segRes.segments.length === 6 && segRes.eightCountDurationMs === 4000;
+  const startErrMs = segRes.danceStartMs !== null ? Math.abs(segRes.danceStartMs - 8000) : Infinity;
+  const passSeg = segRes.detected && startErrMs <= 100 && segRes.segments.length === 6 && segRes.eightCountDurationMs === 4000;
 
-  // 2. 免碰手機手勢：10 段動態 Salsa 舞步（含快速舉手過肩）必須 0 誤觸 + 3 種靜止 1.8 秒手勢全觸發
   let dynamicFalseTriggers = 0;
   for (let v = 0; v < 10; v++) {
     const danceSeq = makeDistinctDanceMove(v, 4000);
-    // 刻意加入高舉手瞬間（只停留 0.4s，模擬快速甩手造型）驗證不誤觸
     for (let k = 10; k < 16; k++) {
       danceSeq[k].landmarks[16].y = danceSeq[k].landmarks[12].y - 0.12;
       danceSeq[k].landmarks[15].y = danceSeq[k].landmarks[11].y + 0.06;
@@ -114,7 +110,6 @@ if (import.meta.main) {
     && posCross[0]?.gesture === 'arms_cross_overhead'
     && posHips[0]?.gesture === 'hands_on_hips';
 
-  // 3. 以舞找舞指紋檢索：20 段合成舞步庫，查詢放大縮放與平移後的變體 #7
   const library = Array.from({ length: 20 }, (_, i) => extractPoseFingerprint(`move-${i}`, `Shine 變體 ${i}`, makeDistinctDanceMove(i)));
   const queryFrames = makeDistinctDanceMove(7).map(f => ({
     timeMs: f.timeMs,
@@ -127,7 +122,6 @@ if (import.meta.main) {
   const maxBytes = Math.max(...library.map(item => item.byteSize));
   const passSearch = maxBytes < 4096 && topHits[0]?.id === 'move-7' && topHits[0].similarity >= 0.95;
 
-  // 4. 第 1 回 vs 第 5 回客觀進步對照
   const progress = comparePracticeProgress([
     { attemptIndex: 1, rate: 0.5, meanLagMs: 260, hotspotCount: 3 },
     { attemptIndex: 2, rate: 0.5, meanLagMs: 185, hotspotCount: 2 },

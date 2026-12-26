@@ -41,8 +41,12 @@ export interface ParsedIntentAction {
   args: Record<string, unknown>;
 }
 
-// 嚴格禁止出現主觀評分、等第或分數用語，遵守 PRODUCT_PLAN.md 不做 AI 評分的原則。
-const FORBIDDEN_SCORING_PATTERN = /(?:評分|滿分|\b\d{1,3}\s*\/\s*100\b|\b(?:score|grade|rating)\b|(?:^|[^\d])\d{1,3}\s*分(?!鐘))/i;
+// 嚴格禁止主觀評分、等第與分數；NFKC 正規化後排除「1分30秒」「2分鐘」「A-B」等正常練舞時間或區間詞。
+const FORBIDDEN_SCORING_PATTERN = /(?:評分|分數|得分|打分|給分|成績|滿分|\b\d{1,3}\s*\/\s*(?:10|100)(?:\s*pts?)?(?=\b|[^a-z0-9])|\b(?:score[sd]?|scoring|grade[sd]?|rating[s]?)\b|(?:^|\s)[A-F][+-](?=$|\s|[，。,])|(?:^|[^\d])\d{1,3}\s*分(?!(?:鐘|半|\s*\d+\s*秒)))/i;
+
+export function hasForbiddenScoringText(text: string): boolean {
+  return FORBIDDEN_SCORING_PATTERN.test(text.normalize('NFKC'));
+}
 
 function formatMsShort(ms: number): string {
   const sec = Math.max(0, ms) / 1000;
@@ -81,28 +85,67 @@ export function buildDeterministicNoteDrafts(ir: DanceSemanticIR): MarkerDraft[]
 }
 
 /**
- * 零幻覺與零評分守衛：確保每筆草稿的時間戳與事件都真實來自 IR，且不含任何打分數文字。
+ * 零幻覺與零評分守衛：檢驗結構型別、唯一識別、時間邊界涵蓋與禁止評分文字。
  */
-export function validateGroundedDrafts(drafts: MarkerDraft[], ir: DanceSemanticIR): GroundingValidationResult {
+export function validateGroundedDrafts(drafts: unknown, ir: DanceSemanticIR): GroundingValidationResult {
   const violations: string[] = [];
+  if (!Array.isArray(drafts)) {
+    return { ok: false, violations: ['草稿清單必須是陣列。'] };
+  }
   const hotspotMap = new Map(ir.hotspots.map(h => [h.id, h]));
+  const seenIds = new Set<string>();
+  const seenHotspots = new Set<string>();
 
-  for (const draft of drafts) {
-    const spot = hotspotMap.get(draft.hotspotId);
-    if (!spot) {
-      violations.push(`草稿 ${draft.id} 引用了不存在的 hotspotId: ${draft.hotspotId}`);
+  for (let idx = 0; idx < drafts.length; idx++) {
+    const raw = drafts[idx] as Partial<MarkerDraft> | null | undefined;
+    if (!raw || typeof raw !== 'object') {
+      violations.push(`第 ${idx + 1} 筆草稿不是有效物件`);
       continue;
     }
-    if (!Number.isFinite(draft.startMs) || !Number.isFinite(draft.endMs) || draft.startMs < 0 || draft.endMs > ir.durationMs || draft.endMs <= draft.startMs) {
-      violations.push(`草稿 ${draft.id} 時間區間 [${draft.startMs}, ${draft.endMs}] 超出影片範圍 [0, ${ir.durationMs}]`);
+    const label = typeof raw.id === 'string' && raw.id.trim() ? raw.id : `#${idx + 1}`;
+    if (typeof raw.id !== 'string' || !raw.id.trim()) {
+      violations.push(`草稿 ${label} 缺少有效字串 id`);
+    } else if (seenIds.has(raw.id)) {
+      violations.push(`草稿 id 重複：${raw.id}`);
+    } else {
+      seenIds.add(raw.id);
     }
-    // 時間戳必須緊貼對應熱點視窗，防止小模型捏造未觀測到的片段。
-    if (Math.abs(draft.startMs - spot.windowStartMs) > 1000 || Math.abs(draft.endMs - spot.windowEndMs) > 1000) {
-      violations.push(`草稿 ${draft.id} 時間區間偏離對應熱點 ${spot.id} 超過 1000ms`);
+
+    if (typeof raw.hotspotId !== 'string' || !hotspotMap.has(raw.hotspotId)) {
+      violations.push(`草稿 ${label} 引用了不存在的 hotspotId: ${String(raw.hotspotId)}`);
+      continue;
     }
-    const text = `${draft.title} ${draft.note}`;
-    if (FORBIDDEN_SCORING_PATTERN.test(text)) {
-      violations.push(`草稿 ${draft.id} 含禁止的主觀評分字樣`);
+    if (seenHotspots.has(raw.hotspotId)) {
+      violations.push(`草稿 ${label} 重複引用 hotspotId: ${raw.hotspotId}`);
+    } else {
+      seenHotspots.add(raw.hotspotId);
+    }
+    const spot = hotspotMap.get(raw.hotspotId)!;
+
+    if (typeof raw.title !== 'string' || !raw.title.trim()) {
+      violations.push(`草稿 ${label} 標題不可為空`);
+    }
+    if (typeof raw.note !== 'string') {
+      violations.push(`草稿 ${label} 筆記必須是字串`);
+    }
+    if (![0.5, 0.75, 1].includes(raw.suggestedRate as number)) {
+      violations.push(`草稿 ${label} 的 suggestedRate 必須為 0.5 / 0.75 / 1`);
+    }
+
+    if (!Number.isSafeInteger(raw.startMs) || !Number.isSafeInteger(raw.endMs) || raw.startMs! < 0 || raw.endMs! > ir.durationMs || raw.endMs! <= raw.startMs!) {
+      violations.push(`草稿 ${label} 時間區間 [${String(raw.startMs)}, ${String(raw.endMs)}] 無效或超出影片範圍 [0, ${ir.durationMs}]`);
+    } else {
+      if (Math.abs(raw.startMs! - spot.windowStartMs) > 1000 || Math.abs(raw.endMs! - spot.windowEndMs) > 1000) {
+        violations.push(`草稿 ${label} 時間區間偏離對應熱點 ${spot.id} 超過 1000ms`);
+      }
+      if (spot.timeMs < raw.startMs! || spot.timeMs > raw.endMs!) {
+        violations.push(`草稿 ${label} 時間區間未涵蓋熱點瞬間 ${spot.timeMs}ms`);
+      }
+    }
+
+    const text = `${typeof raw.title === 'string' ? raw.title : ''} ${typeof raw.note === 'string' ? raw.note : ''}`;
+    if (hasForbiddenScoringText(text)) {
+      violations.push(`草稿 ${label} 含禁止的主觀評分字樣`);
     }
   }
 
@@ -117,7 +160,7 @@ function cloneState(state: DanceToolState): DanceToolState {
  * 建立受嚴格 Schema 與狀態保全約束的 5 個語意工具，供站內意圖列與 WebMCP 共用。
  */
 export function createDanceToolRegistry(initialState: DanceToolState) {
-  let state = cloneState(initialState);
+  const state = cloneState(initialState);
 
   const tools = [
     {
@@ -151,11 +194,11 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
         required: [],
       },
       execute: (args: { maxHotspots?: number } = {}): ToolCallResult => {
-        const limit = args.maxHotspots ?? 3;
+        const limit = args?.maxHotspots ?? 3;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5) {
           return { ok: false, tool: 'inspect_diffs', error: 'maxHotspots 必須為 1 到 5 的整數。', state: cloneState(state) };
         }
-        return { ok: true, tool: 'inspect_diffs', result: state.hotspots.slice(0, limit), state: cloneState(state) };
+        return { ok: true, tool: 'inspect_diffs', result: structuredClone(state.hotspots.slice(0, limit)), state: cloneState(state) };
       },
     },
     {
@@ -202,8 +245,14 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
         required: ['startMs', 'endMs', 'title', 'note'],
       },
       execute: (args: { hotspotId?: string; startMs: number; endMs: number; title: string; note: string }): ToolCallResult => {
-        const title = String(args?.title ?? '').trim();
-        const note = String(args?.note ?? '').trim();
+        if (typeof args?.title !== 'string' || typeof args?.note !== 'string') {
+          return { ok: false, tool: 'create_marker_draft', error: '標題與筆記必須為字串，已保留原狀態。', state: cloneState(state) };
+        }
+        if (args.hotspotId !== undefined && (typeof args.hotspotId !== 'string' || !state.hotspots.some(h => h.id === args.hotspotId))) {
+          return { ok: false, tool: 'create_marker_draft', error: '引用的 hotspotId 不存在，已保留原狀態。', state: cloneState(state) };
+        }
+        const title = args.title.trim();
+        const note = args.note.trim();
         if (
           !title
           || !Number.isSafeInteger(args?.startMs)
@@ -214,7 +263,7 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
         ) {
           return { ok: false, tool: 'create_marker_draft', error: '標記區間或標題無效，已保留原狀態。', state: cloneState(state) };
         }
-        if (FORBIDDEN_SCORING_PATTERN.test(`${title} ${note}`)) {
+        if (hasForbiddenScoringText(`${title} ${note}`)) {
           return { ok: false, tool: 'create_marker_draft', error: '標記內容不可包含主觀評分字樣，已保留原狀態。', state: cloneState(state) };
         }
         const created = {
@@ -226,7 +275,8 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
           note,
         };
         state.markers.push(created);
-        return { ok: true, tool: 'create_marker_draft', result: created, state: cloneState(state) };
+        // 回傳深拷貝避免外部直接改寫已保存物件而繞過驗證守衛。
+        return { ok: true, tool: 'create_marker_draft', result: structuredClone(created), state: cloneState(state) };
       },
     },
     {
@@ -235,22 +285,22 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
       inputSchema: {
         type: 'object',
         properties: {
-          scale: { type: 'number', minimum: 0.35, maximum: 3.0 },
-          x: { type: 'number', minimum: -0.5, maximum: 0.5 },
-          y: { type: 'number', minimum: -0.5, maximum: 0.5 },
+          scale: { type: 'number', minimum: 0.25, maximum: 4.0 },
+          x: { type: 'number', minimum: -2.0, maximum: 2.0 },
+          y: { type: 'number', minimum: -2.0, maximum: 2.0 },
         },
         required: ['scale', 'x', 'y'],
       },
       execute: (args: { scale: number; x: number; y: number }): ToolCallResult => {
         if (
-          !Number.isFinite(args?.scale) || args.scale < 0.35 || args.scale > 3.0
-          || !Number.isFinite(args?.x) || Math.abs(args.x) > 0.5
-          || !Number.isFinite(args?.y) || Math.abs(args.y) > 0.5
+          !Number.isFinite(args?.scale) || args.scale < 0.25 || args.scale > 4.0
+          || !Number.isFinite(args?.x) || Math.abs(args.x) > 2.0
+          || !Number.isFinite(args?.y) || Math.abs(args.y) > 2.0
         ) {
           return { ok: false, tool: 'auto_overlay_fit', error: '疊影參數超出安全範圍，已保留原狀態。', state: cloneState(state) };
         }
         state.overlay = { scale: args.scale, x: args.x, y: args.y };
-        return { ok: true, tool: 'auto_overlay_fit', result: state.overlay, state: cloneState(state) };
+        return { ok: true, tool: 'auto_overlay_fit', result: structuredClone(state.overlay), state: cloneState(state) };
       },
     },
   ];
@@ -267,42 +317,62 @@ export function createDanceToolRegistry(initialState: DanceToolState) {
   };
 }
 
-function parseTimeTokenToMs(token: string): number {
+function parseTimeTokenToMs(token: string): number | null {
   if (token.includes(':')) {
-    const [m, s] = token.split(':').map(Number);
-    return Math.round((m * 60 + s) * 1000);
+    const parts = token.split(':');
+    if (parts.length !== 2) return null;
+    const mins = Number(parts[0]), secs = Number(parts[1]);
+    if (!Number.isFinite(mins) || !Number.isFinite(secs) || mins < 0 || secs < 0 || secs >= 60) return null;
+    return Math.round((mins * 60 + secs) * 1000);
   }
-  return Math.round(Number(token) * 1000);
+  const secs = Number(token);
+  return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
+}
+
+function hasNegationBefore(clause: string, keyword: RegExp): boolean {
+  const m = keyword.exec(clause);
+  if (!m) return false;
+  const prefix = clause.slice(Math.max(0, m.index - 8), m.index);
+  return /(?:不要|別|不用|取消|關閉|停止|關掉|移除)/.test(prefix);
 }
 
 /**
- * 純本機規則意圖解析器：無內建 LLM 時仍能把舞者常見自然語言指令轉為確定性工具呼叫。
+ * 純本機規則意圖解析器：無內建 LLM 時仍能把舞者常見自然語言指令轉為確定性工具呼叫，並過濾日期與否定子句。
  */
 export function parseDanceIntent(
   text: string,
   defaults: { overlay?: { scale: number; x: number; y: number }; offsetMs?: number; durationMs?: number } = {},
 ): ParsedIntentAction[] {
   const actions: ParsedIntentAction[] = [];
-  const rateMatch = text.match(/(0\.5|0\.75|1(?:\.0)?)\s*(?:倍|x|×)/i);
+  const clauses = text.split(/[，,。；;\n]+/).map(s => s.trim()).filter(Boolean);
+
+  const rateMatch = text.match(/(?<![\d.])(0\.5|0\.75|1(?:\.0)?)\s*(?:倍|x|×)/i);
   const parsedRate = rateMatch ? Number(rateMatch[1]) : 0.75;
   const rate: 0.5 | 0.75 | 1 = parsedRate === 0.5 || parsedRate === 1 ? parsedRate : 0.75;
 
-  const rangeMatch = text.match(/(\d+:\d{1,2}(?:\.\d+)?|\d+(?:\.\d+)?\s*秒?)\s*(?:到|至|~|-|–)\s*(\d+:\d{1,2}(?:\.\d+)?|\d+(?:\.\d+)?\s*秒?)/);
-  if (rangeMatch) {
-    const startMs = parseTimeTokenToMs(rangeMatch[1].replace(/秒/g, '').trim());
-    const endMs = parseTimeTokenToMs(rangeMatch[2].replace(/秒/g, '').trim());
-    actions.push({ tool: 'set_loop', args: { startMs, endMs, rate } });
-  }
+  // 時間區間必須帶 ':' 或 '秒' 單位，避免把 '2026-12' 等日期誤判成循環區間。
+  const timeToken = '(?:\\d+:\\d{1,2}(?:\\.\\d+)?|\\d+(?:\\.\\d+)?\\s*秒)';
+  const rangeRegex = new RegExp(`(${timeToken})\\s*(?:到|至|~|-|–)\\s*(${timeToken})`);
 
-  if (/對齊|對時|sync/i.test(text) && defaults.offsetMs !== undefined) {
-    actions.push({ tool: 'auto_align', args: { offsetMs: defaults.offsetMs, rate } });
-  }
-  if (/疊影|等高|overlay/i.test(text)) {
-    const fit = defaults.overlay ?? { scale: 1, x: 0, y: 0 };
-    actions.push({ tool: 'auto_overlay_fit', args: fit });
-  }
-  if (/差異|哪裡差|熱點|diff/i.test(text)) {
-    actions.push({ tool: 'inspect_diffs', args: { maxHotspots: 3 } });
+  for (const clause of clauses) {
+    const rangeMatch = clause.match(rangeRegex);
+    if (rangeMatch && !hasNegationBefore(clause, rangeRegex)) {
+      const startMs = parseTimeTokenToMs(rangeMatch[1].replace(/秒/g, '').trim());
+      const endMs = parseTimeTokenToMs(rangeMatch[2].replace(/秒/g, '').trim());
+      const withinDuration = defaults.durationMs === undefined || (endMs !== null && endMs <= defaults.durationMs);
+      if (startMs !== null && endMs !== null && startMs >= 0 && endMs > startMs && withinDuration) {
+        actions.push({ tool: 'set_loop', args: { startMs, endMs, rate } });
+      }
+    }
+    if (/對齊|對時|sync/i.test(clause) && !hasNegationBefore(clause, /對齊|對時|sync/i) && defaults.offsetMs !== undefined) {
+      actions.push({ tool: 'auto_align', args: { offsetMs: defaults.offsetMs, rate } });
+    }
+    if (/疊影|等高|overlay/i.test(clause) && !hasNegationBefore(clause, /疊影|等高|overlay/i)) {
+      actions.push({ tool: 'auto_overlay_fit', args: defaults.overlay ?? { scale: 1, x: 0, y: 0 } });
+    }
+    if (/差異|哪裡差|熱點|diff/i.test(clause) && !hasNegationBefore(clause, /差異|哪裡差|熱點|diff/i)) {
+      actions.push({ tool: 'inspect_diffs', args: { maxHotspots: 3 } });
+    }
   }
   return actions;
 }
