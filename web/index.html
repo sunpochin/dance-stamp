@@ -128,6 +128,11 @@
     <!-- 起點只在兩側定位尺設定；保留原欄位供同一配方與暫藏工具使用，避免兩份輸入互相矛盾。 -->
     <label data-deferred>練習影片起點（秒）<input id="offset" type="number" value="0" step="0.01"></label>
     <p class="hint">起點用上方兩側影片的「設為起點」設定；下方按鈕只做細微對齊。只輸出兩段都有畫面的區間。</p>
+    <div class="actions" id="auto-sync-actions">
+      <button type="button" id="auto-sync" disabled>依音軌自動對齊起點</button>
+      <button type="button" id="auto-sync-undo" hidden disabled>還原原起點</button>
+    </div>
+    <p id="auto-sync-status" class="hint" role="status"></p>
     <fieldset id="offset-controls" class="actions"><legend>對齊微調</legend><button type="button" data-offset="-50">−50 毫秒</button><button type="button" data-offset="-10">−10 毫秒</button><button type="button" data-offset="10">＋10 毫秒</button><button type="button" data-offset="50">＋50 毫秒</button></fieldset>
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
@@ -211,7 +216,7 @@
     <p id="output-status" role="status"></p>
     <progress id="progress" max="1" value="0" aria-label="合成進度"></progress>
     <!-- 未完成原片另給連結，失敗時才不會撤銷舊自拍與 VS 的下載。 -->
-    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" data-deferred disabled>系統分享 VS</button></div>
+    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" hidden disabled>系統分享 VS</button></div>
     <!-- biome-ignore lint/a11y/useMediaCaption: 輸出沿用本機影片，本版未生成字幕，不以空字幕冒充可用字幕。 -->
     <video id="output" aria-label="已合成的比較影片播放器" controls playsinline hidden></video>
     <p class="hint">合成約需播放一次片段，請保持前景。下載後離開本站重新播放，核對畫面、聲音與鏡像。取消不會刪除原片。</p>

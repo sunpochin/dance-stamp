@@ -11,6 +11,7 @@ async page => {
   assert(await page.locator('body').getAttribute('data-comparison-only') !== null, '沒有測到真正預設簡化介面');
   const deferred = page.locator('[data-deferred]');
   for (const element of await deferred.all()) assert(!await element.isVisible(), '暫藏工具仍出現在預設頁面');
+  assert(!await page.locator('#share').isVisible() && !await page.locator('#share').isEnabled(), '未成檔前不應顯示或啟用系統分享');
   assert(!await page.locator('#stop').isVisible(), '閒置停止鍵仍顯示');
   for (const selector of ['#reference-seek', '#self-seek', '.segment-settings', '#compare', '#save-result', '#play', '#overlay-play', '#overlay-opacity']) assert(!await page.locator(selector).isVisible(), '未選雙片就顯示後續工具');
   for (let i = 0; i < 24; i++) {
@@ -97,6 +98,13 @@ async page => {
   assert(await page.locator('#play').isDisabled() && await page.locator('#overlay-play').isDisabled(), '合成期間仍能啟動比較');
   await idle();
   assert((await page.locator('#status').textContent()).includes('已成檔'), '簡化介面沒有真正成檔');
+  // 依當前宿主瀏覽器是否真的支援檔案系統分享核對顯隱（例如 macOS Chrome 支援、無頭 Linux Chromium 不支援）；確定性雙態測試由下方 sharePage 獨立驗證。
+  const hostSupportsFileShare = await page.evaluate(() => {
+    if (typeof navigator.share !== 'function') return false;
+    if (typeof navigator.canShare !== 'function') return true;
+    try { return navigator.canShare({ files: [new File([new Uint8Array([0])], 'check.mp4', { type: 'video/mp4' })] }); } catch { return false; }
+  });
+  assert(await page.locator('#share').isVisible() === hostSupportsFileShare, '精簡介面成檔後系統分享按鈕顯隱與瀏覽器能力不符');
   const downloadInfo = await page.evaluate(async () => {
     // CSP 不允許 fetch(blob:)；從實際已提交的輸出讀回，再比對真正下載檔。
     const storage = await import('/storage.js'), state = await storage.readLibrary();
@@ -144,5 +152,47 @@ async page => {
   await choose('self-file', 'output/comparison/self-1.mp4');
   assert(await page.locator('#compare').isVisible() && !await page.locator('#play').isDisabled() && (await page.locator('#self-selection').getAttribute('data-source')) !== null, '縮短後無法從真正預設頁建立長片比較');
   assert(await page.evaluate(() => window.simplifiedCaptureCalls) === 0, '雙片比較嘗試擷取相機／麥克風／畫面');
-  return { interface: 'comparison-only-default', keyboardChooser: true, deferredToolsHidden: true, stopOnlyWhileWorking: true, stopRestoresVisibleFocus: true, singleStartControl: true, pauseResume: resumed, naturalEndReplays: true, cancelledAndCorruptKeepDataAndOutput: true, actualDownload: { filename, ...downloadInfo }, rescueVisibilityOnly: true, longVideoCanShortenAndRetry: true, captureCalls: 0, sizes };
+  // 驗證具備 Web Share 檔案分享能力時（如 iPhone Safari），精簡介面依 canShare 條件顯示系統分享按鈕且傳送同份 VS bytes。
+  const sharePage = await page.context().newPage();
+  let shareCheck;
+  try {
+    await sharePage.addInitScript(() => {
+      window.__scShareCanShare = false; window.__scShareCalls = []; window.__scShareMediaCalls = 0;
+      for (const key of ['getUserMedia', 'getDisplayMedia']) if (navigator.mediaDevices) navigator.mediaDevices[key] = () => { window.__scShareMediaCalls++; throw new Error('雙片比較不可擷取硬體'); };
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: ({ files }) => Array.isArray(files) && files.length > 0 && !!window.__scShareCanShare });
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }) => {
+        const file = files[0], activated = navigator.userActivation.isActive;
+        const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(v => v.toString(16).padStart(2, '0')).join('');
+        window.__scShareCalls.push({ name: file.name, type: file.type, size: file.size, hash, activated });
+      } });
+    });
+    const shareIdle = () => sharePage.waitForFunction(() => !document.getElementById('controls').disabled && document.getElementById('compare').getAttribute('aria-busy') !== 'true');
+    const pickShare = async (id, file) => {
+      const picker = sharePage.locator(id === 'reference-file' ? '#reference-picker' : '#self-picker');
+      if (!await picker.evaluate(el => el.open)) await picker.locator('summary').click();
+      await sharePage.locator('#' + id).setInputFiles(file); await shareIdle();
+    };
+    await sharePage.goto(origin); await shareIdle();
+    assert(await sharePage.locator('body').getAttribute('data-comparison-only') !== null, '系統分享驗證頁不是預設簡化介面');
+    assert(!await sharePage.locator('#share').isVisible() && !await sharePage.locator('#share').isEnabled(), '系統分享頁未成檔前已顯示分享按鈕');
+    await pickShare('reference-file', 'output/export-failure/reference.mp4');
+    await pickShare('self-file', 'output/export-failure/self.mp4');
+    await sharePage.locator('#end').fill('1.5'); await sharePage.locator('#end').press('Tab'); await shareIdle();
+    await sharePage.locator('#export').click(); await shareIdle();
+    assert((await sharePage.locator('#status').textContent()).includes('已成檔') && !await sharePage.locator('#share').isVisible(), 'canShare=false 時精簡介面仍露出系統分享按鈕');
+    await sharePage.evaluate(() => { window.__scShareCanShare = true; });
+    await sharePage.locator('#export').click(); await shareIdle();
+    assert(await sharePage.locator('#share').isVisible() && await sharePage.locator('#share').isEnabled(), 'canShare=true 時精簡介面未開放系統分享按鈕');
+    const expected = await sharePage.evaluate(async () => {
+      const storage = await import('/storage.js'), state = await storage.readLibrary();
+      const buffer = await (await storage.readMedia(state.data.exports.at(-1).assetId)).arrayBuffer();
+      return { bytes: buffer.byteLength, sha256: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)), v => v.toString(16).padStart(2, '0')).join('') };
+    });
+    await sharePage.locator('#share').click();
+    await sharePage.waitForFunction(() => document.getElementById('status').textContent === '已交給系統分享；請到目的端核對保存結果。');
+    shareCheck = await sharePage.evaluate(() => ({ calls: window.__scShareCalls, mediaCalls: window.__scShareMediaCalls }));
+    assert(shareCheck.calls.length === 1 && shareCheck.mediaCalls === 0, '系統分享呼叫次數異常或誤觸擷取');
+    assert(shareCheck.calls[0].activated && shareCheck.calls[0].size === expected.bytes && shareCheck.calls[0].hash === expected.sha256, '精簡介面系統分享檔案指紋不符或失去點按資格');
+  } finally { await sharePage.close(); }
+  return { interface: 'comparison-only-default', keyboardChooser: true, deferredToolsHidden: true, stopOnlyWhileWorking: true, stopRestoresVisibleFocus: true, singleStartControl: true, pauseResume: resumed, naturalEndReplays: true, cancelledAndCorruptKeepDataAndOutput: true, actualDownload: { filename, ...downloadInfo }, rescueVisibilityOnly: true, longVideoCanShortenAndRetry: true, comparisonOnlyWebShare: shareCheck, captureCalls: 0, sizes };
 }
