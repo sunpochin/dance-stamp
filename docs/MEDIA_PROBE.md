@@ -54,28 +54,31 @@ playwright-cli --session dance-check run-code --filename tests/browser/media-per
 playwright-cli --session dance-check run-code --filename tests/browser/self-failure.js
 playwright-cli --session dance-check run-code --filename tests/browser/workspace.js
 playwright-cli --session dance-check run-code --filename tests/browser/edges.js
-playwright-cli --session dance-check run-code --filename tests/browser/storage.js
 playwright-cli --session dance-check run-code --filename tests/browser/relink.js
 playwright-cli --session dance-check run-code --filename tests/browser/player.js
 playwright-cli --session dance-check run-code --filename tests/browser/video-picker.js
 playwright-cli --session dance-check run-code --filename tests/browser/video-roles.js
 playwright-cli --session dance-check run-code --filename tests/browser/review-recovery.js
 playwright-cli --session dance-check run-code --filename tests/browser/existing-comparison.js
-playwright-cli --session dance-check run-code --filename tests/browser/comparison-recovery.js
-playwright-cli --session dance-check run-code --filename tests/browser/comparison-capture-fallback.js
 playwright-cli --session dance-check run-code --filename tests/browser/comparison-appearance.js
-playwright-cli --session dance-check run-code --filename tests/browser/comparison-save-failure.js
 playwright-cli --session dance-markers open http://127.0.0.1:4174 --config output/media-probe/browser.json
 playwright-cli --session dance-markers run-code --filename tests/browser/markers.js
+```
+
+其中原 `comparison-recovery`、`comparison-capture-fallback` 與 `comparison-save-failure` 已整併為共用 ESM 套件 `tests/browser/comparison-resilience.js`（白話說，像把三張各自抄滿前置步驟的檢查表收成同一本冊子的三個模式），原 `storage`、`storage-boundaries` 與 `storage-startup-failure` 亦整併為 `tests/browser/storage-suite.js`；請改以 `run-app.ts` 依序執行；執行 `comparison-recovery` 前須在同一輪先跑 `existing-comparison` 以產出 `existing-backup.json`：
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts storage storage-boundaries storage-startup-failure existing-comparison comparison-recovery comparison-capture-fallback comparison-save-failure
 ```
 
 分別驗證 15 秒 capture→export／取消、筆記／缺片／副本／revision／模擬 quota／離線、20 次循環／晚到權限釋放／入口白名單，以及合成後練習音訊恢復、換片前保護標記草稿、取消後清除編輯、自拍替換失敗／取消後配方與輸出仍可保存。修改後重新開隔離 session，避免既有離線快取仍用舊版；不自動安裝 CLI 或瀏覽器。
 
 `video-picker.js` 在自己的乾淨 context 從零筆記驗證影片庫按鈕，滑鼠／Enter 必須開啟示範影片的原生 file input，而非 JSON 欄位；實播合成 MP4／MOV、空選取與壞檔保留、重試、JSON 重匯及人工確認重連。另驗證次要筆記工具預設收起、鍵盤展開後可備份／分享／預覽刪除，取消保留資料。它驗證瀏覽器的 filechooser 事件及 accept，不能代替作業系統選檔視窗或 HEVC／HDR 真片驗收。
 
-`existing-comparison` 至 `comparison-appearance` 四組驗證既有雙片不用相機、選起點／鏡像／暫停拖曳／成檔、備份在全新 context 還原、兩側重連、明確保存、quota 原子回滾、真實分頁衝突，以及影格 callback／stream 清理。`comparison-recovery.js` 需先由 `existing-comparison.js` 下載備份；四種鏡像組合另以合成色條像素確認。
+`existing-comparison` 至 `comparison-appearance` 涵蓋既有雙片不用相機、選起點／鏡像／暫停拖曳／成檔、備份在全新 context 還原（`tests/browser/comparison-resilience.js` 的 `recovery` 模式）、兩側重連、明確保存、quota 原子回滾、真實分頁衝突，以及影格 callback／stream 清理（`capture-fallback` 模式）。`comparison-recovery` 需先在同一輪由 `existing-comparison` 下載 `existing-backup.json` 備份；四種鏡像組合另以合成色條像素確認。
 
-`comparison-save-failure.js` 另在三個乾淨 context 注入比較設定的 metadata quota、seek 失敗及真實雙分頁 revision 衝突；不重載、不再改設定就下載備份與原片。故障解除後可保存副本、重試匯出及換片，真實 revision 衝突仍拒絕寫入並保留較新資料。
+`tests/browser/comparison-resilience.js` 的 `save-failure` 模式另在三個乾淨 context 注入比較設定的 metadata quota、seek 失敗及真實雙分頁 revision 衝突；不重載、不再改設定就下載備份與原片。故障解除後可保存副本、重試匯出及換片，真實 revision 衝突仍拒絕寫入並保留較新資料。
 
 完整既有雙片矩陣另開乾淨 session，保持前景；需約 15 分鐘。`output/comparison/` 已有同名下載時先自行保留到其他 ignored 目錄，避免混用舊成檔：
 
@@ -126,11 +129,16 @@ playwright-cli --session dance-export-failure close
 ```sh
 playwright-cli --session dance-practice open http://127.0.0.1:4174 --headed --config output/media-probe/browser.json
 playwright-cli --session dance-practice run-code "$(cat tests/browser/practice.js)"
-playwright-cli --session dance-fallback open http://127.0.0.1:4174 --headed --config output/media-probe/browser.json
-playwright-cli --session dance-fallback run-code "$(cat tests/browser/practice-fallback.js)"
 ```
 
-前兩支驗證六組 20 次循環、呈現影格邊界、速度／鏡像、取消／失敗與 callback 清理，以及缺 API 時的 RAF／音高提示。合成 visibility 只驗證 handler。`practice-background.js` 必須取得真正 hidden、停止、回前景不自播與明確重啟；另量產品 callback 及 trusted 原生事件，詳見 [#8 證據](evidence/issue-8-practice-loop.md)。測試以頁面 origin 為入口，可配合不與其他程序衝突的本機埠。
+白話說明：原本分散在 `practice-fallback.js`、`practice-range-change.js`、`practice-natural-end.js` 與 `practice-native-errors.js` 的練習檢查已整併成 `tests/browser/practice-suite.js`，直接交由 `run-app.ts` 依模式啟動，免去手動貼入腳本與手動切來源路徑。
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts practice-range-change practice-fallback practice-natural-end practice-native-decode practice-native-audio practice-native-ended
+```
+
+`practice.js` 與 `practice-suite.js` 的 `fallback` 模式（`run-app.ts practice-fallback`）驗證六組 20 次循環、呈現影格邊界、速度／鏡像、取消／失敗與 callback 清理，以及缺 API 時的 RAF／音高提示。合成 visibility 只驗證 handler。`practice-background.js` 必須取得真正 hidden、停止、回前景不自播與明確重啟；另量產品 callback 及 trusted 原生事件，詳見 [#8 證據](evidence/issue-8-practice-loop.md)。測試以頁面 origin 為入口，可配合不與其他程序衝突的本機埠。
 
 真正背景驗收前先解鎖桌面，讓專用視窗可見。一般工具的 focus emulation 可能使兩個分頁都回報 visible，只有 headed 不足以排除；改用全新原生 Chrome profile，連線時設定 `noDefaults: true` 並使用現有 default context。先讓本機產品主機運行，在終端 A 執行：
 
@@ -148,7 +156,7 @@ npx --package @playwright/cli@0.1.22 playwright-cli --session dance-native close
 
 檢查真正的 `### Result` 且沒有 `### Error`，再回終端 A 按 Ctrl+C，只停止本工具建立的 Chrome。每輪重跑都重新啟動工具／新 profile，不接管日常瀏覽器。runner 沿用同一份嚴格函式並回報受測靜態／Chrome 版本與 User-Agent；若含 `HeadlessChrome`，只能列無視窗診斷，不算實際桌面前景／背景 gate。callback 觀察只涵蓋此桌面原生影格路徑，RAF 降級另跑上面的測試。main `2f1ec6b3335cd790` 已於解鎖後通過，鎖定期間與 PR #40 的歷史結果分開記錄，未宣稱其他裝置通過。
 
-`practice` 的跳轉重疊以當下原生 `seeking` 屬性計數；取消後晚到的 `seeked` 不等於瀏覽器仍在跳轉，零重疊門檻不變。`practice-range-change.js` 驗證循環中把 A 往後移會在一秒內重新定位，逆序 A/B 則停止。以同一份 browser.json 開乾淨 session，再執行 `playwright-cli --session dance-range run-code --filename tests/browser/practice-range-change.js`。
+`practice` 的跳轉重疊以當下原生 `seeking` 屬性計數；取消後晚到的 `seeked` 不等於瀏覽器仍在跳轉，零重疊門檻不變。`tests/browser/practice-suite.js` 的 `range-change` 模式驗證循環中把 A 往後移會在一秒內重新定位，逆序 A/B 則停止；直接以 `bun --no-env-file tests/app-coverage/run-app.ts practice-range-change` 執行。
 
 ## #9 錄影與恢復
 
@@ -162,11 +170,17 @@ npx --package @playwright/cli@0.1.22 playwright-cli --session dance-native close
 
 使用者解鎖後，正常有視窗 Chrome 156.0.8078.49／靜態 `2f1ec6b3335cd790` 已通過三階段、原片保留及本輪下載檔的獨立完整播放；QA 原始函式來自 `6317d09`。先前 headless 診斷與鎖定逾時另列歷史，不併成真正桌面結果；硬體相機與裝置矩陣仍未驗證。
 
-`capture.js` 用乾淨的合成相機 session 驗證拒絕／占用、後鏡頭錯誤、倒數取消、短錄影拒絕、中斷與兩種 quota，以及缺號／壞檔 chunks 不刪除、不冒充成功。請使用既有 browser.json，不能換成真人相機或私人影片：
+白話說明：原 `capture.js`、`capture-success.js` 與 `capture-integrity.js` 已整併為共用 ESM 套件 `tests/browser/capture-suite.js`（對應 `faults`、`success`、`integrity` 三種模式），由 `run-app.ts` 使用隔離合成相機驗證拒絕／占用、後鏡頭錯誤、倒數取消、短錄影拒絕、中斷與兩種 quota、缺號／壞檔 chunks 保留，以及完整 15 秒錄影與早停救援下載：
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts capture capture-success capture-integrity
+```
+
+獨立合成相機比較與長片矩陣仍可透過既有 `browser.json` 執行（不能換成真人相機或私人影片）：
 
 ```sh
 playwright-cli --session dance-capture open http://127.0.0.1:4174 --headed --config output/media-probe/browser.json
-playwright-cli --session dance-capture run-code --filename tests/browser/capture.js
 playwright-cli --session dance-capture run-code --filename tests/browser/capture-comparison.js
 playwright-cli --session dance-capture-matrix open http://127.0.0.1:4174 --headed --config output/media-probe/browser.json
 for capture_rate in 0.5 0.75 1; do
@@ -217,7 +231,14 @@ playwright-cli --session dance-file run-code "async page => { const play = $(cat
 
 ### #12 備份與缺片恢復
 
-先備妥既有 `output/media-probe/`、`output/comparison/` 合成測片。新隔離 session 依序執行 `backup-conflicts.js`、`backup-recovery.js`、`backup-keyboard.js`；第一支會實際下載 JSON 與單一 VS，第二支用該檔在全新 context 還原並重連 reference／take／VS，不清除既有資料。三支均用既有 CLI `run-code --filename tests/browser/…js`，檢查真正的 `### Result`，不能只看退出碼。
+白話說明：原本分散在三個檔案的備份檢查已收編進同一本工具書 `tests/browser/backup-suite.js`（依序執行 `conflicts`、`recovery`、`keyboard` 三種模式），由測試啟動器一次準備好素材並依序跑完，前面先匯出備份檔，後面立刻用這份剛做好的備份檔測試還原與鍵盤操作。
+
+技術做法：先準備合成測片與執行整合後的 ESM 套件 `tests/browser/backup-suite.js`（透過 `run-app.ts` 依序呼叫 `backup-conflicts`、`backup-recovery`、`backup-keyboard`）。第一段 `conflicts` 會先建立合成標記並實際下載 `output/media-probe/backup12-original.json` 與 `output/media-probe/backup12-generated-vs.mp4`；接續的 `recovery` 再於全新 context 讀回該備份檔並重連 reference／take／VS，不清除既有資料；最後 `keyboard` 驗證 modal 焦點、鍵盤操作與窄版配置。直接於 repo 根目錄執行：
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts backup-conflicts backup-recovery backup-keyboard
+```
 
 `backup-drill.js` 補共用恢復演練的完整數量：三份影片筆記、十標記、兩 take／recipe、一個真正合成的 VS，共六份媒體描述。先以 FFmpeg 建立三支六秒合成片（目的檔存在會拒絕覆寫）：
 
@@ -235,7 +256,14 @@ done
 
 ### #13 離線、容量、更新與個別刪除
 
-使用新的隔離 session，先在線執行 `offline-storage.js`，驗證兩支明確保存的原片、筆記與真實 VS 在 browser context 斷網後重開；包括 persist 模擬允許／拒絕／例外、真實 media 交易的 quota／abort／取消、快取缺檔及修復。`deletion.js` 獨立驗證取消、鍵盤、窄版、原片共用、真實兩分頁鎖／revision、原生交易 abort、分段清理及缺片 pending 狀態。
+白話說明：原 `offline-storage.js`、`offline-cache-failure.js` 與 `offline-multi-tab.js` 已整併為共用 ESM 套件 `tests/browser/offline-suite.js`（對應 `storage`、`cache-failure`、`multi-tab` 三種模式），可用 `run-app.ts` 直接以隔離 context 驗證斷網重開、persist 模擬、快取損壞降級與雙舊頁 SW 更新生命週期：
+
+```sh
+bun --no-env-file tests/app-coverage/prepare-fixtures.ts
+bun --no-env-file tests/app-coverage/run-app.ts offline-storage offline-cache-failure offline-multi-tab
+```
+
+技術範圍：`offline-suite.js` 的 `storage` 模式驗證兩支明確保存的原片、筆記與真實 VS 在 browser context 斷網後重開；包括 persist 模擬允許／拒絕／例外、真實 media 交易的 quota／abort／取消、快取缺檔及修復。`deletion.js` 獨立驗證取消、鍵盤、窄版、原片共用、真實兩分頁鎖／revision、原生交易 abort、分段清理及缺片 pending 狀態。
 
 另一個隔離合成相機 session 依序執行 `offline-ready.js`、原有 `capture-comparison.js`；前者真正設定 browser context offline，後者在斷網狀態完成原生錄影、兩種輸入的 VS、保存與重開。這不是手機飛航模式或硬體相機證據。
 
@@ -243,7 +271,7 @@ done
 
 以上仍用既有 CLI `run-code --filename`，檢查 `### Result` 並確認沒有 `### Error`，最後關閉自己的測試 session。離線與等待更新的下載檔也須用 FFmpeg 全片解碼、ffprobe 及產品外 `download-playback.js` 完整重播。結果與限制見 [#13 證據](evidence/issue-13-offline-storage.md)。
 
-`offline-cache-failure.js` 另建乾淨 context，實際破壞一份公開 cache，再於真正 worker 注入 Cache.put quota、CacheStorage.open 與 Cache.match 例外。沿用本機白名單主機及 CLI `run-code --filename tests/browser/offline-cache-failure.js`；可用專用 port，無須相機設定。每種故障都要在線重開工作台、顯示離線不完整，合成筆記與 sentinel Blob 不變；解除故障後實際補存，再斷網重開。單元回歸另驗錯誤版本仍回 503、斷網缺檔失敗及安裝 quota 仍拒絕候選。這些注入不代替真實磁碟低空間；[版本證據](evidence/issue-13-cache-failure.md)獨立於先前大檔與真機矩陣。
+`offline-suite.js` 的 `cache-failure` 模式（`bun --no-env-file tests/app-coverage/run-app.ts offline-cache-failure`）另建乾淨 context，實際破壞一份公開 cache，再於真正 worker 注入 Cache.put quota、CacheStorage.open 與 Cache.match 例外；無須相機設定。每種故障都要在線重開工作台、顯示離線不完整，合成筆記與 sentinel Blob 不變；解除故障後實際補存，再斷網重開。單元回歸另驗錯誤版本仍回 503、斷網缺檔失敗及安裝 quota 仍拒絕候選。這些注入不代替真實磁碟低空間；[版本證據](evidence/issue-13-cache-failure.md)獨立於先前大檔與真機矩陣。
 
 #### Chromium原生配額拒絕
 
@@ -390,7 +418,7 @@ matrix 為三速度 × 15／30／60 秒；stability 為同 session／同資料�
 
 執行 `bun --no-env-file scripts/make-beat-fixtures.ts` 產生 ignored `output/beats/reference.mp4`（20 秒 testsrc／120 BPM／第一拍 0.35 秒／660Hz），不覆寫既有素材。以獨立隨機 localhost port、乾淨 headless Chrome session、`--mute-audio` 執行 `tests/browser/beats.js`；沿用本文件 Playwright CLI `run-code --filename` 方法。腳本只用傳入 page 的 origin，不固定或占用其他聊天埠，測片、備份及 logs 只留本機。
 
-`beats.js` 測 UI、嚴格輸入、保存失敗重試、取消／重匯、乾淨 context 還原、三速度來源拍號，以及 OfflineAudioContext 提示音 samples。`beats-capture.js` 用頁內合成 canvas 相機，不呼叫實體相機／麥克風，量測倒數、錄影鎖及取消／中斷。既有 `storage.js` 的 migration 腳本可在專用 runner 將硬編碼測試 origin 替換為自己的 origin 執行。長片／效能或有視窗操作按當次派工的共用互斥鎖規則進行，不搶刪他人鎖。
+`beats.js` 測 UI、嚴格輸入、保存失敗重試、取消／重匯、乾淨 context 還原、三速度來源拍號，以及 OfflineAudioContext 提示音 samples。`beats-capture.js` 用頁內合成 canvas 相機，不呼叫實體相機／麥克風，量測倒數、錄影鎖及取消／中斷。既有 `storage-suite.js`（`migration` 模式）的 migration 腳本改以 `run-app.ts storage` 動態讀取執行頁 origin。長片／效能或有視窗操作按當次派工的共用互斥鎖規則進行，不搶刪他人鎖。
 
 
 `move-draft.js` 使用全新隔離頁面且停用相機 API，不需要影片；實走既有／新增草稿的編輯切換、明確保存／取消、metadata quota、真正第二分頁 revision 衝突及原生 beforeunload 拒絕離頁。原候選先重現覆蓋，再以相同測試驗修正；不將此短文字流程算入媒體或實體桌面 gates。
@@ -401,7 +429,7 @@ matrix 為三速度 × 15／30／60 秒；stability 為同 session／同資料�
 
 ## 匯出準備與來源歸屬
 
-新隔離 session 執行 `export-ready.js`，只選合成既有雙片並停用相機 API。原生影格通知刻意暫不交付時不可先建立編碼器，取消須撤銷等待且保留上次輸出；同頁重試真正成檔下載，準備及正式播放各自拒絕時也保留舊片、配方並釋放串流。`comparison-capture-fallback.js` 另驗沒有手動 canvas requestFrame 的既有備援。
+新隔離 session 執行 `export-ready.js`，只選合成既有雙片並停用相機 API。原生影格通知刻意暫不交付時不可先建立編碼器，取消須撤銷等待且保留上次輸出；同頁重試真正成檔下載，準備及正式播放各自拒絕時也保留舊片、配方並釋放串流。沒有手動 canvas `requestFrame` 的既有備援已整併至 `tests/browser/comparison-resilience.js`（`capture-fallback` 模式），可用 `bun --no-env-file tests/app-coverage/run-app.ts comparison-capture-fallback` 單獨重跑。
 
 `run-media-feasibility.py` 預設拒絕未提交來源。只有有界實驗才加 `--allow-dirty`，原品質檢查仍全部執行，raw JSON 記 sourceDirty；true 不能宣告該 Git head 正式通過。正式候選應先完成原 check／commit／push，再以乾淨來源和新 label 重跑，不覆寫實驗或失敗報告。
 
@@ -470,7 +498,7 @@ matrix 為三速度 × 15／30／60 秒；stability 為同 session／同資料�
 
 ## 更新分頁數的證據邊界（2026-10-29 補查）
 
-前述原生 `offline-update.js` 在自己的新 context 只有一個受控制產品頁；欄位 `activatesOnlyAfterAllOldTabsClose` 只證明該受測頁關閉後啟用，不能延伸為已驗證另一個舊產品分頁仍開著的情境。#60 補部分安裝回滾及 install／activate 刪除邊界單元測試，沒有把 handler 成功當作真實多頁 lifecycle。後續以獨立 `offline-multi-tab.js` 補真正雙舊頁：關掉第一頁後，第二頁保存同一筆記、第三頁新導航仍使用舊版；剩餘舊頁全部關閉後才啟用候選，完整資料／revision 與無關 cache 保留，媒體 API 呼叫0。詳見[當前更新稽核](evidence/issue-13-update-audit.md)；精確提交與提交後執行結果由交付 PR 綁定。舊媒體與 lifecycle 結果保留原版本，不能憑欄位名稱或本次整合自動提高證據範圍。
+前述原生 `offline-update.js` 在自己的新 context 只有一個受控制產品頁；欄位 `activatesOnlyAfterAllOldTabsClose` 只證明該受測頁關閉後啟用，不能延伸為已驗證另一個舊產品分頁仍開著的情境。#60 補部分安裝回滾及 install／activate 刪除邊界單元測試，沒有把 handler 成功當作真實多頁 lifecycle。後續以 `offline-suite.js`（`multi-tab` 模式，對應 `run-app.ts offline-multi-tab`）補真正雙舊頁：關掉第一頁後，第二頁保存同一筆記、第三頁新導航仍使用舊版；剩餘舊頁全部關閉後才啟用候選，完整資料／revision 與無關 cache 保留，媒體 API 呼叫0。詳見[當前更新稽核](evidence/issue-13-update-audit.md)；精確提交與提交後執行結果由交付 PR 綁定。舊媒體與 lifecycle 結果保留原版本，不能憑欄位名稱或本次整合自動提高證據範圍。
 
 ## Safari候選分支的Chrome原24組回歸（2026-10-29）
 

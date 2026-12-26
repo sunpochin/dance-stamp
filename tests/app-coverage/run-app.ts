@@ -223,18 +223,44 @@ try {
           if (id === 'reference-file') await page.locator('#end').fill('15')
         }
       }
-      // 操作外錯誤須由公開播放／循環入口驗證，不能直接呼叫內部 handler 湊行數。
-      const practiceError = name.startsWith('practice-native-') ? name.slice('practice-native-'.length) : undefined
       const tail = name.startsWith('vs-save-tail-') ? name.slice('vs-save-tail-'.length) : undefined
       const metadataKind = name.startsWith('metadata-stop-') ? name.slice('metadata-stop-'.length) : undefined
       const frameGuard = name === 'recovery-frame-guard'
       // 影格守門也以recovery開頭，必須留在原TS函式入口，不能被一般恢復分流攔走。
       const recovery = !frameGuard && name.startsWith('recovery-') ? name.slice('recovery-'.length) : undefined
       const cloud = ['cloud-integration', 'cloud-pending-recovery', 'cloud-probe-reconnect', 'cloud-share-recovery'].includes(name)
-      const path = name === 'metronome-integration' ? resolve(root, 'scripts/verify-metronome.ts') : cloud ? resolve(root, 'scripts/verify-cloud.ts') : resolve(root, 'tests/browser', `${recovery ? 'coverage-recovery' : metadataKind ? 'metadata-stop' : practiceError ? 'practice-native-errors' : tail ? 'vs-save-tail' : name.startsWith('storage-recovery-') ? 'storage-recovery-keyboard' : name === 'webkit-follow-results' ? 'follow-results' : name}.${frameGuard ? 'ts' : 'js'}`)
+      // 已整併的 ESM 瀏覽器套件統一以表驅動分流並原生 import()，不經 eval 改寫原始碼。
+      const esmSuites: Record<string, [string, string]> = {
+        'backup-conflicts': ['backup-suite', 'conflicts'],
+        'backup-recovery': ['backup-suite', 'recovery'],
+        'backup-keyboard': ['backup-suite', 'keyboard'],
+        'comparison-recovery': ['comparison-resilience', 'recovery'],
+        'comparison-save-failure': ['comparison-resilience', 'save-failure'],
+        'comparison-capture-fallback': ['comparison-resilience', 'capture-fallback'],
+        'storage': ['storage-suite', 'migration'],
+        'storage-boundaries': ['storage-suite', 'boundaries'],
+        'storage-startup-failure': ['storage-suite', 'startup-failure'],
+        'practice-range-change': ['practice-suite', 'range-change'],
+        'practice-fallback': ['practice-suite', 'fallback'],
+        'practice-natural-end': ['practice-suite', 'natural-end'],
+        'practice-native-decode': ['practice-suite', 'native-decode'],
+        'practice-native-audio': ['practice-suite', 'native-audio'],
+        'practice-native-ended': ['practice-suite', 'native-ended'],
+        'offline-storage': ['offline-suite', 'storage'],
+        'offline-cache-failure': ['offline-suite', 'cache-failure'],
+        'offline-multi-tab': ['offline-suite', 'multi-tab'],
+        'capture': ['capture-suite', 'faults'],
+        'capture-success': ['capture-suite', 'success'],
+        'capture-integrity': ['capture-suite', 'integrity'],
+      }
+      const esm = esmSuites[name]
+      const path = name === 'metronome-integration' ? resolve(root, 'scripts/verify-metronome.ts') : cloud ? resolve(root, 'scripts/verify-cloud.ts') : resolve(root, 'tests/browser', `${esm ? esm[0] : recovery ? 'coverage-recovery' : metadataKind ? 'metadata-stop' : tail ? 'vs-save-tail' : name.startsWith('storage-recovery-') ? 'storage-recovery-keyboard' : name === 'webkit-follow-results' ? 'follow-results' : name}.${frameGuard ? 'ts' : 'js'}`)
       assert(existsSync(path), `找不到既有瀏覽器測試：${name}`)
       let result
-      if (name === 'metronome-integration') {
+      if (esm) {
+        const { default: scenario } = await import(pathToFileURL(path).href)
+        result = await scenario(page, { mode: esm[1], media, origin })
+      } else if (name === 'metronome-integration') {
         const { runMetronomeScenario } = await import(pathToFileURL(path).href)
         result = await runMetronomeScenario(browser, origin)
         result.scenarioSha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
@@ -298,28 +324,7 @@ try {
           assert.equal(type, 'beforeunload', '沒有真正的離頁確認提示')
           const navigationAttempt = await leaving
           result = { ...prepared, ...await scenario(page, 'verify-navigation'), nativeDialogType: type, navigationAttempt }
-        } else if (name === 'capture-integrity') {
-          // 早停、真短 bytes、同頁重試與救援刪除共用原生回歸；不能以派發 error 事件替代。
-          assert(await page.evaluate(() => (window as any).__danceSyntheticCameraOnly === true), '只允許既有合成相機')
-          mkdirSync(resolve(media, 'media-feasibility'), { recursive: true })
-          const phases: any[] = []
-          const run = async (phase: string, mode = '') => {
-            const value = await scenario(page, { phase, mode, origin, label: 'app-coverage', reference: resolve(media, 'media-probe/reference.mp4'), self: resolve(media, 'comparison/silent.mp4') })
-            const path = value.actualPartialDownload || value.actualRetryDownload
-            if (path) {
-              const bytes = readFileSync(path), expected = value.expectedDownload || { bytes: value.partialBytes, sha256: value.partialSha }
-              assert.equal(bytes.length, expected.bytes, '真正下載與頁內 Blob 長度不同')
-              assert.equal(createHash('sha256').update(bytes).digest('hex'), expected.sha256, '真正下載與頁內 Blob 完整指紋不同')
-            }
-            phases.push({ phase, mode, result: value }); return value
-          }
-          const idle = () => page.waitForFunction(() => !(document.getElementById('controls') as HTMLFieldSetElement).disabled && document.getElementById('compare')?.getAttribute('aria-busy') !== 'true', null, { timeout: 30_000 })
-          await run('prepare')
-          for (const mode of ['early', 'short']) { await run('start', mode); await idle(); await run('verify-fault', mode) }
-          await run('start'); await idle(); await run('verify-retry'); await run('verify-deletion')
-          await run('reset-baseline'); await run('start', 'early'); await idle(); await run('verify-fault', 'early'); await run('delete-video')
-          result = { phases, actualDownloadsMatchedFullBlobHashes: true }
-        } else result = await scenario(page, recovery ? { mode: recovery } : practiceError ? { mode: practiceError } : name === 'storage-version-change' ? { directory: media } : name === 'follow-results' || name === 'webkit-follow-results' ? { boundedAudio: name === 'webkit-follow-results' } : undefined)
+        } else result = await scenario(page, recovery ? { mode: recovery } : name === 'storage-version-change' ? { directory: media } : name === 'follow-results' || name === 'webkit-follow-results' ? { boundedAudio: name === 'webkit-follow-results' } : undefined)
       }
       // 兩條回歸共用逐檔完整核對；產品內Blob的指紋不能代替真正下載內容。
       if (name === 'webkit-capture-branch' || name === 'storage-version-change') {
