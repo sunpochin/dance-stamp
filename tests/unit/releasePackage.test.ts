@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os'
 import { packageInputs, readAllowed, sealPackage, verifyPackage } from '../../scripts/package-web'
 import { webNotice, binaryAssetHashes, visionAssets, ensureVisionModel } from '../../scripts/web-assets'
 
-// 乾淨 clone 尚未建置前單獨跑 test:unit，也須先確保 .cache 模型備妥且通過 SHA-256。
-beforeAll(async () => { await ensureVisionModel(resolve(import.meta.dir, '../..')) })
+// 乾淨 clone 尚未建置前單獨跑 test:unit 時需容納 30 秒模型下載上限，不能落入 Bun 預設 5 秒 hook 逾時。
+beforeAll(async () => { await ensureVisionModel(resolve(import.meta.dir, '../..')) }, 35_000)
 
 function publicPayload() {
   // 封裝邊界必須走真正的固定二進位，不能用任意文字假裝模型或 WASM。

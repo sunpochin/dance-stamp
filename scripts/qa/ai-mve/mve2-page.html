@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- 檔案用途：MVE-2 人物追蹤／解碼與 PoseLandmarker 基準頁（不進產品包）。所在層：scripts/qa/ai-mve。主要關聯：mve2-runner.js、run-mve2-benchmark.ts。 -->
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>Dance Stamp · AI MVE-2 Benchmark</title>
+  <script src="/vision-bundle.js"></script>
+  <script type="module" src="/mve2-runner.js"></script>
+</head>
+<body>
+  <h1>MVE-2：VideoSampleSink + PoseLandmarker 基準頁</h1>
+  <pre id="log">等待執行參數…</pre>
+  <video id="probe-video" muted playsinline preload="auto" style="max-width:320px"></video>
+  <canvas id="work-canvas" width="640" height="640"></canvas>
+</body>
+</html>

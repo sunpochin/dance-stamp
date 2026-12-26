@@ -177,7 +177,17 @@ export function validateReviewPayload(raw: unknown): ReviewRoundPayload {
 
   let previousCommentUrl: string | undefined;
   if (raw.previousCommentUrl !== undefined) {
-    previousCommentUrl = requireNonEmptyString(raw.previousCommentUrl, 'previousCommentUrl');
+    if (round === 1) throw new InputError('previousCommentUrl');
+    const urlText = requireNonEmptyString(raw.previousCommentUrl, 'previousCommentUrl');
+    if (/[\s()<>[\]{}"'\\]/.test(urlText)) throw new InputError('previousCommentUrl');
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(urlText);
+    } catch {
+      throw new InputError('previousCommentUrl');
+    }
+    if (parsedUrl.protocol !== 'https:' || !parsedUrl.hostname) throw new InputError('previousCommentUrl');
+    previousCommentUrl = parsedUrl.toString();
   }
 
   let highRiskNotice: boolean | undefined;

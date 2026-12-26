@@ -1,5 +1,5 @@
 /* 檔案用途：共用靜態白名單與回應政策，避免下載包和本機主機漂移。所在層：建置工具。主要關聯：build-web.ts、serve-web.ts、package-web.ts。 */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 // 拍點與有界音訊都沿用同一白名單，建置、離線快取及下載包才不會漏掉依賴。
@@ -32,7 +32,8 @@ export async function ensureVisionModel(root: string, fetcher: typeof fetch = fe
   // 先驗證 SHA-256 再寫入暫存並原子換名，確保毀損或不相符檔案永遠不會落地成為快取。
   if (sha256(bytes) !== expected) throw new Error('人物分析二進位指紋不符')
   mkdirSync(dirname(target), { recursive: true })
-  const temp = `${target}.${process.pid}.${Date.now()}.tmp`
+  // 加入隨機 UUID，避免同程序並行呼叫 ensureVisionModel 時於同一毫秒撞上相同暫存檔名。
+  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, bytes)
     renameSync(temp, target)
