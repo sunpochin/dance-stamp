@@ -19,7 +19,9 @@ export function validateFollowRange(start, end) {
 export function followAudioSchedule(soundTime, videoTime, trackStart, durationSec) {
   const offset = Math.max(0, videoTime - trackStart);
   if (!Number.isFinite(soundTime) || !Number.isFinite(offset) || offset >= durationSec) return null;
-  // 預留 10ms 原生音訊排程前置，並減去影片進入 playing 時已前進的位移，避免起播延遲誤觸 100ms 失步護欄。
+  // 若 playing 回呼時影片已前進超過 100ms，繼續以 offset 略過會無聲丟棄開頭原音並掩蓋覆蓋率缺口，改直接拒絕。
+  if (offset > 0.1) throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
+  // 預留 10ms 原生音訊排程前置，並減去 100ms 容差內影片已前進的位移，保持起播對齊。
   const scheduleAt = soundTime + 0.01;
   return { scheduleAt, offset, audioStart: scheduleAt - offset };
 }

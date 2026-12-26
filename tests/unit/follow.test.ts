@@ -54,6 +54,8 @@ test('單側跟隨起音依 playing 時實際影片位移對齊，避免啟動�
   expect(advanced.offset).toBeCloseTo(0.035)
   expect(advanced.audioStart).toBeCloseTo(2.475)
   expect((2.51 - advanced.audioStart) * 1000).toBeCloseTo(35)
+  // 影片進入 playing 時若已前進超過 100ms，須直接拒絕而非靜默丟棄開頭原音。
+  expect(() => followAudioSchedule(2.5, 5.25, 5.0, 10)).toThrow('超過 100ms')
   // 影片在 playing 前若已超過片段結尾或數值異常，不呼叫越界 start。
   expect(followAudioSchedule(2.0, 15.0, 5.0, 10)).toBeNull()
   expect(followAudioSchedule(NaN, 5.0, 5.0, 10)).toBeNull()
