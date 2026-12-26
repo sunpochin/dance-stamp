@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**長對話上下文門檻自動交接續跑邊界（[#291](https://github.com/sunpochin/dance-stamp/issues/291)，Refs [#246](https://github.com/sunpochin/dance-stamp/issues/246)，2026-12-26）**：像小幫手一本筆記本寫滿、換下一本空白筆記本時，只要老闆交代的同一件事還沒做完，翻開新本子就直接往下做，不必站在空房間等老闆再喊一次「繼續」；但一遇到合併進 `main`、刪除或正式發布這種要大人簽名的關卡，仍會乖乖停下來請示。
+
+技術決策：在根憲法 [AGENTS.md](AGENTS.md) 第 1 節與 [工作流程](docs/agents/workflow.md#跨聊天交接) 明確區分「未經授權的跨聊天平行派工（禁止）」與「同一已授權任務因上下文達門檻之單線自動續跑（允許，如本機交接工具啟用自動續跑時採 `--automatic --mode continue`）」。排除三個替代方案：（1）維持原條文僅靠本機全域規則覆蓋——跨工具協作或單讀 repo 憲法的 Agent 仍可能因字面歧義退回 `--mode idle` 空等；（2）無條件一律自動續跑——會侵蝕根憲法對合併至 `main`、破壞性命令、發布與連續修正失敗的人工核准閘門；（3）把特定本機外掛或個人目錄寫成專案必備依賴——違反本 repo「新 clone 僅需 Bun、不依賴外部本機設定」的自足原則。本機交接錨點僅作跨會話喚醒快取，正式進度與決策真相仍隨 Git 與 PR 保存。
+
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
 技術決策：將 [reviewlatch](vendor/reviewlatch/manifest.json) 同步至已併入上游 `main` 的 commit `a35538452662d5e4e7f8645775c78c9208934403`（ReviewLatch PR #4 已合併：新增 `cli.ts`、`delivery.ts`、`github.ts`、`review-loop.ts`、`review-post.ts`、`threads-write.ts`、`i18n.ts`、嚴格 HTTP 422 行號回退保護、resolve 狀態確認與 Codex v1 完成摘要解析），並以 [reviewlatch.json](reviewlatch.json)、[pr-cli.ts](scripts/pr-cli.ts) 與 [sync-reviewlatch.ts](scripts/sync-reviewlatch.ts) 接入 `package.json`。`dance-stamp` 規則固定鎖定 `main` 為唯一基礎分支、必須通過 `harness`／`linux-install-restart`／`app-coverage`（appId `15368`）、並以 `merge` 方式合併；所有寫入操作預設 dry-run，須明確帶 `--execute`（合併另須 `--expect-head`）才寫入遠端，不在專案內複製 `agyReviewLoop` 邏輯，亦不引入外部依賴。同步更新 [harness-import.json](docs/ai/harness-import.json) SHA-256 指紋與 [HARNESS.md](docs/ai/HARNESS.md)。
