@@ -195,6 +195,10 @@ Safari WebM 缺 format.duration 時，沿既有 v5 方法使用最後視訊 PTS 
 
 選擇先製作真正成品再顯示，讓預覽與下載完全相同，代價是每次首次分析後多一段約等於片長的製作時間。排除再做一套 canvas 播放控制與時鐘（增加理解與同步負擔）、CSS 翻整個 video（會翻轉原生控制文字）、把單側影片存成 VS（資料語意錯誤）及自動上傳。兩個結果播放器與生成器都屬同源靜態白名單，無新套件。原生 Safari、真人、實體手機、長片品質與完整 G1–G7 仍需另驗；本次短合成證據不代表上述已通過。
 
+**P0-B 人物跟隨 60 秒前置檢查、30fps 節拍與起音雙重對齊（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：現在影片比較最多可以選到 5 分鐘，但單側人物跟隨一次最多做 60 秒；以前如果選超過 60 秒按下「框選人物」，程式會先花好幾分鐘跑完整段 AI 找人，最後一刻匯出時才告訴你太長。現在一按框選與開始分析就會立刻提醒先縮短到 60 秒內，不再白等；同時單側跟隨製片也換上跟主畫面一樣的 30fps 節拍器，並且在影片開始動與錄影器啟動完成後再次校準起音時間，避免錄影器啟動稍慢時造成聲音落後或誤判不同步。
+
+技術決策：在 [follow.js](web/follow.js) 抽出共用常數 `MAX_FOLLOW_MS = 60_000`、`validateFollowRange(start, end)`（沿用 `<= 60_001` ms 浮點容差與既有提示訊息）及 `followAudioSchedule(soundTime, videoTime, trackStart, durationSec)`；[follow-ui.js](web/follow-ui.js) 於開啟框選前及確認啟動 Worker 的 `try` 內雙重執行 `validateFollowRange`，於載入影片與 8 Hz WASM 推論前快速失敗並在 modal 內顯示提示；[follow-export.js](web/follow-export.js) 改用 [timeline.js](web/timeline.js) 之 `advanceCaptureBudget`（`lastCapture = began - 1000 / 30`）消除 `rVFC + rAF` 1ms 容差重複擷取與相位漂移，並於 `await mediaAction(video, 'playing', ...)` 完成後先做 `record()` 前快速失敗預檢、再於 `record(stream)` 返回後緊鄰 `bufferSource.start(...)` 重新以最新 `sound.currentTime`／`video.currentTime` 取樣 `followAudioSchedule`（非 Safari 分支亦於 `record()` 前後重核起播位移 `<= 100ms`），消除等待 `playing` 期間錄入前導靜音及 `record()` 同步阻塞造成 `scheduleAt` 過期／遮蔽 100ms 護欄的風險，保留既有 100ms 聲畫護欄與 60 秒上限不放寬。回歸測試補於 [follow.test.ts](tests/unit/follow.test.ts)；真機與原生 Safari 單側長片製片仍標記未驗證。
+
 ## 1. 架構結論
 
 #209 的 Google 第一片以 `google-drive.js` 負責短效 token、API 帳號身分、私人位置與傳輸，`cloud-auth.js` 只接 GIS，`cloud-ui.js` 從現有雙片首頁進入並沿用操作／取消鎖。沒有新增會員後端或 runtime 依賴。設定僅保存公開 client ID 與精確 origin；token 與 upload session URL 只留記憶體，離頁清除。外部來源只開 GIS 指定路徑及 `www.googleapis.com`，SW 仍只收同源靜態白名單。
