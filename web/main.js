@@ -8,6 +8,8 @@ import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
+import { exportExplicitPts } from './export-pts.js';
+import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
@@ -60,6 +62,8 @@ const sourceTimelines = [
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
 let operationTrigger, operationFocus, comparisonPlayback;
+/** @type {{ takeId: string, previousOffsetMs: number, appliedOffsetMs: number } | null} */
+let lastAutoSyncUndo = null;
 /** @type {{ file: File, revision: number } | null} */
 let shareDraft = null;
 let shareSending = false;
@@ -78,6 +82,12 @@ let beatEditorVideoId, beatDirty = false;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
 
+function clearAutoSyncUndo(resetStatus = false) {
+  lastAutoSyncUndo = null;
+  $('auto-sync-undo').hidden = true;
+  $('auto-sync-undo').disabled = true;
+  if (resetStatus) $('auto-sync-status').textContent = '';
+}
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
   const stoppable = !!active || !!camera || looping || practiceStarting || !reference.paused || !self.paused || following.playing();
@@ -176,6 +186,11 @@ function updateControls() {
   $('new-take').disabled = !referenceDurationMs || !currentVideoId || !!active;
   $('capture').disabled = !camera;
   $('compare').disabled = !referenceDurationMs || !selfDurationMs || !!pendingTakeId || !activeTakeId || !!active;
+  const canAutoSync = !active && !pendingTakeId && !!currentReferenceFile && !!takeBlob && !!activeTakeId && referenceDurationMs > 0 && selfDurationMs > 0 && !storageUnconfirmed();
+  $('auto-sync').disabled = !canAutoSync;
+  const canUndoAutoSync = !active && !storageUnconfirmed() && !!lastAutoSyncUndo && lastAutoSyncUndo.takeId === activeTakeId;
+  $('auto-sync-undo').hidden = !canUndoAutoSync;
+  $('auto-sync-undo').disabled = !canUndoAutoSync;
   $('existing-mode').disabled = !!active;
   $('existing-mode').setAttribute('aria-pressed', String(existingMode));
   for (const id of /** @type {const} */ (['reference-start', 'reference-end'])) $(id).disabled = !referenceDurationMs || !existingMode || !!active;
@@ -266,6 +281,7 @@ async function operation(task) {
   for (const id of /** @type {const} */ (['reference-start', 'reference-end', 'self-start'])) $(id).disabled = true;
   stopPractice();
   $('controls').disabled = true; $('compare').disabled = true;
+  $('auto-sync').disabled = true; $('auto-sync-undo').disabled = true;
   reference.controls = false; self.controls = false;
   updateOverlayControls();
   $('practice').disabled = true;
@@ -546,7 +562,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   // 選片先給完整範圍，避免每次練整支影片都要手動解除 15 秒預設。
   $('start').value = '0'; $('end').value = String(selected.duration / 1000);
   $('offset').value = '0'; $('rate').value = '1';
-  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true;
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; clearAutoSyncUndo(true);
   if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔仍保留，新片請重新對齊及匯出。';
   self.pause(); self.removeAttribute('src'); self.load();
   const previous = urls.get('self'); if (previous) URL.revokeObjectURL(previous); urls.delete('self');
@@ -574,7 +590,7 @@ $('self-file').addEventListener('change', () => operation(async signal => {
   selfDurationMs = selected.duration; takeBlob = selected.file; self.muted = true;
   existingMode = true; download('take-download', takeBlob, 'dance-self');
   if (pendingTakeId) { $('confirm-take').hidden = false; status('請播放預覽自拍原片，再確認連結到待恢復的 take。'); return; }
-  activeTakeId = savedTake.id; $('rate').value = '1'; $('offset').value = '0';
+  activeTakeId = savedTake.id; $('rate').value = '1'; $('offset').value = '0'; clearAutoSyncUndo(true);
   sessionMedia.set(savedTake.cameraAssetId, selected.file);
   status(comparisonOnly ? '兩片已載入。設定同一個動作的起點，再一起預覽或輸出 VS。原片不會自動上傳。' : '兩片已載入，原片只在本次開啟。各自選起點，或直接共同預覽；需要重開自動取回時再保存副本。'); updateIntersection(); draw(recipe());
 }));
@@ -587,7 +603,7 @@ $('new-take').addEventListener('click', () => operation(async () => {
   if (takeBlob && !confirm('請先下載目前自拍與 VS。準備新一段後，已保存的舊 take 仍會保留，確定繼續？')) { releaseCamera(); status('已取消準備下一段，原自拍仍保留。'); return; }
   releaseCamera(); self.pause(); self.removeAttribute('src'); self.load();
   const old = urls.get('self'); if (old) { URL.revokeObjectURL(old); urls.delete('self'); }
-  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0';
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0'; clearAutoSyncUndo(true);
   $('intersection').textContent = '請設定新片段與速度，再開啟相機。'; status('已準備下一段；原有錄影與筆記仍保留。');
 }));
 $('camera').addEventListener('click', () => operation(async signal => {
@@ -684,26 +700,135 @@ $('capture').addEventListener('click', () => operation(async signal => {
             active.abort(captureIntegrityError); stop();
           }
         }, error => { if (active?.signal === signal && !signal.aborted) { active.abort(error); stop(); } });
+        const began = performance.now();
+        if (captureBuffer) {
+          // 冷啟播或無螢幕 runner 下 play() 完成時 currentTime 可能仍停在 A 逾百毫秒；等呈現影格與時鐘確實推進再供聲，避免聲音先跑誤觸 100ms 護欄。
+          const starting = new AbortController(), cancelStart = () => starting.abort(signal.reason);
+          const startTimer = setTimeout(() => starting.abort(new Error('示範畫面啟動逾時，請重新錄影。')), 2000);
+          signal.addEventListener('abort', cancelStart, { once: true });
+          if (signal.aborted) cancelStart();
+          try {
+            await Promise.all([
+              presentedFrame(reference, starting.signal, frame => (reference.currentTime > value.startMs / 1000 + 0.001 && frame.mediaTime >= value.startMs / 1000 && Math.abs(frame.mediaTime - reference.currentTime) * 1000 / value.rate <= 100) || reference.ended),
+              reference.play(),
+            ]);
+          } finally { starting.abort(); clearTimeout(startTimer); signal.removeEventListener('abort', cancelStart); }
+        } else await reference.play();
+        info.referencePlayResolvedMs = Math.round(performance.now()); info.referenceAtPlayMs = Math.round(reference.currentTime * 1000); info.interrupted = false;
         if (captureBuffer) {
           captureSource = audio.createBufferSource(); captureGain = audio.createGain();
           captureSource.buffer = captureBuffer; captureSource.playbackRate.value = value.rate;
           captureGain.gain.value = reference.volume;
           captureSource.connect(captureGain).connect(audio.destination);
-        }
-        const began = performance.now();
-        await reference.play();
-        info.referencePlayResolvedMs = Math.round(performance.now()); info.referenceAtPlayMs = Math.round(reference.currentTime * 1000); info.interrupted = false;
-        if (captureSource) {
-          // 錄影仍先於示範；等原生啟播接受後才供聲，避免聲音先跑，並沿用既有 10ms 排程而非裝置補償值。
-          try { captureAudioAt = audio.currentTime + 0.01; captureSource.start(captureAudioAt); }
-          catch (error) { captureIntegrityError = error instanceof Error ? error : new Error('示範聲音無法啟動。'); throw captureIntegrityError; }
+          // 錄影仍先於示範；以首格推進後實際走過的來源秒數對齊 PCM 起點與時鐘原點，不減延遲常數也不放寬 ±100ms。
+          const sourceOffsetSec = Math.max(0, Math.min(Math.max(0, captureBuffer.duration - 0.001), reference.currentTime - value.startMs / 1000));
+          try {
+            const scheduleAt = audio.currentTime + 0.01;
+            captureAudioAt = scheduleAt - sourceOffsetSec / value.rate;
+            captureSource.start(scheduleAt, sourceOffsetSec);
+          } catch (error) { captureIntegrityError = error instanceof Error ? error : new Error('示範聲音無法啟動。'); throw captureIntegrityError; }
         }
         status('錄影中。示範到片段終點會停止，也可隨時按停止。');
+        /** @type {{contextTime: number, performanceTime: number} | undefined} */
+        let previousCaptureOutputTimestamp;
         const checkCaptureAudio = () => {
           // 聲音與示範沿同一 A／r 映射；時鐘超過原 100ms 就保留中斷原片，不能把錯位錄影標成功。
           // PCM 播完後 context 時鐘仍前進；只界定真正已播出的聲音位置，不改示範或 B 的讀值。
-          if (captureSource && (audio.state !== 'running' || Math.abs((reference.currentTime * 1000 - value.startMs) / value.rate - Math.min((audio.currentTime - captureAudioAt) * 1000, expectedDurationMs)) > 100)) {
-            captureIntegrityError = new Error('示範聲音中斷或不同步，請重新錄影。'); throw captureIntegrityError;
+          if (!captureSource) return;
+          const state = audio.state;
+          /** @type {number | null} */ let referenceTime = null;
+          /** @type {number | null} */ let audioTime = null;
+          /** @type {number | null} */ let mappedElapsedMs = null;
+          /** @type {number | null} */ let pcmElapsedMs = null;
+          /** @type {import('./types').CaptureAudioDecisionClock} */
+          const decisionClock = { mode: 'state-only', reason: 'context-not-running', contextTime: null, performanceTime: null, readAtMs: null, renderPcmElapsedMs: null, lowerTime: null, upperTime: null, lowerElapsedMs: null, upperElapsedMs: null };
+          // 保留原短路及getter順序／次數；非running時沒有讀過的時鐘不可補讀猜值。
+          let rejected = state !== 'running';
+          if (!rejected) {
+            referenceTime = reference.currentTime;
+            mappedElapsedMs = (referenceTime * 1000 - value.startMs) / value.rate;
+            audioTime = /** @type {AudioContext} */ (audio).currentTime;
+            pcmElapsedMs = Math.min((audioTime - captureAudioAt) * 1000, expectedDurationMs);
+            decisionClock.mode = 'render-fallback'; decisionClock.reason = 'unsupported'; decisionClock.renderPcmElapsedMs = Number.isFinite(pcmElapsedMs) ? pcmElapsedMs : String(pcmElapsedMs);
+            try {
+              const getTimestamp = audio.getOutputTimestamp;
+              if (typeof getTimestamp === 'function') {
+                const timestamp = getTimestamp.call(audio);
+                const contextTime = timestamp.contextTime, performanceTime = timestamp.performanceTime, readAtMs = performance.now();
+                decisionClock.contextTime = typeof contextTime === 'number' ? (Number.isFinite(contextTime) ? contextTime : String(contextTime)) : null;
+                decisionClock.performanceTime = typeof performanceTime === 'number' ? (Number.isFinite(performanceTime) ? performanceTime : String(performanceTime)) : null;
+                decisionClock.readAtMs = Number.isFinite(readAtMs) ? readAtMs : String(readAtMs);
+                decisionClock.reason = 'invalid-pair';
+                if (Number.isFinite(contextTime) && Number.isFinite(performanceTime) && Number.isFinite(readAtMs) && Number.isFinite(audioTime)
+                  && contextTime >= 0 && performanceTime >= 0 && (contextTime !== 0 || performanceTime !== 0) && performanceTime <= readAtMs && contextTime <= audioTime) {
+                  // 同值配對可能是合法更新間隔；嚴格回退不可拿render冒充輸出，不另猜裝置freshness常數。
+                  if (previousCaptureOutputTimestamp && (contextTime < previousCaptureOutputTimestamp.contextTime || performanceTime < previousCaptureOutputTimestamp.performanceTime)) decisionClock.reason = 'regressed-pair';
+                  else {
+                    const lowerTime = contextTime, upperTime = Math.min(audioTime, contextTime + (readAtMs - performanceTime) / 1000);
+                    if (Number.isFinite(upperTime) && upperTime >= lowerTime) {
+                      // 這是原生配對的模型區間，不是硬體保證；兩端都守原100ms，舊pair不能只靠外推假裝聲音前進。
+                      const lowerElapsedMs = Math.max(0, Math.min((lowerTime - captureAudioAt) * 1000, expectedDurationMs));
+                      const upperElapsedMs = Math.max(0, Math.min((upperTime - captureAudioAt) * 1000, expectedDurationMs));
+                      decisionClock.lowerTime = lowerTime; decisionClock.upperTime = upperTime;
+                      decisionClock.lowerElapsedMs = lowerElapsedMs; decisionClock.upperElapsedMs = upperElapsedMs;
+                      pcmElapsedMs = lowerElapsedMs;
+                      decisionClock.mode = 'presentation-interval'; decisionClock.reason = 'native-pair';
+                      previousCaptureOutputTimestamp = { contextTime, performanceTime };
+                    }
+                  }
+                }
+              }
+            } catch { decisionClock.reason = 'timestamp-error'; }
+            // 有效後失去配對只能拒絕；從未可用才保留原render相容路徑，不能聲稱那條路已驗硬體輸出。
+            if (decisionClock.mode !== 'presentation-interval' && previousCaptureOutputTimestamp) decisionClock.mode = 'presentation-unconfirmed';
+            rejected = decisionClock.mode === 'presentation-unconfirmed' || (decisionClock.mode === 'presentation-interval'
+              ? Math.abs(mappedElapsedMs - /** @type {number} */ (decisionClock.lowerElapsedMs)) > 100 || Math.abs(mappedElapsedMs - /** @type {number} */ (decisionClock.upperElapsedMs)) > 100
+              : Math.abs(mappedElapsedMs - pcmElapsedMs) > 100);
+            if (decisionClock.mode === 'presentation-unconfirmed') pcmElapsedMs = null;
+          }
+          if (rejected) {
+            captureIntegrityError = new Error('示範聲音中斷或不同步，請重新錄影。');
+            try {
+              /** @param {number} number */
+              const scalar = number => Number.isFinite(number) ? number : String(number);
+              // 只在原拒絕已確定後留首次固定大小收據；成功不讀診斷時鐘，非finite也不被JSON偷轉null。
+              info.audioGuardFailure ??= {
+                reason: state !== 'running' ? 'context-not-running' : decisionClock.mode === 'presentation-unconfirmed' ? 'output-clock-unconfirmed' : 'clock-drift', state,
+                referenceTime: referenceTime === null ? null : scalar(referenceTime), audioTime: audioTime === null ? null : scalar(audioTime),
+                mappedElapsedMs: mappedElapsedMs === null ? null : scalar(mappedElapsedMs), pcmElapsedMs: pcmElapsedMs === null ? null : scalar(pcmElapsedMs),
+                captureAudioAt: scalar(captureAudioAt), startMs: value.startMs, rate: value.rate, expectedDurationMs,
+                postDecisionAtMs: scalar(performance.now()), decisionClock,
+                // 輸出鐘只在首個原拒絕後讀一次；raw零值／舊值不校正，且非原子快照不能充當補償。
+                outputObservation: (() => {
+                  /** @type {import('./types').CaptureAudioOutputObservation} */
+                  const observed = { readBeforeMs: null, readAfterMs: null, timestampStatus: 'unsupported', contextTime: null, performanceTime: null, baseLatency: null, outputLatency: null, sampleRate: null, errors: [] };
+                  /** @param {string} field @param {unknown} error */
+                  const failed = (field, error) => observed.errors.push(`${field}:${error instanceof Error ? error.name : 'Error'}`);
+                  /** @param {string} field @param {() => number | undefined} getter */
+                  const read = (field, getter) => {
+                    try { const result = getter(); if (typeof result === 'number') return scalar(result); observed.errors.push(`${field}:unsupported`); return null; }
+                    catch (error) { failed(field, error); return null; }
+                  };
+                  observed.readBeforeMs = read('readBeforeMs', () => performance.now());
+                  try {
+                    const getTimestamp = audio.getOutputTimestamp;
+                    if (typeof getTimestamp === 'function') {
+                      // 保留原生receiver；方法與回傳欄位各只讀一次，不在成功路徑或正式迴圈旁聽。
+                      const timestamp = getTimestamp.call(audio);
+                      observed.timestampStatus = 'returned';
+                      observed.contextTime = read('contextTime', () => timestamp.contextTime);
+                      observed.performanceTime = read('performanceTime', () => timestamp.performanceTime);
+                    }
+                  } catch (error) { observed.timestampStatus = 'error'; failed('getOutputTimestamp', error); }
+                  observed.baseLatency = read('baseLatency', () => audio.baseLatency);
+                  observed.outputLatency = read('outputLatency', () => audio.outputLatency);
+                  observed.sampleRate = read('sampleRate', () => audio.sampleRate);
+                  observed.readAfterMs = read('readAfterMs', () => performance.now());
+                  return observed;
+                })(),
+              };
+            } catch { /* 診斷失敗不能遮掉原聲音完整性錯誤；沒有packet就保持未觀測。 */ }
+            throw captureIntegrityError;
           }
         };
         while (reference.currentTime * 1000 < value.endMs && !reference.ended) {
@@ -832,55 +957,79 @@ $('export').addEventListener('click', () => operation(async signal => {
   const muted = reference.muted;
   await saveCurrentRecipe(value, signal);
   try {
-    await prepareAudio();
     if (localAudio) {
-      status('正在準備 Safari 相容音訊，可隨時取消；原片保留。');
-      const first = positions(value, 0);
-      buffer = await decodeLocalAudio(currentReferenceFile, audio, first.referenceMs / 1000, comparison(value).durationMs * value.rate / 1000, signal);
-      reference.muted = true;
-    }
-    await align(value, 0, signal); abortIfNeeded(signal);
-    monitor.gain.value = 0;
-    /** @type {CanvasCaptureMediaStreamTrack | undefined} */
-    let canvasTrack;
-    status('正在準備比較畫面，請保持此頁在前景。');
-    // 兩側真正呈現後才建立輸出流，不裁首尾或硬填音訊延遲來掩蓋啟播差。
-    const measured = await timeline(value, signal, true, () => canvasTrack?.requestFrame?.(), async () => {
-      render();
-      // ponytail: 前景即時合成免轉碼套件；通過 M0 實測後才評估更快的編碼路徑。
-      // 明確在畫面畫好後請求擷取，避免慢速素材與自動擷取計時器互相錯開而留住舊畫面。
-      stream = canvas.captureStream(0);
-      canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]);
-      if (typeof canvasTrack.requestFrame !== 'function') {
-        stream.getTracks().forEach(track => { track.stop(); });
-        stream = canvas.captureStream(30); canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]);
+      status('正在逐格合成，請保持此頁在前景；取消後原片與前次 VS 保留。');
+      // 原配方先保存，再把本輪 Blob／空間與跟隨快照交給自己的 Worker；失敗不默退已知失步聲路。
+      let result;
+      try {
+        result = await exportExplicitPts({ reference: currentReferenceFile, self: takeBlob, recipe: value, presentation,
+        tracks: { reference: following.track('reference'), self: following.track('self') }, signal,
+        progress: ({ stage, fraction }) => {
+          // 音畫並行，audio 只是局部百分比；沿逐格進度且等兩軌提交完 finalizing 才滿格，避免倒退或提早100%。
+          if (stage === 'finalizing') $('progress').value = fraction;
+          else if (stage === 'input' || stage === 'encoding') $('progress').value = Math.min(fraction, 0.99);
+        } });
+      } catch (error) {
+        // Worker 的首錯與清理收據留在診斷，不讓 operation 的通用錯誤文案蓋掉根因。
+        if (error instanceof Error && 'metadata' in error) diagnostics.exportFailure = error.metadata;
+        throw error;
       }
+      blob = result.blob;
+      diagnostics.export = { ...result.diagnostics, backend: 'explicit-pts', mime: blob.type, bytes: blob.size,
+        requestedWidth: 1280, requestedHeight: 720, recipe: value, ...(presentation ? { presentation } : {}) };
+    } else {
+      await prepareAudio();
       if (localAudio) {
-        // 每輪自己的目的端與一次性來源都由 finally 釋放；無音軌就保持真正無聲，不猜測壞解碼為靜音。
-        if (buffer) {
-          destination = audio.createMediaStreamDestination(); bufferSource = audio.createBufferSource();
-          bufferSource.buffer = buffer; bufferSource.playbackRate.value = value.rate; bufferSource.connect(destination);
-          destination.stream.getAudioTracks().forEach(track => { stream.addTrack(track.clone()); });
-        }
-        // start 事件可依賴後續影格，不能等它才啟播；start() 已成功回傳才啟動音畫，仍用原偏移護欄拒絕失步。
-        recording = record(stream, undefined, undefined, { webmOnly: true });
-        // 10ms 只給原生音訊排程留前置；不是量測後硬填的裝置補償，來源零點與片長都不改。
-        audioStartedAt = audio.currentTime + 0.01;
-        bufferSource?.start(audioStartedAt);
-      } else {
-        audioDestination.stream.getAudioTracks().forEach(track => { stream.addTrack(track.clone()); });
-        recording = record(stream);
+        status('正在準備 Safari 相容音訊，可隨時取消；原片保留。');
+        const first = positions(value, 0);
+        buffer = await decodeLocalAudio(currentReferenceFile, audio, first.referenceMs / 1000, comparison(value).durationMs * value.rate / 1000, signal);
+        reference.muted = true;
       }
-      recording.done.catch(error => { if (active?.signal === signal && !signal.aborted) active.abort(error); });
-      status('合成中，請保持此頁在前景。取消後仍可重試。');
-    }, () => !bufferSource ? NaN : audio.state === 'running' ? Math.max(0, (audio.currentTime - audioStartedAt) * 1000) : Infinity, render);
-    blob = await recording.stop();
-    diagnostics.export = { ...measured, mime: blob.type, bytes: blob.size, requestedWidth: 1280, requestedHeight: 720, recipe: value, ...(presentation ? { presentation } : {}) };
+      await align(value, 0, signal); abortIfNeeded(signal);
+      monitor.gain.value = 0;
+      /** @type {CanvasCaptureMediaStreamTrack | undefined} */
+      let canvasTrack;
+      status('正在準備比較畫面，請保持此頁在前景。');
+      // 兩側真正呈現後才建立輸出流，不裁首尾或硬填音訊延遲來掩蓋啟播差。
+      const measured = await timeline(value, signal, true, () => canvasTrack?.requestFrame?.(), async () => {
+        render();
+        // ponytail: 前景即時合成免轉碼套件；通過 M0 實測後才評估更快的編碼路徑。
+        // 明確在畫面畫好後請求擷取，避免慢速素材與自動擷取計時器互相錯開而留住舊畫面。
+        stream = canvas.captureStream(0);
+        canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]);
+        if (typeof canvasTrack.requestFrame !== 'function') {
+          stream.getTracks().forEach(track => { track.stop(); });
+          stream = canvas.captureStream(30); canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]);
+        }
+        if (localAudio) {
+          // 每輪自己的目的端與一次性來源都由 finally 釋放；無音軌就保持真正無聲，不猜測壞解碼為靜音。
+          if (buffer) {
+            destination = audio.createMediaStreamDestination(); bufferSource = audio.createBufferSource();
+            bufferSource.buffer = buffer; bufferSource.playbackRate.value = value.rate; bufferSource.connect(destination);
+            destination.stream.getAudioTracks().forEach(track => { stream.addTrack(track.clone()); });
+          }
+          // start 事件可依賴後續影格，不能等它才啟播；start() 已成功回傳才啟動音畫，仍用原偏移護欄拒絕失步。
+          recording = record(stream, undefined, undefined, { webmOnly: true });
+          // 10ms 只給原生音訊排程留前置；不是量測後硬填的裝置補償，來源零點與片長都不改。
+          audioStartedAt = audio.currentTime + 0.01;
+          bufferSource?.start(audioStartedAt);
+        } else {
+          audioDestination.stream.getAudioTracks().forEach(track => { stream.addTrack(track.clone()); });
+          recording = record(stream);
+        }
+        recording.done.catch(error => { if (active?.signal === signal && !signal.aborted) active.abort(error); });
+        status('合成中，請保持此頁在前景。取消後仍可重試。');
+      }, () => !bufferSource ? NaN : audio.state === 'running' ? Math.max(0, (audio.currentTime - audioStartedAt) * 1000) : Infinity, render);
+      blob = await recording.stop();
+      diagnostics.export = { ...measured, mime: blob.type, bytes: blob.size, requestedWidth: 1280, requestedHeight: 720, recipe: value, ...(presentation ? { presentation } : {}) };
+    }
+    const exportInfo = diagnostics.export;
+    if (!exportInfo) throw new Error('新合成檔診斷缺失，原片與前次 VS 保留。');
     const temporary = URL.createObjectURL(blob), validationVideo = document.createElement('video');
     validationVideo.muted = true; validationVideo.playsInline = true;
     // 用獨立元素驗證新檔，取消或壞檔不能破壞上一個成功輸出的播放器。
     try {
-      diagnostics.export.decodedDurationMs = await load(validationVideo, temporary, signal);
+      exportInfo.decodedDurationMs = await load(validationVideo, temporary, signal);
       // 可播放不代表錄完整；沿原 100ms 覆蓋容差，確認共同片長後才能替換舊 VS 並保存新檔。
       const rawDurationMs = validationVideo.duration * 1000;
       if (!Number.isFinite(rawDurationMs) || Math.abs(rawDurationMs - comparison(value).durationMs) > 100) throw new Error('匯出片長與共同區間不符，未完成合成；原片與前次 VS 保留。');
@@ -893,7 +1042,7 @@ $('export').addEventListener('click', () => operation(async signal => {
     output.pause(); output.src = urls.get('output-download'); output.hidden = false;
     $('share').disabled = false;
     try {
-      await persistExport(blob, diagnostics.export.decodedDurationMs, presentation);
+      await persistExport(blob, exportInfo.decodedDurationMs, presentation);
       status('VS 影片已成檔並保存在此瀏覽器。請下載，離開本站後重新播放驗證。');
     } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught));
       if (storageUnconfirmed()) $('output-status').textContent = 'VS 已成檔可下載；這次保存狀態未確認。';
@@ -1425,6 +1574,7 @@ async function openTakeUnlocked(take, signal) {
   const interrupted = recovered || take.state !== 'ready';
   // 只有從 chunks 組回的原片需要落盤；外部 File 與已存中斷片段不能因狀態標籤被自動複製。
   if (recovered) await finalizeTake(take, blob, selfDurationMs, true);
+  clearAutoSyncUndo(true);
   updateIntersection(); draw(recipe()); status(interrupted ? '已取回可播放的中斷片段，仍標示中斷；請檢查長度並下載原片。' : '自拍與校正配方已取回。原片可另外下載。');
 }
 $('confirm-take').addEventListener('click', () => operation(async signal => {
@@ -1442,7 +1592,7 @@ $('confirm-take').addEventListener('click', () => operation(async signal => {
 async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
-  releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null;
+  releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; clearAutoSyncUndo(true);
   $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
@@ -1841,14 +1991,135 @@ function changeComparison(change) {
     updateControls();
   });
 }
-for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror'])) $(id).addEventListener('change', () => changeComparison(() => {}));
+for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror'])) $(id).addEventListener('change', () => {
+  if (id === 'offset') clearAutoSyncUndo(false);
+  changeComparison(() => {});
+});
 for (const [id, target, video] of /** @type {const} */ ([['reference-start', 'start', reference], ['reference-end', 'end', reference], ['self-start', 'offset', self]])) $(id).addEventListener('click', () => {
+  if (target === 'offset') clearAutoSyncUndo(false);
   const time = video.currentTime.toFixed(3);
   changeComparison(() => { $(target).value = time; });
 });
-for (const el of $('offset-controls').querySelectorAll('button')) el.addEventListener('click', () => changeComparison(() => {
-  $('offset').value = String((Math.round(Number($('offset').value) * 1000) + Number(el.dataset.offset)) / 1000);
+for (const el of $('offset-controls').querySelectorAll('button')) el.addEventListener('click', () => {
+  clearAutoSyncUndo(false);
+  changeComparison(() => {
+    $('offset').value = String((Math.round(Number($('offset').value) * 1000) + Number(el.dataset.offset)) / 1000);
+  });
+});
+$('auto-sync').addEventListener('click', () => operation(async signal => {
+  if (!currentReferenceFile || !takeBlob || !activeTakeId) throw new Error('請先載入示範與練習影片。');
+  const value = recipe(), previousOffsetMs = value.offsetMs;
+  // 先清除上一輪復原鈕，避免本輪取消或失敗後仍留著無效的舊按鈕。
+  clearAutoSyncUndo(false);
+  $('auto-sync-status').textContent = '正在分析兩片音軌節拍，請保持前景…';
+  status('正在分析兩片音軌節拍，請保持前景；可隨時取消，原起點與影片保留。');
+  let res;
+  try {
+    res = await autoSyncAudio({
+      reference: currentReferenceFile,
+      self: takeBlob,
+      recipe: value,
+      selfFocusMs: Math.round(self.currentTime * 1000),
+      signal,
+    });
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    // 取消或 Worker 異常不能污染原有 offset、IndexedDB 與已匯出的 VS。
+    diagnostics.autoSync = { confident: false, reason: 'unsupported-or-cancelled', offsetMs: null };
+    $('auto-sync-status').textContent = refusalMessage('unsupported-or-cancelled');
+    throw error;
+  }
+
+  if (!res.confident || res.offsetMs === null) {
+    diagnostics.autoSync = {
+      confident: false,
+      reason: res.reason ?? 'low-correlation',
+      offsetMs: null,
+      correlation: res.correlation,
+      psr: res.psr,
+      peakRatio: res.peakRatio,
+      overlapMs: res.overlapMs,
+      rate: res.rate,
+      elapsedMs: res.diagnostics?.ownerElapsedMs,
+    };
+    const message = refusalMessage(res.reason);
+    $('auto-sync-status').textContent = message;
+    status(message);
+    return;
+  }
+
+  let nextRange;
+  try {
+    nextRange = comparison({ ...value, offsetMs: res.offsetMs });
+  } catch {
+    nextRange = { durationMs: 0 };
+  }
+  if (!nextRange.durationMs || nextRange.durationMs <= 0) {
+    diagnostics.autoSync = {
+      confident: false,
+      reason: 'empty-intersection',
+      offsetMs: null,
+      correlation: res.correlation,
+      psr: res.psr,
+      peakRatio: res.peakRatio,
+      overlapMs: res.overlapMs,
+      rate: res.rate,
+      elapsedMs: res.diagnostics?.ownerElapsedMs,
+    };
+    const message = refusalMessage('empty-intersection');
+    $('auto-sync-status').textContent = message;
+    status(message);
+    return;
+  }
+
+  const previousOffsetInput = $('offset').value;
+  const previousScrubValue = $('scrub').value;
+  const nextValue = recipe({ offsetMs: res.offsetMs });
+  try {
+    // 先對齊再寫入配方，最後同步更新輸入與 #scrub；任一非同步步驟失敗或取消都不會留下半套偏移與缺少復原鈕的狀態。
+    await align(nextValue, 0, signal);
+    await saveCurrentRecipe(nextValue, signal);
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('offset').value = previousOffsetInput;
+    $('scrub').value = previousScrubValue;
+    diagnostics.autoSync = { confident: false, reason: 'unsupported-or-cancelled', offsetMs: null };
+    $('auto-sync-status').textContent = refusalMessage('unsupported-or-cancelled');
+    updateIntersection();
+    updateSourceTimelines();
+    throw error;
+  }
+
+  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 為 0 與對齊起點一致。
+  $('offset').value = (res.offsetMs / 1000).toFixed(3);
+  $('scrub').value = '0';
+  lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
+  diagnostics.autoSync = {
+    confident: true,
+    reason: null,
+    offsetMs: res.offsetMs,
+    correlation: res.correlation,
+    psr: res.psr,
+    peakRatio: res.peakRatio,
+    overlapMs: res.overlapMs,
+    rate: res.rate,
+    elapsedMs: res.diagnostics?.ownerElapsedMs,
+  };
+  updateIntersection();
+  updateSourceTimelines();
+  const message = `已依音軌自動對齊起點為 ${(res.offsetMs / 1000).toFixed(3)} 秒（相關係數 ${res.correlation.toFixed(2)}）；可按播放確認，或點「還原原起點」及 ±10／50 毫秒微調。`;
+  $('auto-sync-status').textContent = message;
+  status(message);
 }));
+$('auto-sync-undo').addEventListener('click', () => {
+  const undo = lastAutoSyncUndo;
+  if (!undo || undo.takeId !== activeTakeId || active || pendingTakeId) return;
+  clearAutoSyncUndo(false);
+  changeComparison(() => {
+    $('offset').value = (undo.previousOffsetMs / 1000).toFixed(3);
+  });
+  $('auto-sync-status').textContent = `已還原原起點為 ${(undo.previousOffsetMs / 1000).toFixed(3)} 秒。`;
+});
 $('copy-self').addEventListener('click', () => operation(async signal => {
   const take = state.data.takes.find(t => t.id === activeTakeId), blob = takeBlob;
   if (!take || !blob) throw new Error('請先選取並連結我的影片。');
