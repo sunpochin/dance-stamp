@@ -1,4 +1,4 @@
-/* 檔案用途：驗證快取故障時仍可讀取正確在線資源，且不冒稱離線完整。所在層：SW 回歸。主要關聯：sw.js、offline-cache-failure.js。 */
+/* 檔案用途：驗證快取故障時仍可讀取正確在線資源，且不冒稱離線完整。所在層：SW 回歸。主要關聯：sw.js、offline-suite.js。 */
 import { expect, test } from 'bun:test'
 import { runInNewContext } from 'node:vm'
 import { createHash } from 'node:crypto'
