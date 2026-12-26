@@ -2,8 +2,9 @@
 import { comparison, positions } from './timeline.js';
 
 export const FPS = 30, AUDIO_RATE = 48000;
-// Chrome MediaRecorder fMP4 在 moof 碎片邊界會有 ~5ms 捨入微縫，設 20ms 容差（嚴格小於 30fps 一格 33.3ms）避免誤殺正常片段，同時仍攔截真掉格與 100ms 缺口。
-export const FRAME_GAP_TOLERANCE_SEC = 0.02;
+// Chrome MediaRecorder fMP4 每段 moof 尾格（約每 200 格）在未知下格時間時硬寫 33.3ms，真實 VFR 相機若跨碎片邊界晚到 55–105ms 會出現 22–75ms 碎片縫（Run 51925142641 實測 frame #202 gapMs=22.233ms，同片碎片內 VFR 長格達 104.5ms）。
+// 設 80ms 容差（嚴格小於 G2 100ms 門檻）以免誤殺正常自拍，同時仍攔截 >=80ms／100ms 真缺口與未來影格。
+export const FRAME_GAP_TOLERANCE_SEC = 0.08;
 export function exportPlan(recipe) {
   const { durationMs } = comparison(recipe);
   const first = positions(recipe, 0), last = positions(recipe, durationMs);

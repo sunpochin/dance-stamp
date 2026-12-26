@@ -20,9 +20,9 @@
 
 ### 瀏覽器 fMP4 碎片邊界微縫容差（`FRAME_GAP_TOLERANCE_SEC`）
 
-白話：相機自拍存成 MP4 片段時，每隔幾秒會換下一段小箱子，箱子交接處的時刻有時會差幾個千分之一秒（實測 Chrome 自拍在第 100 與 101 格間出現 5.267 毫秒小縫）。這不是真的漏拍，只是計時小數點進位差；因此對照格子時容許最多 20 毫秒（比 30fps 的一格 33.3 毫秒還短）的小縫，讓真實自拍能順利做完 VS，真正掉一整格或更大的破洞仍會立刻擋下。
+白話：相機自拍存成 MP4 片段時，每隔兩百格（約 6.7 秒）會封裝一箱；封箱最後一格時相機還沒拍到下一格，所以先寫預設的 33.3 毫秒。如果手機或電腦當下剛好晚了幾十毫秒才拍到下一格，兩箱交界就會出現二十多到幾十毫秒的小縫（實測 macOS 自拍在第 202 格出現 22.233 毫秒縫，同支片子箱子裡最長一格達 104.5 毫秒）。這不是影片壞掉，因此把交界容差定在嚴格小於 100 毫秒門檻的 80 毫秒，正常自拍都能順利做出 VS，超過 80 毫秒或 100 毫秒的真正破洞仍會立刻擋下。
 
-技術：`web/pts-plan.js` 匯出 `FRAME_GAP_TOLERANCE_SEC = 0.02`，`validateFrame` 只對 `sample.timestamp + sample.duration` 的尾端覆蓋加上此 20 ms 容差，嚴格禁止未來影格提前顯示（`sample.timestamp > target + 1e-8`）、嚴格保持 `validateSourceRange` 與 `±100 ms` G2 聲畫護欄，並在 `web/export-pts-core.js` 的 `diagnostics.maxFragmentGapMs` 如實記錄每側最大微縫毫秒數。因 20 ms 嚴格小於 30fps 單格（33.3 ms），單格掉格與 100 ms 缺口仍會拋出錯誤，排除將容差放寬到整格以上。
+技術：`web/pts-plan.js` 匯出 `FRAME_GAP_TOLERANCE_SEC = 0.08`（由 Run `51925142641` / Job `160542046388` 的 `diagnostics.failedFrame` 實證：`self` 於 `moof` 邊界 `frameIndex=202`, `targetTime=6.7333s`, `sampleTimestamp=6.6778s`, `sampleDuration=0.0333s`, `gapMs=22.233ms`，而同片碎片內 VFR 長格 `selectedPresentationLagMs.self=104.467ms` 本就合法）。`validateFrame` 僅對 `sample.timestamp + sample.duration` 尾端覆蓋套用 80 ms 容差（嚴格小於 100 ms G2 聲畫同步門檻），嚴格禁止未來影格提前顯示（`sample.timestamp > target + 1e-8`）、維持 `validateSourceRange` 與 `±100 ms` G2 護欄不變，並於 `web/export-pts-core.js` 的 `diagnostics.maxFragmentGapMs` 與失敗時的 `diagnostics.failedFrame` 如實留證；排除放寬至 `>= 100 ms`。
 
 ### Chromium 偽 Safari UA 於 macOS CI 靜音 `<video>` 時鐘漂移排除（2026-12-26）
 
