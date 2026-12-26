@@ -41,14 +41,25 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
     let canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]);
     if (typeof canvasTrack.requestFrame !== 'function') { stream.getTracks().forEach(t => { t.stop(); }); stream = canvas.captureStream(30); canvasTrack = /** @type {CanvasCaptureMediaStreamTrack} */ (stream.getVideoTracks()[0]); }
     if (!bounded || bufferSource) destination.stream.getAudioTracks().forEach(t => { stream.addTrack(t.clone()); });
+    await mediaAction(video, 'playing', () => video.play(), signal);
+    signal.throwIfAborted();
+    drawFollow(context, video, track, mirror);
+    let audioStarted = false;
+    /** @type {ReturnType<typeof followAudioSchedule>} */
+    let scheduled = null;
+    if (bufferSource) {
+      // 等影片進入 playing 並核對起播位移有效後才同步啟動錄製與起音，避免等待期間錄入前導靜音或靜默略過原音。
+      scheduled = followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000);
+      if (!scheduled) throw new Error('音訊排程失敗，未完成跟隨影片。');
+    } else if (video.currentTime - track.start > 0.1) {
+      throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
+    }
     recording = record(stream, undefined, undefined, { webmOnly: bounded });
     recording.done.catch(error => controller.abort(error));
-    await mediaAction(video, 'playing', () => video.play(), signal);
-    let audioStarted = false;
-    if (bufferSource) {
-      // 等影片進入 playing 再依實際已播位移排程起音，避免 play() 啟動延遲讓 PCM 先跑而誤觸 100ms 失步護欄。
-      const scheduled = followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000);
-      if (scheduled) { audioStart = scheduled.audioStart; bufferSource.start(scheduled.scheduleAt, scheduled.offset); audioStarted = true; }
+    if (bufferSource && scheduled) {
+      audioStart = scheduled.audioStart;
+      bufferSource.start(scheduled.scheduleAt, scheduled.offset);
+      audioStarted = true;
     }
     const began = performance.now();
     await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
@@ -83,7 +94,7 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
       };
       signal.addEventListener('abort', aborted, { once: true }); if (signal.aborted) aborted(); else { watch(); tick(); }
     }));
-    video.pause(); if (bufferSource) { bufferSource.stop(); bufferSource.disconnect(); bufferSource.buffer = null; }
+    video.pause(); if (bufferSource) { if (audioStarted) bufferSource.stop(); bufferSource.disconnect(); bufferSource.buffer = null; }
     const blob = await recording.stop(); signal.throwIfAborted();
     const validation = document.createElement('video'), resultUrl = URL.createObjectURL(blob); validation.muted = true; validation.playsInline = true;
     try {

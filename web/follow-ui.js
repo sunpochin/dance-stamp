@@ -200,8 +200,6 @@ export function createFollowUI(videos, options) {
   confirm.addEventListener('click', () => draft && !analyzing && withFollowAudio(async (controller, audio) => {
     if (!draft || analyzing) return;
     const current = draft, signal = controller.signal;
-    // 確認啟動分析前再次核對 60 秒上限，防止不經正常框選入口或邊界狀態繞過前置檢查。
-    validateFollowRange(current.start, current.end);
     const sampleHz = 8, count = Math.ceil((current.end - current.start) * sampleHz);
     const probe = current.measuring ? measurements.start({ side: current.side, source: current.source, start: current.start, end: current.end, box: current.box, sampleHz, plannedFrames: count + 1, preparation: current.preparation }) : null;
     /** @type {'complete'|'cancelled'|'failed'} */
@@ -216,8 +214,9 @@ export function createFollowUI(videos, options) {
       if (probe) { probe.workerConstructorMs = (probe.workerConstructorMs ?? 0) + performance.now() - began; probe.workerAttempts++; }
     };
     try {
-      // 音訊若已拒絕啟動，不能再建立 Worker；相容回退仍沿用原有中止檢查。
+      // 音訊若已拒絕啟動，不能再建立 Worker；同時在 try 內再次核對 60 秒上限，確保失敗訊息直接顯示於 modal 內。
       signal.throwIfAborted();
+      validateFollowRange(current.start, current.end);
       createWorker();
       const detect = async search => {
         signal.throwIfAborted();
