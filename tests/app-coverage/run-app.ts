@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { appFiles, emptyCoverage, instrument, mergeReceipt, receipt, root, sourceHashes } from './instrument'
-import { notices, webFiles, webHeaders, webNotice, webAssetBytes } from '../../scripts/web-assets'
+import { notices, webFiles, webHeaders, webNotice, webAssetBytes, ensureVisionModel } from '../../scripts/web-assets'
 import { fixtureFiles } from './prepare-fixtures'
 import { observeKeyboardProtocol } from './keyboard-protocol'
 
@@ -139,6 +139,7 @@ try {
     copyFileSync(resolve(root, 'output', file), target)
   }
 
+  await ensureVisionModel(root)
   const resources = new Map<string, string | Uint8Array>()
   for (const file of [...webFiles, ...notices]) {
     if (file === 'sw.js') continue

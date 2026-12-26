@@ -1,11 +1,14 @@
 /* 檔案用途：驗證下載包拒絕夾帶、損壞、缺檔與連結，不靠檔名副檔名猜安全。所在層：發布邊界回歸。主要關聯：package-web.ts。 */
-import { expect, test } from 'bun:test'
+import { beforeAll, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { packageInputs, readAllowed, sealPackage, verifyPackage } from '../../scripts/package-web'
-import { webNotice, binaryAssetHashes, visionAssets } from '../../scripts/web-assets'
+import { webNotice, binaryAssetHashes, visionAssets, ensureVisionModel } from '../../scripts/web-assets'
+
+// 乾淨 clone 尚未建置前單獨跑 test:unit，也須先確保 .cache 模型備妥且通過 SHA-256。
+beforeAll(async () => { await ensureVisionModel(resolve(import.meta.dir, '../..')) })
 
 function publicPayload() {
   // 封裝邊界必須走真正的固定二進位，不能用任意文字假裝模型或 WASM。
@@ -84,6 +87,29 @@ test('完整公開包可 roundtrip；夾帶、缺片、竄改和失真 metadata 
   expect(() => sealPackage(badModel, { version: 'a'.repeat(16), sourceRevision: 'b'.repeat(40), trackedChanges: false })).toThrow('二進位來源指紋')
   payload.set('START_HERE.md', new TextEncoder().encode(['synthetic-private', 'invalid.test'].join('@')))
   expect(() => sealPackage(payload, { version: 'a'.repeat(16), sourceRevision: 'b'.repeat(40), trackedChanges: false })).toThrow('公開內容')
+})
+
+test('人物分析模型快取先驗證 SHA-256 再原子寫入，命中快取不再連網且拒絕毀損檔案', async () => {
+  const validBytes = readFileSync(resolve(import.meta.dir, '../..', visionAssets['person-model.tflite']))
+  const scratch = mkdtempSync(join(tmpdir(), 'dance-model-cache-'))
+  try {
+    let fetches = 0
+    const badFetcher = (async () => { fetches++; return new Response(new Uint8Array([1, 2, 3]), { status: 200 }) }) as unknown as typeof fetch
+    await expect(ensureVisionModel(scratch, badFetcher)).rejects.toThrow('人物分析二進位指紋不符')
+    expect(fetches).toBe(1)
+    expect(existsSync(join(scratch, visionAssets['person-model.tflite']))).toBe(false)
+
+    fetches = 0
+    const okFetcher = (async () => { fetches++; return new Response(validBytes, { status: 200 }) }) as unknown as typeof fetch
+    const target = await ensureVisionModel(scratch, okFetcher)
+    expect(fetches).toBe(1)
+    expect(readFileSync(target)).toEqual(validBytes)
+
+    // 快取已存在且指紋相符時，不得再發起任何網路請求。
+    const cached = await ensureVisionModel(scratch, okFetcher)
+    expect(cached).toBe(target)
+    expect(fetches).toBe(1)
+  } finally { rmSync(scratch, { recursive: true }) }
 })
 
 test('檔案樹先拒絕夾帶檔／目錄與 symlink；缺少必要內容也失敗', () => {
