@@ -1,9 +1,10 @@
 {
-  "sourceHead": "fd5a47e739662c8c51ebedb361c42352f8153b87",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51987429313",
-  "generatedAt": "2026-12-26T18:31:48.690Z",
+  "sourceHead": "59b98195d23afa1ac8c792c4930a6890b73f6249",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51990880539",
+  "generatedAt": "2026-12-26T19:00:19.829Z",
   "scope": "All web/*.js; unit + VM + isolated Chromium; synthetic checks",
   "sourceHashes": {
+    "web/audio-sync-dsp.js": "a35e08cefaf177182439dc0f43cae517984447f74edebbad18ce89a0708c9226",
     "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
     "web/cloud-auth.js": "a7ba0e1baabb24de6354494d355b57f430e0ce83099afbefaa8bfa3c3c573ed5",
     "web/cloud-practice-ui.js": "431ae7d148827cd0938c6922d7433cbf6a2329303171d27087a883f9f3a8816c",
@@ -33,28 +34,28 @@
   "scenarios": 83,
   "total": {
     "lines": {
-      "total": 3457,
-      "covered": 3431,
+      "total": 3815,
+      "covered": 3777,
       "skipped": 0,
-      "pct": 99.24
+      "pct": 99
     },
     "statements": {
-      "total": 6408,
-      "covered": 6020,
+      "total": 6821,
+      "covered": 6412,
       "skipped": 0,
-      "pct": 93.94
+      "pct": 94
     },
     "functions": {
-      "total": 1150,
-      "covered": 1107,
+      "total": 1162,
+      "covered": 1117,
       "skipped": 0,
-      "pct": 96.26
+      "pct": 96.12
     },
     "branches": {
-      "total": 3818,
-      "covered": 3319,
+      "total": 3975,
+      "covered": 3446,
       "skipped": 0,
-      "pct": 86.93
+      "pct": 86.69
     },
     "branchesTrue": {
       "total": 0,
@@ -64,6 +65,56 @@
     }
   },
   "files": {
+    "web/audio-sync-dsp.js": {
+      "lines": {
+        "total": 358,
+        "covered": 346,
+        "skipped": 0,
+        "pct": 96.64
+      },
+      "functions": {
+        "total": 12,
+        "covered": 10,
+        "skipped": 0,
+        "pct": 83.33
+      },
+      "statements": {
+        "total": 413,
+        "covered": 392,
+        "skipped": 0,
+        "pct": 94.91
+      },
+      "branches": {
+        "total": 157,
+        "covered": 127,
+        "skipped": 0,
+        "pct": 80.89
+      },
+      "uncoveredLines": [
+        56,
+        59,
+        102,
+        132,
+        139,
+        166,
+        169,
+        434,
+        452,
+        469,
+        568,
+        660
+      ],
+      "uncoveredFunctions": [
+        {
+          "name": "(anonymous_4)",
+          "line": 165
+        },
+        {
+          "name": "(anonymous_5)",
+          "line": 168
+        }
+      ]
+    },
     "web/beats.js": {
       "lines": {
         "total": 18,
