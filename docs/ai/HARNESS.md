@@ -64,7 +64,7 @@ pre-commit 拒絕 main／staging、敏感檔案與部分暫存，並執行完整
 ## 工具與授權邊界
 
 Claude／Codex 設定只啟用 destructive guard，代表性輸入有測試；是否被特定工具版本載入仍須實際確認，設定檔存在不等於攔截已生效。parser 無法分析任意程式內藏的 shell 命令，不能取代平台權限或人工審查。
-`mergeGuard.ts`、`codexReviewGate.ts` 與 reviewlatch 是 parser 依賴，不表示啟用其中的其他分支、bot 或豁免政策；沒有自動合併、雲端任務或排程入口。
+`mergeGuard.ts`、`codexReviewGate.ts` 與 `vendor/reviewlatch/` 提供本機共用 PR 狀態檢查與顯式 dry-run／確認寫入 CLI（透過專案根目錄 `reviewlatch.json` 與 `bun run pr:status`／`pr:threads`／`pr:merge`／`agy:review-post` 轉接），不表示啟用無人值守自動合併、雲端任務或排程入口；沒有使用者明確授權不得執行合併寫入。
 
 共用副本不直接修改；先在來源修正與發布，再由本 repo 的升版 PR 整份替換並更新清單。產品補充留在本地。新增工具須把必要程式、資料、文件與授權一起入 Git，不能只放指向外部 checkout 的入口。
 MIT 與其他第三方授權全文保留；產品根授權仍以 [LICENSE](../../LICENSE) 為準。
