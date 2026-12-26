@@ -5,7 +5,27 @@ const version = '__BUILD__';
 /** @type {Record<string, string>} */
 const manifest = /* __MANIFEST__ */ {};
 const files = Object.keys(manifest);
-const ENTITY_HEADERS = new Set(['content-type', 'content-length', 'etag', 'last-modified', 'date', 'age']);
+// 只比對安全、快取與跨源隔離政策標頭，忽略 Cloudflare／CDN 每次請求或依壓縮格式變動的傳輸標頭（如 cf-ray、cf-cache-status、content-encoding、vary、accept-ranges）。
+const POLICY_HEADERS = [
+  'cache-control',
+  'content-security-policy',
+  'content-security-policy-report-only',
+  'permissions-policy',
+  'x-content-type-options',
+  'x-frame-options',
+  'referrer-policy',
+  'strict-transport-security',
+  'cross-origin-opener-policy',
+  'cross-origin-embedder-policy',
+  'cross-origin-resource-policy',
+  'access-control-allow-origin',
+  'access-control-allow-credentials',
+  'access-control-expose-headers',
+  'timing-allow-origin',
+  'document-policy',
+  'origin-agent-cluster',
+  'x-robots-tag',
+];
 function scopePrefix() {
   const scope = worker.registration?.scope;
   if (!scope) return '';
@@ -34,16 +54,9 @@ function manifestPath(pathname) {
   const key = pathname.slice(prefix.length);
   return files.includes(key) ? key : null;
 }
-/** @param {Headers} cachedHeaders @param {Headers | null} freshHeaders */
+/** @param {Headers} cachedHeaders @param {Headers} freshHeaders */
 function samePolicyHeaders(cachedHeaders, freshHeaders) {
-  if (!freshHeaders) return false;
-  for (const [name, value] of freshHeaders.entries()) {
-    if (!ENTITY_HEADERS.has(name.toLowerCase()) && cachedHeaders.get(name) !== value) return false;
-  }
-  for (const [name] of cachedHeaders.entries()) {
-    if (!ENTITY_HEADERS.has(name.toLowerCase()) && !freshHeaders.has(name)) return false;
-  }
-  return true;
+  return POLICY_HEADERS.every(name => cachedHeaders.get(name) === freshHeaders.get(name));
 }
 async function matches(response, path) {
   if (!response?.ok) return false;
@@ -53,12 +66,13 @@ async function matches(response, path) {
 /** @param {string} path @param {Cache[]} previousCaches @param {Headers | null} freshPolicyHeaders */
 async function reuseVerified(path, previousCaches, freshPolicyHeaders) {
   // 僅對純二進位大型模型／WASM（約 31 MB）評估複用，且須先取得本輪新鮮網路回應的政策標頭供比對。
+  // 前提：scripts/web-assets.ts 的 pagesHeaders 對全站靜態資源採單一 /* 政策；若未來引入分路徑政策規則，須改為依個別路徑核對。
   if (!/\.(?:wasm|tflite)$/.test(path) || !freshPolicyHeaders) return undefined;
   for (const previous of previousCaches) {
     try {
       const cached = await previous.match(path);
       if (!cached) continue;
-      // WASM 串流編譯依賴正確 MIME；同時核對非內容標頭與最新主機政策完全一致，避免 pagesHeaders 更新後沿用舊標頭。
+      // WASM 串流編譯依賴正確 MIME；同時核對政策白名單標頭與最新主機政策完全一致，避免 pagesHeaders 更新後沿用舊標頭。
       if (path.endsWith('.wasm') && (cached.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() !== 'application/wasm') continue;
       if (!samePolicyHeaders(cached.headers, freshPolicyHeaders)) continue;
       if (await matches(cached, path)) return cached;

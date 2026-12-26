@@ -12,6 +12,7 @@ const DEFAULT_POLICY = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'self'",
+  'permissions-policy': 'camera=(self), microphone=(), geolocation=()',
 }
 
 function defaultMime(path: string) {
@@ -94,7 +95,7 @@ function setupSw({
     Response,
     URL,
     Request: class extends Request {
-      constructor(path: string, options?: RequestInit) { super(new URL(path, 'https://synthetic.invalid'), options) }
+      constructor(path: string, options?: RequestInit) { super(new URL(path, scope), options) }
     },
     async fetch(request: Request) {
       const pathname = new URL(request.url).pathname
@@ -120,10 +121,21 @@ function setupSw({
     handlers.fetch({ request: new Request(url), respondWith(value: Promise<Response>) { responded = value } })
     return responded
   }
-  return { stores, fetched, install, activate, handleFetch }
+  const checkOffline = async () => {
+    let done: Promise<void> | undefined
+    let reply: any
+    handlers.message({
+      data: { type: 'CHECK_OFFLINE' },
+      ports: [{ postMessage(payload: any) { reply = payload } }],
+      waitUntil(value: Promise<void>) { done = value },
+    })
+    await done
+    return reply
+  }
+  return { stores, fetched, install, activate, handleFetch, checkOffline }
 }
 
-test('install 僅在 SHA-256、WASM MIME 與政策標頭皆一致時複用大型二進位；單一舊快取損壞時可退回其他舊快取', async () => {
+test('install 僅在 SHA-256、WASM MIME 與政策白名單標頭皆一致時複用大型二進位（忽略 CDN 動態傳輸標頭）；單一舊快取損壞或不符時可退回其他舊快取', async () => {
   const sw = setupSw({
     version: 'v3',
     failOpenCaches: ['dance-stamp-web-v2-broken'],
@@ -131,6 +143,7 @@ test('install 僅在 SHA-256、WASM MIME 與政策標頭皆一致時複用大型
       '/': 'unchanged-html',
       '/timeline.js': 'unchanged-js',
       '/vision_wasm_internal.wasm': 'unchanged-31mb-wasm',
+      '/param-mime.wasm': 'param-wasm-bytes',
       '/wrong-mime.wasm': 'good-wasm-bytes',
       '/efficientdet.tflite': 'unchanged-model',
       '/corrupt.wasm': 'good-wasm-v3',
@@ -139,29 +152,60 @@ test('install 僅在 SHA-256、WASM MIME 與政策標頭皆一致時複用大型
       'dance-stamp-web-v1': {
         '/': 'unchanged-html',
         '/timeline.js': 'unchanged-js',
-        '/vision_wasm_internal.wasm': 'unchanged-31mb-wasm',
+        '/vision_wasm_internal.wasm': {
+          body: 'unchanged-31mb-wasm',
+          headers: {
+            'cf-ray': 'old-ray-111-TPE',
+            'cf-cache-status': 'HIT',
+            'accept-ranges': 'bytes',
+            'server-timing': 'cfCacheStatus;desc="HIT"',
+          },
+        },
+        '/param-mime.wasm': {
+          body: 'param-wasm-bytes',
+          headers: { 'content-type': 'application/wasm; charset=utf-8', 'cf-ray': 'old-ray-112-TPE' },
+        },
         '/wrong-mime.wasm': { body: 'good-wasm-bytes', headers: { 'content-type': 'text/plain' } },
-        '/efficientdet.tflite': 'unchanged-model',
+        '/efficientdet.tflite': {
+          body: 'unchanged-model',
+          headers: { 'cf-ray': 'old-ray-113-TPE', 'accept-ranges': 'bytes' },
+        },
         '/corrupt.wasm': 'tampered-bytes',
+      },
+      'dance-stamp-web-v2-stale-policy': {
+        '/vision_wasm_internal.wasm': {
+          body: 'unchanged-31mb-wasm',
+          headers: { 'cross-origin-opener-policy': 'unsafe-none' },
+        },
       },
       'dance-stamp-web-v2-broken': { '/vision_wasm_internal.wasm': 'unreachable' },
       'unrelated-cache': { '/corrupt.wasm': 'good-wasm-v3' },
     },
     network: {
-      '/': 'unchanged-html',
+      '/': {
+        body: 'unchanged-html',
+        headers: {
+          'cf-ray': 'fresh-ray-999-TPE',
+          'cf-cache-status': 'DYNAMIC',
+          'content-encoding': 'br',
+          vary: 'Accept-Encoding',
+        },
+      },
       '/timeline.js': 'unchanged-js',
       '/wrong-mime.wasm': 'good-wasm-bytes',
       '/corrupt.wasm': 'good-wasm-v3',
       '/vision_wasm_internal.wasm': 'unchanged-31mb-wasm',
+      '/param-mime.wasm': 'param-wasm-bytes',
       '/efficientdet.tflite': 'unchanged-model',
     },
   })
 
   await sw.install()
-  // HTML／JS 一律重抓；wrong-mime.wasm 因舊快取非 application/wasm 亦強制重抓修正 MIME；損壞的 v2-broken 被安全略過並成功從 v1 複用其餘二進位。
+  // HTML／JS 一律重抓；較新的 v2-stale-policy 因跨源隔離政策標頭不符被略過並退回 v1 成功複用；Cloudflare cf-ray／content-encoding／vary 差異不影響複用。
   expect(sw.fetched).toEqual(['/', '/timeline.js', '/wrong-mime.wasm', '/corrupt.wasm'])
   const v3 = sw.stores.get('dance-stamp-web-v3')!
   expect(v3.get('/vision_wasm_internal.wasm')?.body).toBe('unchanged-31mb-wasm')
+  expect(v3.get('/param-mime.wasm')?.body).toBe('param-wasm-bytes')
   expect(v3.get('/wrong-mime.wasm')?.headers['content-type']).toBe('application/wasm')
   expect(v3.get('/efficientdet.tflite')?.body).toBe('unchanged-model')
 })
@@ -192,6 +236,20 @@ test('pagesHeaders 回應政策標頭更新時，即使 WASM／模型 bytes 未�
   expect(sw.stores.get('dance-stamp-web-v2')?.get('/vision_wasm_internal.wasm')?.headers['content-security-policy']).toBe(
     "default-src 'self'; worker-src 'self'",
   )
+
+  // 新增或移除跨源隔離標頭（以及首筆資源本身即為二進位、尚未取得 freshPolicyHeaders）時皆不可盲目複用舊快取。
+  const headerRemoved = setupSw({
+    version: 'v2-removed',
+    cachedPolicy: { ...DEFAULT_POLICY, 'cross-origin-opener-policy': 'same-origin' },
+    networkPolicy: DEFAULT_POLICY,
+    manifestEntries: { '/first.wasm': 'first-wasm', '/': 'unchanged-html', '/second.wasm': 'second-wasm' },
+    existingCaches: {
+      'dance-stamp-web-v1': { '/first.wasm': 'first-wasm', '/': 'unchanged-html', '/second.wasm': 'second-wasm' },
+    },
+    network: { '/first.wasm': 'first-wasm', '/': 'unchanged-html', '/second.wasm': 'second-wasm' },
+  })
+  await headerRemoved.install()
+  expect(headerRemoved.fetched).toEqual(['/first.wasm', '/', '/second.wasm'])
 
   // 安裝中途失敗時必須刪除未完成的新版快取並完整保留舊版快取。
   const rollback = setupSw({
@@ -232,9 +290,10 @@ test('子路徑 scope 正確對應下載／攔截並隔離同源不同子路徑�
   expect(sw.handleFetch('https://synthetic.invalid/other-app/timeline.js')).toBeUndefined()
 
   await sw.activate()
-  // 只清理同一子路徑的舊版快取，不誤刪根目錄或其他子路徑部署的快取。
+  // 只清理同一子路徑的舊版快取，不誤刪根目錄或其他子路徑部署的快取，且 CHECK_OFFLINE 回報完整離線就緒。
   expect(sw.stores.has('dance-stamp-web:%2Fdance-stamp:sub2')).toBe(true)
   expect(sw.stores.has('dance-stamp-web:%2Fdance-stamp:sub1')).toBe(false)
   expect(sw.stores.has('dance-stamp-web-root-v1')).toBe(true)
   expect(sw.stores.has('dance-stamp-web:%2Fdance-stamp-staging:stg1')).toBe(true)
+  expect(await sw.checkOffline()).toEqual({ version: 'sub2', complete: true, missing: [] })
 })
