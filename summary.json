@@ -1,7 +1,7 @@
 {
-  "sourceHead": "b9fbf222ae1522e6c2fcd396ad60f40658ab2489",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51945897782",
-  "generatedAt": "2026-12-26T12:33:37.693Z",
+  "sourceHead": "fd5a47e739662c8c51ebedb361c42352f8153b87",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/51987429313",
+  "generatedAt": "2026-12-26T18:31:48.690Z",
   "scope": "All web/*.js; unit + VM + isolated Chromium; synthetic checks",
   "sourceHashes": {
     "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
@@ -25,7 +25,7 @@
     "web/person-worker.js": "c1d9138d81c0a139a9e0bf8077d40abebf8f4a064fc2860ef3441448b824c7da",
     "web/recorder.js": "f1e217b85e8fa8c068fc024a552da6ae939d8da5dec6b0c585b670b613c4deb7",
     "web/storage.js": "3a73a0da0af0fe1aed3220a46f386eddc2c0781a0c879b54c72fb286aaae265d",
-    "web/sw.js": "c5034c42dab9d294a26c05622341b1867463e71a6aea11848dca783d103a3157",
+    "web/sw.js": "02428cb6a73b2940a5ea457c1a110ba93688c77b3ef3adb9936ed92a936096ac",
     "web/tempo-worklet.js": "06a12d1398fe10f61d887b2e6348b68dbd5d0ebef02b46356612ad22066e87ea",
     "web/tempo.js": "922670fb4234056853aefd492f31ea8c9baee8c6251955e9c4235aacccb1cc13",
     "web/timeline.js": "29f13d156675d17acdd06d0211faffe95f471b52b8bd8c3ed96498b15fa95d1b"
@@ -33,28 +33,28 @@
   "scenarios": 83,
   "total": {
     "lines": {
-      "total": 3420,
-      "covered": 3396,
+      "total": 3457,
+      "covered": 3431,
       "skipped": 0,
-      "pct": 99.29
+      "pct": 99.24
     },
     "statements": {
-      "total": 6359,
-      "covered": 5973,
+      "total": 6408,
+      "covered": 6020,
       "skipped": 0,
-      "pct": 93.92
+      "pct": 93.94
     },
     "functions": {
-      "total": 1143,
-      "covered": 1100,
+      "total": 1150,
+      "covered": 1107,
       "skipped": 0,
-      "pct": 96.23
+      "pct": 96.26
     },
     "branches": {
-      "total": 3771,
-      "covered": 3277,
+      "total": 3818,
+      "covered": 3319,
       "skipped": 0,
-      "pct": 86.9
+      "pct": 86.93
     },
     "branchesTrue": {
       "total": 0,
@@ -870,30 +870,33 @@
     },
     "web/sw.js": {
       "lines": {
-        "total": 46,
-        "covered": 46,
+        "total": 83,
+        "covered": 81,
         "skipped": 0,
-        "pct": 100
+        "pct": 97.59
       },
       "functions": {
-        "total": 14,
-        "covered": 14,
+        "total": 21,
+        "covered": 21,
         "skipped": 0,
         "pct": 100
       },
       "statements": {
-        "total": 64,
-        "covered": 64,
+        "total": 113,
+        "covered": 111,
         "skipped": 0,
-        "pct": 100
+        "pct": 98.23
       },
       "branches": {
-        "total": 41,
-        "covered": 39,
+        "total": 88,
+        "covered": 81,
         "skipped": 0,
-        "pct": 95.12
+        "pct": 92.04
       },
-      "uncoveredLines": [],
+      "uncoveredLines": [
+        54,
+        55
+      ],
       "uncoveredFunctions": []
     },
     "web/tempo-worklet.js": {
