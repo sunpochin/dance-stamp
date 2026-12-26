@@ -24,6 +24,12 @@
 
 技術：`web/pts-plan.js` 匯出 `FRAME_GAP_TOLERANCE_SEC = 0.02`，`validateFrame` 只對 `sample.timestamp + sample.duration` 的尾端覆蓋加上此 20 ms 容差，嚴格禁止未來影格提前顯示（`sample.timestamp > target + 1e-8`）、嚴格保持 `validateSourceRange` 與 `±100 ms` G2 聲畫護欄，並在 `web/export-pts-core.js` 的 `diagnostics.maxFragmentGapMs` 如實記錄每側最大微縫毫秒數。因 20 ms 嚴格小於 30fps 單格（33.3 ms），單格掉格與 100 ms 缺口仍會拋出錯誤，排除將容差放寬到整格以上。
 
+### Chromium 偽 Safari UA 於 macOS CI 靜音 `<video>` 時鐘漂移排除（2026-12-26）
+
+白話：在 Mac 虛擬測試機上用 Chrome 假裝 Safari 跑自動化測試時，Chrome 看到影片被設成靜音，會為了省電換成一個靠軟體鬧鐘推著走的假播放器；但虛擬機鬧鐘常常晚響幾毫秒，假播放器就把少算的時間丟掉，越跑越慢，不到一秒就跟真正跟著系統時鐘走的聲音差超過 100 毫秒。真正的 Safari 用的是蘋果原生引擎、真正的 Chrome 又不會進這條路，所以我們不改產品原本的靜音邏輯也不放寬 100 毫秒門檻，只在測試外殼裡繼續檢查程式確實切換與還原靜音狀態，同時不讓底層 Chrome 換成慢掉的假播放器（測試瀏覽器本來就整台靜音）。
+
+技術：CI Run `51919570567`（Job `160524158049`）與 `51922360579`（Job `160532969343`）在 `macos-15` 3-vCPU runner 執行 6 組 450 ms 獨立 `<video>` 對照，兩輪獨立重現完全一致結果：所有 `muted=true` 組合（無論 `preservesPitch`、0.5×／1.0×、可視區或 2× 暖機）僅達 `0.431–0.731×`，而同一瀏覽器內唯一 `muted=false` 對照達 `0.986×`／`0.999×`，與 CoreAudio `AudioContext` 實速一致。已實測排除 `NSAppSleepDisabled`、`caffeinate -i -s` 與 `--disable-background-media-suspend`（Run `51922360579` 仍維持 `0.557–0.651×`），主因屬 Chromium `AudioRendererImpl::SuspendRealSink()` 切入 `NullAudioSink`/`FakeAudioWorker` 後，`PostDelayedTask` 於虛擬機逾時重設 `next_read_time_` 造成永久失速（15 秒重試須達 `<0.66%` 精度）。排除改動產品 `web/main.js` 的 `reference.muted = true`（真 iOS Safari `volume` 唯讀，必須靜音原片以免雙重發聲）、排除放寬 `±100ms` 護欄與延後 `record()`；僅於 `tests/browser/webkit-capture-branch.js`（Chromium 條件分支回歸，原已以 `--mute-audio` 啟動並標記 `safariDeviceAcceptance: false`）包裝 `#reference.muted` 保留並斷言產品每輪寫入 `true` 與 `finally` 還原，但不把 `muted=true` 寫入底層 Chromium sink，讓示範與 `AudioContext` 共用 CoreAudio 時鐘；臨時 `referenceTrace` 與 `clockProbe` 已移除。
+
 ## PR265 首輪CI與平台能力分工候選（2026-11-03）
 
 白話：某台機器沒有這個製片零件，就在那台驗證「清楚拒絕且資料不丟」；真正做片、取消與重試仍到有零件的機器完整驗證。原5dec首CI81PASS／3FAIL保留，不能把Linux不具AAC編碼能力改稱成功，也不加軟體encoder。新版仍待實際CI，產品codec與影音／資料護欄不變。

@@ -145,8 +145,7 @@ try {
   assert(existsSync(executable), '請用 DANCE_STAMP_CHROMIUM 指定已安裝 Chromium；不自動下載瀏覽器')
   assert(existsSync(resolve(root, 'output/media-probe/camera.y4m')), '請先產生合成測片：bun scripts/make-media-fixtures.ts')
   launchAttempted = true
-  // macOS headless 靜音 <video> 落入 Chromium NullAudioSink 時須停用背景媒體暫停，避免計時器合併拖慢示範時鐘。
-  browser = await chromium.launch({ executablePath: executable, headless: true, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${resolve(root, 'output/media-probe/camera.y4m')}`, '--mute-audio', '--disable-background-media-suspend'] })
+  browser = await chromium.launch({ executablePath: executable, headless: true, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${resolve(root, 'output/media-probe/camera.y4m')}`, '--mute-audio'] })
   evidence.environment.chromium = browser.version()
   const newContext = browser.newContext.bind(browser)
   browser.newContext = async options => {

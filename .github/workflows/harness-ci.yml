@@ -112,11 +112,7 @@ jobs:
       - name: Run all three native AAC PTS scenarios
         env:
           DANCE_STAMP_CHROMIUM: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
-        # 停用 macOS App Nap 與閒置計時器合併，避免 headless Chromium 靜音 <video> 的 NullAudioSink 慢漂，不放寬 ±100ms 護欄。
-        run: |
-          defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
-          defaults write com.google.Chrome NSAppSleepDisabled -bool YES
-          caffeinate -i -s bun --no-env-file tests/app-coverage/run-app.ts --mac-pts-platform
+        run: bun --no-env-file tests/app-coverage/run-app.ts --mac-pts-platform
       - name: Verify exact Mac catalog and source
         run: bun --no-env-file tests/app-coverage/verify-platform-run.ts mac-pts-selected coverage/app-*/run.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

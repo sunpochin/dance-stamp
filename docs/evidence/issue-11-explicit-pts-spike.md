@@ -354,3 +354,12 @@ v2三檔候選十七項seal `7982a3e00047a04e38ed7aa7020e7e31340b78972868c62681e
 白話：把輸出時鐘換準之後，遠端 Mac 測試機揭露了最後一層原因——剛按播放的頭 0.17 秒，畫面還停在起點熱身，聲音卻已經先放出去了。現在改成「相機先錄著不漏拍，但等示範畫面真的動起來那一刻，才從對應毫秒把聲音放出來」，不放寬原本的 100 毫秒標準。
 
 技術：`66e66eba11b204030d51fa23efe32014d12759d9` 的 CI `41688456155` 中，Linux 82 案全過，`app-pts-macos` 前兩案通過，第 3 案 `webkit-capture-branch`（`native-audio-interrupt`, `rate=0.5`）在 QA `suspend()` 前仍觸發 `clock-drift`：`referencePlayResolvedMs=12248`、`captureAudioAt=6.17`，至 `postDecisionAtMs=12446.5` 時 `getOutputTimestamp` 區間為 `170.225–170.725ms`（render 為 `187.333ms`），但 `referenceTime` 僅推進至 `0.015154s`（`mappedElapsedMs=30.308ms`，差 `139.917ms > 100ms`），證實虛擬化冷啟播下 `HTMLVideoElement.play()` resolve 早於視訊時鐘實際前進約 `140–170ms`。修正保持相機 `record()` 先於 `reference.play()`，僅在 `captureBuffer` 存在時以 2000ms 有界期限並行等待 `presentedFrame` 確認 `reference.currentTime > startMs/1000 + 0.001` 且與 `frame.mediaTime` 差在 `±100ms` 內後，才建立 `AudioBufferSourceNode`，以實際 `sourceOffsetSec` 呼叫 `start(scheduleAt, sourceOffsetSec)` 並錨定 `captureAudioAt = scheduleAt - sourceOffsetSec / rate`；卡死逾時則不建立未啟動節點並如實報錯。無有界供聲路徑與正式迴圈 `checkCaptureAudio` 雙端 `±100ms` 判定原封保留。
+
+### macos-15 兩輪六組對照：Chromium 靜音 `NullAudioSink` 失速證據（2026-12-26）
+
+白話：等首格動起來才放聲音後，遠端 Mac 測試機在播放過程中還是每秒慢了 0.1 到 0.4 秒。連續兩次在同台虛擬機跑六組小實驗證明：只要 Chrome 把影片設靜音，不管有沒有改音高、不管半速或原速、不管有沒有露在畫面上，都會慢到只剩五六成速度；唯獨不靜音的那一組準確到 99.9%。這不是 App 寫錯，而是 Chrome 靜音省電模式在虛擬機上計時器掉拍。因此測試外殼在瀏覽器整台已靜音的前提下，只記錄並檢查 App 的靜音切換／還原，不讓底層 Chrome 切到會掉拍的假播放器，產品程式與 100 毫秒標準完全不放鬆。
+
+技術：
+- Run `51919570567` / Job `160524158049`（`2b220a6`）：`muted_pitch_05=0.605`、`muted_nopitch_05=0.613`、`unmuted_pitch_05=0.986`、`muted_pitch_10=0.431`、`muted_pitch_05_visible=0.715`、`muted_pitch_05_warmup=0.731`；`native-audio-interrupt` 首錯於 1.1 s 達 `mapped=992.004ms` 對 `lower=1098.775ms`。
+- Run `51922360579` / Job `160532969343`（`82c10c3`，已加 `NSAppSleepDisabled`、`caffeinate -i -s`、`--disable-background-media-suspend`）：`muted_pitch_05=0.557`、`muted_nopitch_05=0.651`、`unmuted_pitch_05=0.999`、`muted_pitch_10=0.585`、`muted_pitch_05_visible=0.641`、`muted_pitch_05_warmup=0.602`；證實 App Nap 與背景媒體暫停非主因，根因係 Chromium `AudioRendererImpl::SuspendRealSink()` 落入 `NullAudioSink`/`FakeAudioWorker`。
+- 處置：回退無效的 `harness-ci.yml`／`run-app.ts` 調整並移除臨時 `referenceTrace`/`clockProbe`；於 `tests/browser/webkit-capture-branch.js` 包裝 `#reference.muted` 嚴格記錄與斷言每輪 `true` 寫入及 `finally` 還原，同時維持底層 Chromium 元素走 CoreAudio sink（輸出由 `--mute-audio` 靜音）。真 Safari 實機驗收仍維持 `safariDeviceAcceptance: false`，不以 Chromium 回歸代簽。

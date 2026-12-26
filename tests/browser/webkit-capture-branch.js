@@ -12,46 +12,8 @@ async (page, options) => {
   await page.locator('#end').fill('7.5'); await page.locator('#end').dispatchEvent('change'); await idle();
   await page.locator('#rate').selectOption('0.5'); await idle();
   await page.evaluate(async () => {
-    const a = window.webkitCapture = { mode: '', streams: [], recorders: [], nodes: [], gains: [], contexts: [], held: [], requests: [], cancelled: [], timers: [], revoked: [], blobs: new Map(), restore: [], referenceTrace: { events: [], ticks: [] } };
+    const a = window.webkitCapture = { mode: '', streams: [], recorders: [], nodes: [], gains: [], contexts: [], held: [], requests: [], cancelled: [], timers: [], revoked: [], blobs: new Map(), restore: [] };
     const wrap = (target, key, make) => { const original = target[key]; target[key] = make(original); a.restore.push(() => { target[key] = original; }); };
-    // 只在 native-audio-interrupt 記錄有界事件與影格時鐘，失敗時才序列化，不影響成功路徑與產品程式。
-    const refEl = document.getElementById('reference');
-    const nativeRVFC = HTMLVideoElement.prototype.requestVideoFrameCallback;
-    const nativeCancelRVFC = HTMLVideoElement.prototype.cancelVideoFrameCallback;
-    let traceFrameId = null, traceActive = false;
-    const stopTraceFrames = () => { traceActive = false; if (traceFrameId !== null && nativeCancelRVFC) { try { nativeCancelRVFC.call(refEl, traceFrameId); } catch {} traceFrameId = null; } };
-    const sampleTrace = (kind, frameMeta) => {
-      if (a.mode !== 'native-audio-interrupt') return;
-      const ctx = a.contexts[0]?.context;
-      let audT = null, outCtx = null, outPerf = null;
-      try { if (ctx) { audT = ctx.currentTime; const ts = ctx.getOutputTimestamp?.(); outCtx = ts?.contextTime ?? null; outPerf = ts?.performanceTime ?? null; } } catch {}
-      const q = refEl.getVideoPlaybackQuality?.();
-      const row = { at: Math.round(performance.now() * 10) / 10, kind, refT: Math.round(refEl.currentTime * 1e6) / 1e6, rate: refEl.playbackRate, rs: refEl.readyState, audT: audT === null ? null : Math.round(audT * 1e6) / 1e6, outCtx: outCtx === null ? null : Math.round(outCtx * 1e6) / 1e6, outPerf: outPerf === null ? null : Math.round(outPerf * 10) / 10, dropped: q?.droppedVideoFrames ?? null, total: q?.totalVideoFrames ?? null };
-      if (frameMeta) { row.mediaTime = Math.round(frameMeta.mediaTime * 1e6) / 1e6; row.presented = frameMeta.presentedFrames; }
-      const target = frameMeta ? a.referenceTrace.ticks : a.referenceTrace.events;
-      if (target.length < 48) target.push(row);
-    };
-    const pumpTraceFrames = () => {
-      if (!traceActive || !nativeRVFC || a.referenceTrace.ticks.length >= 48) { traceFrameId = null; return; }
-      traceFrameId = nativeRVFC.call(refEl, (_now, meta) => {
-        traceFrameId = null;
-        if (!traceActive) return;
-        sampleTrace('rvfc', meta);
-        pumpTraceFrames();
-      });
-    };
-    const traceListeners = [];
-    for (const type of ['play', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'pause', 'ratechange', 'timeupdate']) {
-      const fn = () => {
-        if (a.mode !== 'native-audio-interrupt') return;
-        sampleTrace(type, null);
-        if (type === 'play' && refEl.playbackRate < 1 && !traceActive) { traceActive = true; pumpTraceFrames(); }
-        if (type === 'pause') stopTraceFrames();
-      };
-      refEl.addEventListener(type, fn);
-      traceListeners.push([type, fn]);
-    }
-    a.restore.push(() => { stopTraceFrames(); for (const [type, fn] of traceListeners) refEl.removeEventListener(type, fn); });
     // 只留固定小批次API動作；滿額照記drop，不從缺列推沒有呼叫／沒有影響。
     a.audioStateLedger = { limit: 32, calls: 0, dropped: 0, observationErrors: 0, rows: [] };
     a.recorderOwners = new Map(); a.audioInterruptControl = null;
@@ -76,6 +38,25 @@ async (page, options) => {
       return { rows: Object.fromEntries(Object.entries(a.ids).map(([key, ids]) => [key, data[key].filter(row => ids.includes(row.id))])), media };
     };
     a.before = await a.fingerprint(); a.oldUrls = a.urls(); a.muted = document.getElementById('reference').muted;
+    // Chromium 以偽 Safari UA 跑本回歸時，若把 <video muted=true> 寫入底層元素，AudioRendererImpl 會切換至 NullAudioSink／FakeAudioWorker，
+    // 在 macos-15 VM 因計時器合併降至 0.55–0.65×（實測 unmuted 為 0.999×；真 Safari 走 AVFoundation 無此問題）。
+    // 瀏覽器已以 --mute-audio 靜音輸出；此處保留並驗證產品每次 muted 讀寫與還原，僅不讓底層 Chromium 退入 FakeAudioWorker，使示範與 AudioContext 共用同一 CoreAudio 時鐘。
+    a.mutedWrites = [];
+    {
+      const refEl = document.getElementById('reference');
+      const mutedDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted');
+      let logicalMuted = mutedDesc.get.call(refEl);
+      Object.defineProperty(refEl, 'muted', {
+        configurable: true,
+        get() { return logicalMuted; },
+        set(value) {
+          logicalMuted = Boolean(value);
+          a.mutedWrites.push({ mode: a.mode, value: logicalMuted });
+          if (!logicalMuted) mutedDesc.set.call(this, false);
+        },
+      });
+      a.restore.push(() => { delete refEl.muted; mutedDesc.set.call(refEl, a.muted); });
+    }
     // CSP不允許fetch(blob:)；旁聽原Blob與原生URL對應，不放寬產品政策或替換下載bytes。
     a.blobs.set(document.getElementById('output-download').href, await store.readMedia(before.data.exports.at(-1).assetId));
     wrap(window, 'confirm', () => () => true);
@@ -162,6 +143,8 @@ async (page, options) => {
     if (!a.streams.every(stream => stream.getTracks().every(track => track.readyState === 'ended'))) throw new Error(mode + ' 相機未釋放');
     const reference = document.getElementById('reference');
     if (!reference.paused || reference.muted !== a.muted) throw new Error(mode + ' 示範未停止／靜音未還原');
+    const mutedWrites = a.mutedWrites.filter(row => row.mode === mode);
+    if (!mutedWrites.some(row => row.value === true) || mutedWrites.at(-1)?.value !== a.muted) throw new Error(mode + ' 示範靜音切換／還原紀錄不完整');
     const nodes = a.nodes.filter(row => row.mode === mode), recordings = a.recorders.filter(row => row.mode === mode && row.camera);
     const sharedMonitors = a.gains.filter(row => row.role === 'shared-monitor'), captureGains = a.gains.filter(row => row.mode === mode && row.role !== 'shared-monitor');
     if (a.contexts.length !== 1 || sharedMonitors.length !== 1 || sharedMonitors.some(row => row.connectCalls || row.connectReturns)) throw new Error('冷 context 共用 monitor 未被正確辨識，或 Safari monitor 意外接入聲路');
@@ -239,53 +222,13 @@ async (page, options) => {
     return { engine: 'Chromium', selectedWebKitBranch: true, safariDeviceAcceptance: false, originalSnapshot, phases, downloads, audioInterruptControl: await page.evaluate(() => window.webkitCapture.audioInterruptControl), audioStateLedger: await page.evaluate(() => window.webkitCapture.audioStateLedger) };
   } catch (error) {
     let observed;
-    try { observed = await page.evaluate(async () => {
+    try { observed = await page.evaluate(() => {
       const a = window.webkitCapture, reference = document.getElementById('reference');
       let capture = null, diagnosticsReadError = null;
       // 原產品首guard packet已存於capture；只在失敗後帶走，不增加正式期媒體時鐘讀取。
       try { capture = JSON.parse(document.getElementById('diagnostics').textContent).capture ?? null; }
       catch (caught) { diagnosticsReadError = caught.name; }
-      const rect = reference.getBoundingClientRect();
-      // 僅在失敗後於獨立暫存 <video> 跑六組 450ms 對照，區分 WSOLA／muted NullAudioSink／可視區／2x暖機成因。
-      const clockProbe = [];
-      const ctx = a.contexts[0]?.context;
-      const runCase = async ({ name, muted, preservesPitch, rate, warmup, visible }) => {
-        const v = document.createElement('video');
-        v.playsInline = true; v.preload = 'auto'; v.src = reference.src;
-        if (visible) { v.style.cssText = 'position:fixed;top:0;left:0;width:160px;height:90px;z-index:99999'; document.body.appendChild(v); }
-        try {
-          await new Promise((res, rej) => { if (v.readyState >= 2) return res(); v.addEventListener('loadeddata', res, { once: true }); v.addEventListener('error', () => rej(new Error('load')), { once: true }); setTimeout(() => rej(new Error('load-timeout')), 3000); });
-          v.muted = muted; if ('preservesPitch' in v) v.preservesPitch = preservesPitch;
-          if (warmup) {
-            v.playbackRate = 2; await v.play();
-            await new Promise(r => setTimeout(r, 120));
-            v.pause();
-            await new Promise(r => { v.addEventListener('seeked', r, { once: true }); v.currentTime = 0; setTimeout(r, 1000); });
-          }
-          v.playbackRate = rate;
-          await v.play();
-          await new Promise(r => setTimeout(r, 150));
-          const t0 = performance.now(), r0 = v.currentTime, a0 = ctx ? ctx.currentTime : null;
-          await new Promise(r => setTimeout(r, 450));
-          const t1 = performance.now(), r1 = v.currentTime, a1 = ctx ? ctx.currentTime : null;
-          v.pause();
-          const dWallMs = Math.round((t1 - t0) * 10) / 10;
-          const dRefMs = Math.round((r1 - r0) * 10000) / 10;
-          const dAudMs = a0 !== null && a1 !== null ? Math.round((a1 - a0) * 10000) / 10 : null;
-          clockProbe.push({ name, dWallMs, dRefMs, dAudMs, ratio: dWallMs > 0 ? Math.round(((dRefMs / rate) / dWallMs) * 1000) / 1000 : null });
-        } catch (err) {
-          clockProbe.push({ name, error: String(err) });
-        } finally { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
-      };
-      for (const spec of [
-        { name: 'muted_pitch_05', muted: true, preservesPitch: true, rate: 0.5, warmup: false, visible: false },
-        { name: 'muted_nopitch_05', muted: true, preservesPitch: false, rate: 0.5, warmup: false, visible: false },
-        { name: 'unmuted_pitch_05', muted: false, preservesPitch: true, rate: 0.5, warmup: false, visible: false },
-        { name: 'muted_pitch_10', muted: true, preservesPitch: true, rate: 1, warmup: false, visible: false },
-        { name: 'muted_pitch_05_visible', muted: true, preservesPitch: true, rate: 0.5, warmup: false, visible: true },
-        { name: 'muted_pitch_05_warmup', muted: true, preservesPitch: true, rate: 0.5, warmup: true, visible: false },
-      ]) await runCase(spec);
-      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, referenceTrace: a.referenceTrace, clockProbe, env: { cores: navigator.hardwareConcurrency ?? null, refRect: { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: Math.round(rect.height), innerHeight: window.innerHeight } }, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
+      return { mode: a.mode, status: document.getElementById('status').textContent, capture, diagnosticsReadError, captureReceiptScope: 'last-reported DOM after failure', audioInterruptControl: a.audioInterruptControl, audioStateLedger: a.audioStateLedger, held: a.held.map(row => ({ mode: row.mode, now: row.now, mediaTime: row.metadata.mediaTime, released: row.released })), timers: a.timers, recorders: a.recorders, gains: a.gains.map(row => ({ ...row })), contexts: a.contexts.map(row => ({ id: row.id, mode: row.mode, gainCount: row.gainCount, state: row.context.state })), nodes: a.nodes.map(row => ({ mode: row.mode, starts: row.starts, stopped: row.stopped, disconnected: row.disconnected, contextState: row.context.state })), reference: { time: reference.currentTime, rate: reference.playbackRate, paused: reference.paused, muted: reference.muted }, completed: document.getElementById('controls').disabled === false };
     }); } catch (observationError) { observed = { observationError: { name: observationError.name, message: observationError.message } }; }
     reportedFailure = new Error(String(error) + '\n錄影分支原生紀錄：' + JSON.stringify(observed), { cause: error });
     throw reportedFailure;
