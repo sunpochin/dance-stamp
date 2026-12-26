@@ -79,17 +79,29 @@ test('follow-export 的 paint 閉包沿用共用 30fps 預算推進，不重用�
   `)([0, 0, 32.5, 33, 33.4, 100, 100, 100.1], advanceCaptureBudget)
   expect(captures).toEqual([0, 32.5, 100])
 })
-test('follow-export 等 playing 與起音排程核對通過後才同步啟動錄製，並防止未啟動 stop()', () => {
+test('follow-export 於 record() 前後雙重取樣起音排程，避免錄影啟動耗時造成過期排程並防止未啟動 stop()', () => {
   const source = readFileSync(new URL('../../web/follow-export.js', import.meta.url), 'utf8')
   const playingAt = source.indexOf("await mediaAction(video, 'playing', () => video.play(), signal);")
-  const scheduleAt = source.indexOf('scheduled = followAudioSchedule(')
-  const rejectNullAt = source.indexOf("if (!scheduled) throw new Error('音訊排程失敗，未完成跟隨影片。');")
+  const preCheckAt = source.indexOf('if (!followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000))')
   const recordAt = source.indexOf('recording = record(stream, undefined, undefined, { webmOnly: bounded });')
-  const startAt = source.indexOf('bufferSource.start(scheduled.scheduleAt, scheduled.offset);')
+  const abortAfterRecordAt = source.indexOf('signal.throwIfAborted();', recordAt)
+  const liveScheduleAt = source.indexOf('const liveSchedule = followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000);')
+  const nonBufferPostCheckAt = source.indexOf('else if (video.currentTime - track.start > 0.1)', liveScheduleAt)
+  const startAt = source.indexOf('bufferSource.start(liveSchedule.scheduleAt, liveSchedule.offset);')
   expect(playingAt).toBeGreaterThan(-1)
-  expect(scheduleAt).toBeGreaterThan(playingAt)
-  expect(rejectNullAt).toBeGreaterThan(scheduleAt)
-  expect(recordAt).toBeGreaterThan(rejectNullAt)
-  expect(startAt).toBeGreaterThan(recordAt)
+  expect(preCheckAt).toBeGreaterThan(playingAt)
+  expect(recordAt).toBeGreaterThan(preCheckAt)
+  expect(abortAfterRecordAt).toBeGreaterThan(recordAt)
+  expect(liveScheduleAt).toBeGreaterThan(abortAfterRecordAt)
+  expect(startAt).toBeGreaterThan(liveScheduleAt)
+  expect(nonBufferPostCheckAt).toBeGreaterThan(startAt)
   expect(source).toContain('if (audioStarted) bufferSource.stop();')
+
+  // 模擬 record() 同步阻塞 75ms：重取樣後 scheduleAt 仍位於最新 sound.currentTime 之後，且 tick 100ms 護欄基準不失真。
+  const blockAt75ms = followAudioSchedule(2.075, 5.075, 5.0, 10)!
+  expect(blockAt75ms.scheduleAt).toBeGreaterThan(2.075)
+  expect(blockAt75ms.offset).toBeCloseTo(0.075)
+  expect(((2.085 - blockAt75ms.audioStart) * 1000) - ((5.075 - 5.0) * 1000)).toBeCloseTo(0)
+  // 若 record() 同步阻塞達 120ms，重取樣必須直接拋錯中止，交由 finally 停止並清理 recording。
+  expect(() => followAudioSchedule(2.12, 5.12, 5.0, 10)).toThrow('超過 100ms')
 })

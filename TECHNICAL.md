@@ -1,10 +1,6 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-**P0-B 人物跟隨 60 秒前置檢查、30fps 節拍與起音對齊（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：現在影片比較最多可以選到 5 分鐘，但單側人物跟隨一次最多做 60 秒；以前如果選超過 60 秒按下「框選人物」，程式會先花好幾分鐘跑完整段 AI 找人，最後一刻匯出時才告訴你太長。現在一按框選與開始分析就會立刻提醒先縮短到 60 秒內，不再白等；同時單側跟隨製片也換上跟主畫面一樣的 30fps 節拍器，並且等影片真正開始動才起音，減少啟動較慢時誤判聲畫不同步。
-
-技術決策：在 [follow.js](web/follow.js) 抽出共用常數 `MAX_FOLLOW_MS = 60_000`、`validateFollowRange(start, end)`（沿用 `<= 60_001` ms 浮點容差與既有提示訊息）及 `followAudioSchedule(soundTime, videoTime, trackStart, durationSec)`；[follow-ui.js](web/follow-ui.js) 於開啟框選前及確認啟動 Worker 的 `try` 內雙重執行 `validateFollowRange`，於載入影片與 8 Hz WASM 推論前快速失敗並在 modal 內顯示提示；[follow-export.js](web/follow-export.js) 改用 [timeline.js](web/timeline.js) 之 `advanceCaptureBudget`（`lastCapture = began - 1000 / 30`）消除 `rVFC + rAF` 1ms 容差重複擷取與相位漂移，並改於 `await mediaAction(video, 'playing', ...)` 完成且核對 `followAudioSchedule`（排程回傳 `null` 或起播位移超過 100ms 皆直接拒絕，非 Safari 亦擋下起播位移超過 100ms）後才同步啟動 `record(stream)` 與 `bufferSource.start(...)`，消除等待 `playing` 期間錄入前導靜音與靜默略過原音／未啟動 `stop()` 的風險，保留既有 100ms 聲畫護欄與 60 秒上限不放寬。回歸測試補於 [follow.test.ts](tests/unit/follow.test.ts)；真機與原生 Safari 單側長片製片仍標記未驗證。
-
 **P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
 
 技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
@@ -198,6 +194,10 @@ Safari WebM 缺 format.duration 時，沿既有 v5 方法使用最後視訊 PTS 
 共用 `drawFollow` 從同一追蹤路徑裁切後鏡像，`followSize` 依初始選框比例取偶數尺寸，長邊最多 1280，避免刻意放大低解析原片。獨立解碼核對尺寸與片長後，UI 才一起交換新路徑和新 Blob URL。WASM 推論完成就先終止 Worker，製作影片不需同時保留模型記憶體。結果用兩個原生 video 顯示同一份成品 Blob，直接取得各自的播放／暫停／seek 與鍵盤操作；播放其中一個會暫停其他結果與原片，停止鍵也涵蓋結果播放器。來源與既有 VS bytes 不受影響。
 
 選擇先製作真正成品再顯示，讓預覽與下載完全相同，代價是每次首次分析後多一段約等於片長的製作時間。排除再做一套 canvas 播放控制與時鐘（增加理解與同步負擔）、CSS 翻整個 video（會翻轉原生控制文字）、把單側影片存成 VS（資料語意錯誤）及自動上傳。兩個結果播放器與生成器都屬同源靜態白名單，無新套件。原生 Safari、真人、實體手機、長片品質與完整 G1–G7 仍需另驗；本次短合成證據不代表上述已通過。
+
+**P0-B 人物跟隨 60 秒前置檢查、30fps 節拍與起音雙重對齊（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：現在影片比較最多可以選到 5 分鐘，但單側人物跟隨一次最多做 60 秒；以前如果選超過 60 秒按下「框選人物」，程式會先花好幾分鐘跑完整段 AI 找人，最後一刻匯出時才告訴你太長。現在一按框選與開始分析就會立刻提醒先縮短到 60 秒內，不再白等；同時單側跟隨製片也換上跟主畫面一樣的 30fps 節拍器，並且在影片開始動與錄影器啟動完成後再次校準起音時間，避免錄影器啟動稍慢時造成聲音落後或誤判不同步。
+
+技術決策：在 [follow.js](web/follow.js) 抽出共用常數 `MAX_FOLLOW_MS = 60_000`、`validateFollowRange(start, end)`（沿用 `<= 60_001` ms 浮點容差與既有提示訊息）及 `followAudioSchedule(soundTime, videoTime, trackStart, durationSec)`；[follow-ui.js](web/follow-ui.js) 於開啟框選前及確認啟動 Worker 的 `try` 內雙重執行 `validateFollowRange`，於載入影片與 8 Hz WASM 推論前快速失敗並在 modal 內顯示提示；[follow-export.js](web/follow-export.js) 改用 [timeline.js](web/timeline.js) 之 `advanceCaptureBudget`（`lastCapture = began - 1000 / 30`）消除 `rVFC + rAF` 1ms 容差重複擷取與相位漂移，並於 `await mediaAction(video, 'playing', ...)` 完成後先做 `record()` 前快速失敗預檢、再於 `record(stream)` 返回後緊鄰 `bufferSource.start(...)` 重新以最新 `sound.currentTime`／`video.currentTime` 取樣 `followAudioSchedule`（非 Safari 分支亦於 `record()` 前後重核起播位移 `<= 100ms`），消除等待 `playing` 期間錄入前導靜音及 `record()` 同步阻塞造成 `scheduleAt` 過期／遮蔽 100ms 護欄的風險，保留既有 100ms 聲畫護欄與 60 秒上限不放寬。回歸測試補於 [follow.test.ts](tests/unit/follow.test.ts)；真機與原生 Safari 單側長片製片仍標記未驗證。
 
 ## 1. 架構結論
 

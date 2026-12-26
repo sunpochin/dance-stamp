@@ -45,21 +45,24 @@ export async function exportFollow(file, track, mirror, parentSignal, progress, 
     signal.throwIfAborted();
     drawFollow(context, video, track, mirror);
     let audioStarted = false;
-    /** @type {ReturnType<typeof followAudioSchedule>} */
-    let scheduled = null;
     if (bufferSource) {
-      // 等影片進入 playing 並核對起播位移有效後才同步啟動錄製與起音，避免等待期間錄入前導靜音或靜默略過原音。
-      scheduled = followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000);
-      if (!scheduled) throw new Error('音訊排程失敗，未完成跟隨影片。');
+      // 先在啟動 MediaRecorder 前預檢起播區間，避免已越界或漂移超過 100ms 時白白建立錄影器。
+      if (!followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000)) throw new Error('音訊排程失敗，未完成跟隨影片。');
     } else if (video.currentTime - track.start > 0.1) {
       throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
     }
     recording = record(stream, undefined, undefined, { webmOnly: bounded });
     recording.done.catch(error => controller.abort(error));
-    if (bufferSource && scheduled) {
-      audioStart = scheduled.audioStart;
-      bufferSource.start(scheduled.scheduleAt, scheduled.offset);
+    signal.throwIfAborted();
+    if (bufferSource) {
+      // record() 在 Safari／行動端可能同步耗時數十毫秒；必須在返回後緊鄰 start() 重新取樣最新時鐘，避免 scheduleAt 落入過去並遮蔽 100ms 護欄。
+      const liveSchedule = followAudioSchedule(sound.currentTime, video.currentTime, track.start, durationMs / 1000);
+      if (!liveSchedule) throw new Error('音訊排程失敗，未完成跟隨影片。');
+      audioStart = liveSchedule.audioStart;
+      bufferSource.start(liveSchedule.scheduleAt, liveSchedule.offset);
       audioStarted = true;
+    } else if (video.currentTime - track.start > 0.1) {
+      throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
     }
     const began = performance.now();
     await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
