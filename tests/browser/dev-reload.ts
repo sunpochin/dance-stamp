@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { webFiles, notices, visionAssets } from '../../scripts/web-assets'
+import { webFiles, notices, visionAssets, ensureVisionModel } from '../../scripts/web-assets'
 
 const [executable, modulePath] = process.argv.slice(2)
 assert(executable && modulePath, '請提供自有 Chromium 與已安裝的 playwright-core/index.mjs；不自動安裝')
@@ -12,7 +12,8 @@ const root = resolve(import.meta.dir, '../..'), output = join(root, 'output')
 mkdirSync(output, { recursive: true })
 // 只複製明列公開檔；所有改檔都發生在本輪副本，不碰使用者正在看的 4174 或共用 checkout。
 const fixture = mkdtempSync(join(output, 'dev-reload-'))
-// 模型由固定套件／vendor 提供；隔離副本也必須沿白名單保留來源位置，不能假設都在 web/。
+// 模型由建置期 SHA-256 快取提供；複製隔離副本前須先確認本機快取已就緒並通過指紋核對，避免全新 checkout 直接 ENOENT。
+await ensureVisionModel(root)
 for (const name of [...webFiles.map(file => visionAssets[file] || 'web/' + file), ...notices, 'package.json', ...['serve-web.ts', 'dev-web.ts', 'dev-reload.js', 'build-web.ts', 'web-assets.ts', 'package-web.ts', 'publicSafety.ts', 'stagedSafety.ts'].map(file => 'scripts/' + file)]) {
   const target = join(fixture, name); mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, readFileSync(join(root, name)))
 }
