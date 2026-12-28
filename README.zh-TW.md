@@ -14,6 +14,13 @@ Coverage 是最近一次 **main 完整成功量測**的行數／函式／分支�
 
 把練舞影片變成可以標記、重播、錄下自己並比較的練習筆記。
 
+<p align="center">
+  <img src="assets/dance-stamp-demo.gif" alt="Dance Stamp 桌面 Web 預覽雙片並排比較動態示範（100% 合成 120 BPM 測試片段）" width="840" />
+</p>
+<p align="center">
+  <sub>真實桌面 Web 預覽載入兩支 100% 合成 120 BPM 測試片（老師 <code>0.000s</code>、練習 <code>+0.600s</code> 偏移對齊並於畫布內鏡像——不含任何真人或課程影片）。<a href="assets/desktop-preview.png">檢視對齊微調與並排預覽完整截圖</a>。</sub>
+</p>
+
 **產品目標：完全免費、非商用、原始碼公開。平台順序：Web 優先；核心功能無法可靠完成時，iOS 優先於 Android。**
 
 目前桌面 Web 預覽只開放兩支已錄影片的選片、校正、比較與單一 VS 下載；即時錄影、筆記與其他管理工具暫時隱藏，原有資料保留。依使用者本次決定，先做桌面 Web，iPhone／iOS 驗收不阻擋此預覽交付；未宣稱手機支援或完整 P0 驗收。詳見 [Web 使用說明](docs/WEB_PREVIEW.md)。
@@ -37,6 +44,10 @@ Coverage 是最近一次 **main 完整成功量測**的行數／函式／分支�
 4. 筆記留在裝置，可以匯出、還原；影片不自動上傳。
 
 不設 Pro、訂閱、廣告、付費 API 或雲端影片分鐘額度。免費不代表無限硬碟、永久瀏覽器保存或免費無限影片雲端。
+
+<p align="center">
+  <img src="assets/hero-local-dsp-flow.svg" alt="Dance Stamp 本機優先架構圖：兩支本機影片經瀏覽器 8 kHz Onset DSP 與 NCC 信心守門，輸出並排同步、八拍循環與單一 VS MP4" width="100%" />
+</p>
 
 ## 閱讀順序
 

@@ -1,0 +1,126 @@
+<!-- 檔案用途：GitHub Social Preview 分享預覽圖（1280x640）；所在層：視覺資產；主要關聯：README.md、README.zh-TW.md。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="sp-title sp-desc">
+  <title id="sp-title">Dance Stamp Social Preview</title>
+  <desc id="sp-desc">Dance Stamp: local-first dance video comparison workbench with in-browser 8 kHz onset DSP, 8-count metronome, and single VS MP4 export. Free, noncommercial, zero uploads.</desc>
+  <defs>
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#0d2233"/>
+    </linearGradient>
+    <linearGradient id="sp-accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#b9f2c8"/>
+      <stop offset="50%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+    <linearGradient id="sp-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#172336"/>
+      <stop offset="100%" stop-color="#101a2a"/>
+    </linearGradient>
+    <radialGradient id="sp-glow" cx="82%" cy="24%" r="48%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="sp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#2dd4bf"/>
+    </marker>
+  </defs>
+
+  <style>
+    .eyebrow { font: 700 16px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 0.14em; fill: #5eead4; }
+    .hero { font: 800 70px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f8fafc; letter-spacing: -0.025em; }
+    .tagline { font: 400 22px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #cbd5e1; }
+    .cmd-label { font: 600 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 0.1em; fill: #93c5fd; }
+    .cmd { font: 600 18.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #e2e8f0; }
+    .stat-num { font: 800 44px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: -0.02em; }
+    .stat-title { font: 700 18px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f1f5f9; }
+    .stat-sub { font: 400 15px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #94a3b8; }
+    .pipe-head { font: 700 14px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 0.1em; }
+    .pipe-body { font: 600 16.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; }
+    .pipe-mono { font: 600 13.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #94a3b8; }
+    .footer { font: 500 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #64748b; }
+  </style>
+
+  <!-- 外框背景 -->
+  <rect width="1280" height="640" fill="url(#sp-bg)"/>
+  <rect width="1280" height="640" fill="url(#sp-glow)"/>
+  <rect x="20" y="20" width="1240" height="600" rx="24" fill="none" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- 頂部漸層飾條 -->
+  <rect x="64" y="20" width="240" height="4" rx="2" fill="url(#sp-accent)"/>
+
+  <!-- 頁首與雙視窗節拍圖示 -->
+  <g transform="translate(68, 72)">
+    <rect x="0" y="4" width="60" height="60" rx="14" fill="#132a3e" stroke="#2dd4bf" stroke-width="2"/>
+    <rect x="13" y="17" width="15" height="34" rx="3.5" fill="#0f172a" stroke="#60a5fa" stroke-width="2.4"/>
+    <rect x="32" y="17" width="15" height="34" rx="3.5" fill="#0f172a" stroke="#b9f2c8" stroke-width="2.4"/>
+    <line x1="17" y1="36" x2="24" y2="36" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round"/>
+    <line x1="36" y1="36" x2="43" y2="36" stroke="#b9f2c8" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="20.5" cy="27" r="2.8" fill="#60a5fa"/>
+    <circle cx="39.5" cy="27" r="2.8" fill="#b9f2c8"/>
+    <text x="80" y="26" class="eyebrow">LOCAL-FIRST DANCE PRACTICE WORKBENCH</text>
+    <text x="80" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="16" font-weight="600" fill="#64748b">sunpochin/dance-stamp · PolyForm Noncommercial 1.0.0</text>
+  </g>
+
+  <!-- 主標題與副標 -->
+  <text x="68" y="220" class="hero">dance-stamp</text>
+  <text x="68" y="264" class="tagline">Compare teacher &amp; practice videos side-by-side — 100% on-device.</text>
+
+  <!-- 快速啟動指令卡 -->
+  <g transform="translate(68, 298)">
+    <rect width="746" height="72" rx="14" fill="#0b1526" stroke="#2dd4bf" stroke-opacity="0.65" stroke-width="1.6"/>
+    <text x="24" y="25" class="cmd-label">DESKTOP WEB PREVIEW · BUN 1.4.4 · NO API KEYS</text>
+    <text x="24" y="53" class="cmd"><tspan fill="#2dd4bf">$</tspan> bun install --frozen-lockfile --ignore-scripts &amp;&amp; bun run dev</text>
+  </g>
+
+  <!-- 右側精簡 DSP 流程卡 -->
+  <g transform="translate(848, 86)">
+    <rect width="364" height="284" rx="18" fill="url(#sp-card)" stroke="#334155" stroke-width="1.5"/>
+    <text x="24" y="34" class="pipe-head" fill="#5eead4">LOCAL DSP PIPELINE</text>
+
+    <rect x="24" y="52" width="316" height="58" rx="10" fill="#0f172a" stroke="#60a5fa" stroke-opacity="0.5"/>
+    <circle cx="44" cy="81" r="5" fill="#60a5fa"/>
+    <text x="60" y="76" class="pipe-body">2 Local Clips (Teacher + Self)</text>
+    <text x="60" y="96" class="pipe-mono">MOV · MP4 · zero uploads</text>
+
+    <line x1="182" y1="112" x2="182" y2="128" stroke="#2dd4bf" stroke-width="2" marker-end="url(#sp-arrow)"/>
+
+    <rect x="24" y="132" width="316" height="60" rx="10" fill="#0e293b" stroke="#2dd4bf" stroke-opacity="0.7"/>
+    <text x="40" y="157" class="pipe-body" fill="#99f6e4">8 kHz Onset DSP + NCC Guard</text>
+    <text x="40" y="178" class="pipe-mono">ρ_max≥0.38 · PSR≥6.5 · η≥1.22</text>
+
+    <line x1="182" y1="194" x2="182" y2="210" stroke="#2dd4bf" stroke-width="2" marker-end="url(#sp-arrow)"/>
+
+    <rect x="24" y="214" width="150" height="48" rx="10" fill="#064e3b" fill-opacity="0.55" stroke="#34d399" stroke-opacity="0.7"/>
+    <text x="99" y="244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15.5" font-weight="700" fill="#a7f3d0">VS MP4 EXPORT</text>
+
+    <rect x="190" y="214" width="150" height="48" rx="10" fill="#7f1d1d" fill-opacity="0.55" stroke="#f87171" stroke-opacity="0.7"/>
+    <text x="265" y="244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15.5" font-weight="700" fill="#fecaca">FAIL-CLOSED</text>
+  </g>
+
+  <!-- 底部三張實測指標卡（對應 TECHNICAL.md 基準） -->
+  <g transform="translate(68, 410)">
+    <rect width="366" height="148" rx="16" fill="url(#sp-card)" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+    <text x="28" y="64" class="stat-num" fill="#5eead4">18/18</text>
+    <text x="28" y="98" class="stat-title">Synthetic Salsa Recall</text>
+    <text x="28" y="124" class="stat-sub">≤ 10 ms max error · 0% false positives</text>
+  </g>
+
+  <g transform="translate(457, 410)">
+    <rect width="366" height="148" rx="16" fill="url(#sp-card)" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.5"/>
+    <text x="28" y="64" class="stat-num" fill="#93c5fd">7.65 MiB</text>
+    <text x="28" y="98" class="stat-title">Peak Audio Sync DSP RAM</text>
+    <text x="28" y="124" class="stat-sub">8 kHz mono · 5 ms hop · 0 deps</text>
+  </g>
+
+  <g transform="translate(846, 410)">
+    <rect width="366" height="148" rx="16" fill="url(#sp-card)" stroke="#b9f2c8" stroke-opacity="0.45" stroke-width="1.5"/>
+    <text x="28" y="64" class="stat-num" fill="#b9f2c8">$0 / mo</text>
+    <text x="28" y="98" class="stat-title">Local-First Privacy</text>
+    <text x="28" y="124" class="stat-sub">No APIs, subscriptions, or uploads</text>
+  </g>
+
+  <!-- 頁尾 -->
+  <text x="68" y="592" class="footer">Side-by-side sync · Overlay comparison · 8-count metronome · Pure JS core</text>
+  <text x="1212" y="592" text-anchor="end" class="footer">100% synthetic test fixtures only</text>
+</svg>
