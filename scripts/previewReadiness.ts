@@ -1,0 +1,481 @@
+/* 檔案用途：檢查 Cloudflare 免費靜態預覽產物完整性、安全標頭、零追蹤與設定缺口。所在層：預覽部署前檢核純邏輯。主要關聯：web-assets.ts、package-web.ts、preview-ready.ts。 */
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { readAllowed } from './package-web'
+import { publicProblems } from './publicSafety'
+import { binaryAssetHashes, notices, pagesHeaders, webFiles, webHeaders } from './web-assets'
+
+// 2026-11-02 已查核的 Cloudflare Free 靜態資產上限；發布前仍須依 docs/RELEASE.md 重查官方公告。
+export const PREVIEW_LIMITS = {
+  maxFileBytes: 25 * 1024 * 1024,
+  maxFileCount: 20_000,
+  pagesDirectUploadMaxFiles: 1_000,
+} as const
+
+// 僅允許使用者明確點擊才會載入／開啟的 Google 雲端候選來源（#209），不放寬任何追蹤或未知 CDN。
+const ALLOWED_OPT_IN_ORIGINS = [
+  'https://accounts.google.com',
+  'https://www.googleapis.com',
+] as const
+
+const ALLOWED_USER_LINK_ORIGINS = [
+  'https://drive.google.com',
+  'https://myaccount.google.com',
+] as const
+
+const VENDOR_SCRIPT_FILES = new Set(['vision-bundle.js', 'vision-wasm.js', 'vision-simd.js'])
+const MEDIAPIPE_DORMANT_LOG_URL = 'https://odml.pa.googleapis.com/v1/log'
+const MEDIAPIPE_DORMANT_LOG_ORIGIN = 'https://odml.pa.googleapis.com'
+
+const TRACKING_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: 'google-analytics', pattern: /google-analytics\.com|googletagmanager\.com|\bgtag\s*\(/i },
+  { label: 'cloudflare-web-analytics', pattern: /cloudflareinsights\.com|beacon\.min\.js/i },
+  { label: 'meta-pixel', pattern: /connect\.facebook\.net|fbevents\.js/i },
+  { label: 'clarity-hotjar', pattern: /clarity\.ms|hotjar\.com/i },
+  { label: 'product-analytics', pattern: /plausible\.io|posthog\.com|mixpanel\.com|segment\.io|amplitude\.com/i },
+  { label: 'error-telemetry', pattern: /sentry\.io|browser\.sentry-cdn\.com/i },
+  { label: 'ad-network', pattern: /doubleclick\.net|googlesyndication\.com/i },
+]
+
+export interface HeaderRule {
+  path: string
+  headers: Record<string, string>
+}
+
+export interface PreviewReport {
+  ok: boolean
+  version: string | null
+  fileCount: number
+  totalBytes: number
+  largestFile: { name: string; bytes: number } | null
+  manifestCount: number
+  errors: string[]
+  warnings: string[]
+}
+
+export interface AuditOptions {
+  root?: string
+  expectedHeaders?: string
+  maxFileBytes?: number
+  maxFileCount?: number
+  pagesDirectUploadMaxFiles?: number
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function toStringRecord(value: unknown): Record<string, string> | null {
+  if (!isRecord(value)) return null
+  const result: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== 'string') return null
+    result[key] = entry
+  }
+  return result
+}
+
+function originOf(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).origin
+  } catch {
+    return null
+  }
+}
+
+export function parseHeadersFile(content: string): HeaderRule[] {
+  const rules: HeaderRule[] = []
+  let current: HeaderRule | null = null
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    if (!/^\s/.test(rawLine)) {
+      current = { path: trimmed, headers: {} }
+      rules.push(current)
+      continue
+    }
+    if (!current) continue
+    const sepIndex = trimmed.indexOf(':')
+    if (sepIndex <= 0) continue
+    const name = trimmed.slice(0, sepIndex).trim().toLowerCase()
+    const value = trimmed.slice(sepIndex + 1).trim()
+    current.headers[name] = value
+  }
+  return rules
+}
+
+export function parseCsp(csp: string): Map<string, string[]> {
+  const directives = new Map<string, string[]>()
+  for (const rawPart of csp.split(';')) {
+    const tokens = rawPart.trim().split(/\s+/).filter(Boolean)
+    if (!tokens.length) continue
+    const name = tokens[0].toLowerCase()
+    directives.set(name, tokens.slice(1))
+  }
+  return directives
+}
+
+function cspAllowsHost(sources: string[], origin: string): boolean {
+  const host = new URL(origin).host
+  for (const source of sources) {
+    if (source === '*' || source === 'https:' || source === 'http:') return true
+    if (source === origin || source.startsWith(`${origin}/`)) return true
+    if (source.startsWith('https://*.')) {
+      const suffix = source.slice('https://*.'.length).split('/')[0]
+      if (host.endsWith(`.${suffix}`)) return true
+    }
+  }
+  return false
+}
+
+export function auditCspAndHeaders(headersContent: string, expectedHeaders = pagesHeaders): {
+  errors: string[]
+  warnings: string[]
+  connectSrc: string[]
+} {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const rules = parseHeadersFile(headersContent)
+  if (!rules.length) {
+    return { errors: ['_headers 缺少任何路徑標頭規則'], warnings, connectSrc: [] }
+  }
+  // SW 的 reuseVerified 目前假設全站採用單一 /* 政策標頭；分路徑規則須同步重構 SW。
+  if (rules.length !== 1 || rules[0].path !== '/*') {
+    errors.push(`_headers 必須維持單一 /* 規則以對齊 web/sw.js 政策比對，目前有 ${rules.length} 條規則`)
+  }
+  if (headersContent !== expectedHeaders) {
+    errors.push('_headers 與 scripts/web-assets.ts 的共用 pagesHeaders 不一致')
+  }
+  const headers = rules[0].path === '/*' ? rules[0].headers : {}
+  for (const [name, expected] of Object.entries(webHeaders)) {
+    const actual = headers[name.toLowerCase()]
+    if (actual !== expected) errors.push(`回應標頭 ${name} 與共用政策不符`)
+  }
+  const csp = headers['content-security-policy'] ?? ''
+  const directives = parseCsp(csp)
+  const defaultSrc = directives.get('default-src') ?? []
+  const scriptSrc = directives.get('script-src') ?? []
+  const connectSrc = directives.get('connect-src') ?? []
+  const workerSrc = directives.get('worker-src') ?? []
+  const mediaSrc = directives.get('media-src') ?? []
+  if (!defaultSrc.includes("'self'") || defaultSrc.includes('*')) errors.push("CSP default-src 必須限定 'self' 且不可含萬用字元 *")
+  if (!scriptSrc.includes("'self'")) errors.push("CSP script-src 必須包含 'self'")
+  for (const forbidden of ["'unsafe-inline'", "'unsafe-eval'", '*', 'https:', 'http:', 'data:']) {
+    if (scriptSrc.includes(forbidden)) errors.push(`CSP script-src 不可放寬 ${forbidden}`)
+  }
+  for (const source of scriptSrc) {
+    if (source.startsWith('http://') || source.startsWith('https://')) {
+      const origin = originOf(source)
+      if (!origin || !ALLOWED_OPT_IN_ORIGINS.some(allowed => allowed === origin)) {
+        errors.push(`CSP script-src 包含未核准外部來源：${source}`)
+      }
+    }
+  }
+  for (const source of connectSrc) {
+    if (source === '*' || source === 'https:' || source === 'http:') errors.push(`CSP connect-src 不可放寬 ${source}`)
+    else if (source.startsWith('http://') || source.startsWith('https://')) {
+      const origin = originOf(source)
+      if (!origin || !ALLOWED_OPT_IN_ORIGINS.some(allowed => allowed === origin)) {
+        errors.push(`CSP connect-src 包含未核准外部來源：${source}`)
+      }
+    }
+  }
+  for (const [name, expectedToken] of [
+    ['object-src', "'none'"],
+    ['base-uri', "'none'"],
+    ['frame-ancestors', "'none'"],
+    ['form-action', "'none'"],
+  ] as const) {
+    const tokens = directives.get(name) ?? []
+    if (tokens.length !== 1 || tokens[0] !== expectedToken) errors.push(`CSP ${name} 必須嚴格為 ${expectedToken}`)
+  }
+  if (workerSrc.length !== 1 || workerSrc[0] !== "'self'") errors.push("CSP worker-src 必須嚴格為 'self'")
+  if (!mediaSrc.includes("'self'") || !mediaSrc.includes('blob:') || mediaSrc.includes('*')) errors.push("CSP media-src 必須限定 'self' blob:")
+  if (headers['x-content-type-options'] !== 'nosniff') errors.push('缺少 X-Content-Type-Options: nosniff')
+  if (headers['cache-control'] !== 'no-store') errors.push('預覽政策要求 Cache-Control: no-store 以避免快取與 SW 政策漂移')
+  if (headers['permissions-policy'] !== 'camera=(self), microphone=(), geolocation=()') {
+    errors.push('Permissions-Policy 必須維持 camera=(self), microphone=(), geolocation=()')
+  }
+  // 以下為非阻擋強化建議：現行預覽已通過，但補齊前應誠實揭露於盤點報告。
+  if (!headers['referrer-policy']) warnings.push('未設定 Referrer-Policy（建議後續評估 no-referrer 或 strict-origin-when-cross-origin）')
+  if (!headers['x-frame-options']) warnings.push("未設定 X-Frame-Options（現代瀏覽器已由 frame-ancestors 'none' 保護，舊 WebView 可再補 DENY）")
+  if (!rules.some(rule => rule.path.endsWith('.tflite') && rule.headers['content-type'])) {
+    warnings.push('person-model.tflite 未於 _headers 明定 Content-Type（#15 實測託管站回應缺 Content-Type；若加分路徑規則須同步檢核 web/sw.js）')
+  }
+  return { errors, warnings, connectSrc }
+}
+
+export function auditExternalUrls(
+  file: string,
+  content: string,
+  connectSrc: string[],
+  knownFiles?: Set<string>,
+): { errors: string[]; warnings: string[] } {
+  const errors: string[] = []
+  const warnings: string[] = []
+  for (const { label, pattern } of TRACKING_PATTERNS) {
+    if (pattern.test(content)) errors.push(`${file}: 偵測到疑似外部追蹤／分析特徵（${label}）`)
+  }
+  if (file.endsWith('.html')) {
+    if (/<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(content)) errors.push(`${file}: 不可包含 meta refresh 轉址`)
+    // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
+    for (const match of content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      const attrs = match[1]
+      const body = match[2].trim()
+      if (body.length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
+      const src = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1]
+      if (src) {
+        if (/^(?:https?:)?\/\//i.test(src)) errors.push(`${file}: 禁止載入外部 script：${src}`)
+        else if (knownFiles && src.startsWith('/') && !knownFiles.has(src.slice(1))) errors.push(`${file}: 找不到本機 script 目標：${src}`)
+      }
+    }
+    for (const match of content.matchAll(/<(link|img|iframe|source|video|audio)\b([^>]*)>/gi)) {
+      const tag = match[1].toLowerCase()
+      const attrs = match[2]
+      const target = attrs.match(/\b(?:src|href)\s*=\s*["']([^"']+)["']/i)?.[1]
+      if (!target || target.startsWith('data:') || target.startsWith('#')) continue
+      if (/^(?:https?:)?\/\//i.test(target)) errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
+      else if (knownFiles && target.startsWith('/') && !knownFiles.has(target.slice(1))) errors.push(`${file}: 找不到本機資源目標：${target}`)
+    }
+    for (const match of content.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi)) {
+      const href = match[1]
+      if (!/^(?:https?:)?\/\//i.test(href)) continue
+      const origin = originOf(href.startsWith('//') ? `https:${href}` : href)
+      if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
+        errors.push(`${file}: <a> 包含未核准外部連結：${href}`)
+      }
+    }
+    if (!/<link\b[^>]*\brel\s*=\s*["']manifest["']/i.test(content) && file === 'index.html') {
+      warnings.push('index.html 尚未附 Web App Manifest（<link rel="manifest">），iPhone／Android 加入主畫面模式將缺少獨立圖示與顯示設定')
+    }
+    return { errors, warnings }
+  }
+  if (VENDOR_SCRIPT_FILES.has(file)) {
+    if (file === 'vision-bundle.js' && content.includes(MEDIAPIPE_DORMANT_LOG_URL)) {
+      // MediaPipe 套件內建未使用 log 端點字串，確認 CSP connect-src 主動阻擋而非放寬。
+      if (cspAllowsHost(connectSrc, MEDIAPIPE_DORMANT_LOG_ORIGIN)) {
+        errors.push(`${file}: CSP connect-src 誤放行 MediaPipe 內建記錄端點 ${MEDIAPIPE_DORMANT_LOG_ORIGIN}`)
+      } else {
+        warnings.push(`${file}: 含 MediaPipe 內建停用記錄端點字串，已確認遭 CSP connect-src 阻擋`)
+      }
+    }
+    return { errors, warnings }
+  }
+  if (file.endsWith('.js') || file.endsWith('.css')) {
+    const allowedOrigins = [...ALLOWED_OPT_IN_ORIGINS, ...ALLOWED_USER_LINK_ORIGINS]
+    for (const match of content.matchAll(/https?:\/\/[^\s'"`<>)]+/g)) {
+      const url = match[0]
+      const origin = originOf(url)
+      if (!origin || !allowedOrigins.some(allowed => allowed === origin)) {
+        errors.push(`${file}: 包含未核准外部網址：${url}`)
+      }
+    }
+    // 同步攔截 protocol-relative 外部引用（如 //cdn.example.com/a.js）。
+    for (const match of content.matchAll(/\b(?:src|href)\s*=\s*["'](\/\/[^"']+)["']|url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
+      errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1] || match[2]}`)
+    }
+  }
+  return { errors, warnings }
+}
+
+export function auditWranglerConfig(root: string): { errors: string[]; warnings: string[] } {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const configPath = resolve(root, 'wrangler.jsonc')
+  if (!existsSync(configPath)) {
+    return { errors: ['缺少 wrangler.jsonc 部署設定檔'], warnings }
+  }
+  let parsed: unknown
+  try {
+    parsed = Bun.JSONC.parse(readFileSync(configPath, 'utf8'))
+  } catch {
+    return { errors: ['wrangler.jsonc 無法解析為合法 JSONC'], warnings }
+  }
+  if (!isRecord(parsed)) return { errors: ['wrangler.jsonc 頂層必須是物件'], warnings }
+  if (typeof parsed.name !== 'string' || !parsed.name.trim()) errors.push('wrangler.jsonc 缺少專案名稱 name')
+  if (typeof parsed.compatibility_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.compatibility_date)) {
+    errors.push('wrangler.jsonc 缺少合法 compatibility_date')
+  }
+  const build = isRecord(parsed.build) ? parsed.build : null
+  if (build?.command !== 'bun run build') errors.push('wrangler.jsonc build.command 必須明確為 "bun run build"')
+  const assets = isRecord(parsed.assets) ? parsed.assets : null
+  if (assets?.directory !== './dist/web') errors.push('wrangler.jsonc assets.directory 必須指向 "./dist/web"')
+  if (!isRecord(parsed.previews)) errors.push('wrangler.jsonc 缺少 previews 區塊，Cloudflare 分支自動預覽（wrangler preview）會失敗')
+  // 純靜態資產才能維持免費不限次數靜態請求；加入 Worker 入口會改變計費與標頭邊界。
+  if ('main' in parsed) errors.push('wrangler.jsonc 出現 main Worker 入口，已超出純免費靜態預覽設定；須重新評估計費與標頭')
+  if (assets && 'run_worker_first' in assets) errors.push('wrangler.jsonc 設定了 assets.run_worker_first，靜態請求將轉計 Worker 次數')
+  if (assets && !('html_handling' in assets)) {
+    warnings.push('wrangler.jsonc 未明設 assets.html_handling（預設 auto-trailing-slash 會將 /metronome.html 307 轉址至 /metronome，目前由 web/sw.js 緩和）')
+  }
+  if (!('pages_build_output_dir' in parsed)) {
+    warnings.push('wrangler.jsonc 為 Workers Static Assets 模式（非 Pages 設定）；若改用 Cloudflare Pages 請明確指定 dist/web 輸出目錄')
+  }
+  return { errors, warnings }
+}
+
+function expectedBuildVersion(fileBytes: Map<string, Uint8Array>, headersText: string): string {
+  const digest = createHash('sha256')
+  // 必須完全沿用 scripts/build-web.ts 的順序：webFiles、notices，最後接上 _headers。
+  // dist/web/sw.js 已填入 version 與 manifest，須還原兩個佔位字串才會對齊 build-web.ts 雜湊的原始 bytes。
+  for (const file of [...webFiles, ...notices]) {
+    if (file === 'sw.js') {
+      const normalizedSw = new TextDecoder('utf-8', { fatal: true })
+        .decode(fileBytes.get(file)!)
+        .replace(/const version = '[a-f0-9]{16}';/, "const version = '__BUILD__';")
+        .replace(/const manifest = \{[^\n]+\};/, 'const manifest = /* __MANIFEST__ */ {};')
+      digest.update(normalizedSw)
+      continue
+    }
+    digest.update(fileBytes.get(file)!)
+  }
+  digest.update(headersText)
+  return digest.digest('hex').slice(0, 16)
+}
+
+export function auditPreviewDist(distDir: string, options: AuditOptions = {}): PreviewReport {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const maxFileBytes = options.maxFileBytes ?? PREVIEW_LIMITS.maxFileBytes
+  const maxFileCount = options.maxFileCount ?? PREVIEW_LIMITS.maxFileCount
+  const pagesDirectUploadMaxFiles = options.pagesDirectUploadMaxFiles ?? PREVIEW_LIMITS.pagesDirectUploadMaxFiles
+  const expectedHeaders = options.expectedHeaders ?? pagesHeaders
+  const allowed = [...webFiles, ...notices, '_headers']
+
+  let fileBytes: Map<string, Uint8Array>
+  try {
+    fileBytes = readAllowed(distDir, allowed, true)
+  } catch (error) {
+    return {
+      ok: false,
+      version: null,
+      fileCount: 0,
+      totalBytes: 0,
+      largestFile: null,
+      manifestCount: 0,
+      errors: [error instanceof Error ? error.message : 'dist/web 白名單檢查失敗'],
+      warnings,
+    }
+  }
+
+  const fileCount = fileBytes.size
+  let totalBytes = 0
+  let largestFile: { name: string; bytes: number } | null = null
+  if (fileCount > maxFileCount) errors.push(`檔案總數 ${fileCount} 超過 Cloudflare Free 上限 ${maxFileCount}`)
+  if (fileCount > pagesDirectUploadMaxFiles) warnings.push(`檔案總數 ${fileCount} 超過 Pages 控制台拖放上限 ${pagesDirectUploadMaxFiles}（CLI / Git 不受此限）`)
+
+  for (const [file, bytes] of fileBytes) {
+    totalBytes += bytes.length
+    if (!largestFile || bytes.length > largestFile.bytes) largestFile = { name: file, bytes: bytes.length }
+    if (bytes.length > maxFileBytes) errors.push(`檔案 ${file}（${bytes.length} bytes）超過單檔上限 ${maxFileBytes} bytes`)
+    const expectedBinary = binaryAssetHashes[file]
+    if (expectedBinary && sha256Hex(bytes) !== expectedBinary) {
+      errors.push(`二進位資產指紋不符：${file}`)
+    }
+  }
+
+  const headersText = new TextDecoder('utf-8', { fatal: true }).decode(fileBytes.get('_headers')!)
+  const headerAudit = auditCspAndHeaders(headersText, expectedHeaders)
+  errors.push(...headerAudit.errors)
+  warnings.push(...headerAudit.warnings)
+
+  const swText = new TextDecoder('utf-8', { fatal: true }).decode(fileBytes.get('sw.js')!)
+  const version = swText.match(/const version = '([a-f0-9]{16})';/)?.[1] ?? null
+  let manifestCount = 0
+  if (!version) {
+    errors.push('sw.js 缺少合法 16 碼建置版本指紋')
+  } else {
+    const computedVersion = expectedBuildVersion(fileBytes, headersText)
+    if (version !== computedVersion) errors.push(`sw.js 版本指紋漂移：預期 ${computedVersion}，實際 ${version}`)
+  }
+
+  const manifestMatch = swText.match(/const manifest = (\{[^\n]+\});/)
+  if (!manifestMatch) {
+    errors.push('sw.js 缺少內嵌離線 manifest')
+  } else {
+    let manifest: Record<string, string> | null = null
+    try {
+      manifest = toStringRecord(JSON.parse(manifestMatch[1]))
+    } catch {
+      manifest = null
+    }
+    if (!manifest) {
+      errors.push('sw.js 離線 manifest 格式不合法')
+    } else {
+      const resources = [...webFiles.filter(f => f !== 'sw.js'), ...notices]
+      const expectedKeys = resources.map(file => (file === 'index.html' ? '/' : `/${file}`)).sort()
+      const actualKeys = Object.keys(manifest).sort()
+      manifestCount = actualKeys.length
+      if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) {
+        errors.push(`sw.js manifest 清單鍵值與白名單不符（預期 ${expectedKeys.length}，實際 ${actualKeys.length}）`)
+      }
+      for (const file of resources) {
+        const key = file === 'index.html' ? '/' : `/${file}`
+        const actualHash = sha256Hex(fileBytes.get(file)!)
+        if (manifest[key] !== actualHash) errors.push(`sw.js manifest 雜湊不符：${key}`)
+      }
+    }
+  }
+
+  const knownFiles = new Set(fileBytes.keys())
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  for (const [file, bytes] of fileBytes) {
+    if (binaryAssetHashes[file] || file === '_headers') continue
+    let text: string
+    try {
+      text = decoder.decode(bytes)
+    } catch {
+      errors.push(`文字資產無法以 UTF-8 解碼：${file}`)
+      continue
+    }
+    for (const problem of publicProblems(`dist/web/${file}`, text)) {
+      errors.push(`${file}: 未通過公開內容檢查（${problem}）`)
+    }
+    if (file.endsWith('.md') || file === 'LICENSE') continue
+    const urlAudit = auditExternalUrls(file, text, headerAudit.connectSrc, knownFiles)
+    errors.push(...urlAudit.errors)
+    warnings.push(...urlAudit.warnings)
+  }
+
+  if (options.root) {
+    const wranglerAudit = auditWranglerConfig(options.root)
+    errors.push(...wranglerAudit.errors)
+    warnings.push(...wranglerAudit.warnings)
+  }
+
+  return {
+    ok: errors.length === 0,
+    version,
+    fileCount,
+    totalBytes,
+    largestFile,
+    manifestCount,
+    errors,
+    warnings,
+  }
+}
+
+export function formatPreviewReport(report: PreviewReport): string {
+  const mib = (bytes: number) => `${(bytes / 1048576).toFixed(2)} MiB`
+  const lines = [
+    report.ok ? `預覽部署前檢核通過（版本 ${report.version ?? '未知'}）` : '預覽部署前檢核失敗',
+    `- 檔案數：${report.fileCount} / ${PREVIEW_LIMITS.maxFileCount}（SW manifest ${report.manifestCount} 項）`,
+    `- 總大小：${report.totalBytes.toLocaleString('en-US')} bytes（${mib(report.totalBytes)}）`,
+    report.largestFile
+      ? `- 最大單檔：${report.largestFile.name}（${report.largestFile.bytes.toLocaleString('en-US')} bytes / ${mib(report.largestFile.bytes)}，上限 25 MiB）`
+      : '- 最大單檔：無',
+  ]
+  if (report.errors.length) {
+    lines.push('', '阻擋項目：')
+    for (const error of report.errors) lines.push(`  [FAIL] ${error}`)
+  }
+  if (report.warnings.length) {
+    lines.push('', '設定缺口／提醒（非阻擋）：')
+    for (const warning of report.warnings) lines.push(`  [WARN] ${warning}`)
+  }
+  return lines.join('\n')
+}

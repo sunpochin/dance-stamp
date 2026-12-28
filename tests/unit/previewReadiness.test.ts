@@ -1,0 +1,209 @@
+/* 檔案用途：驗證部署前預覽檢核能抓出夾帶、標頭漂移、追蹤網址與 manifest 竄改。所在層：預覽檢核單元測試。主要關聯：previewReadiness.ts、preview-ready.ts。 */
+import { beforeAll, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import {
+  auditCspAndHeaders,
+  auditExternalUrls,
+  auditPreviewDist,
+  auditWranglerConfig,
+  formatPreviewReport,
+} from '../../scripts/previewReadiness'
+import { binaryAssetHashes, notices, pagesHeaders, webFiles } from '../../scripts/web-assets'
+
+const repoRoot = resolve(import.meta.dir, '../..')
+const realDist = join(repoRoot, 'dist/web')
+
+// 乾淨 worktree 未預先建置時先執行正式建置，確保測試對齊真實 dist/web 產物。
+beforeAll(() => {
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', join(repoRoot, 'scripts/build-web.ts')], { cwd: repoRoot })
+  expect(result.exitCode).toBe(0)
+}, 45_000)
+
+function makeScratchDist(): { base: string; dist: string; cleanup: () => void } {
+  const base = mkdtempSync(join(tmpdir(), 'dance-preview-audit-'))
+  const dist = join(base, 'dist/web')
+  cpSync(realDist, dist, { recursive: true })
+  writeFileSync(join(base, 'wrangler.jsonc'), readFileSync(join(repoRoot, 'wrangler.jsonc')))
+  return { base, dist, cleanup: () => rmSync(base, { recursive: true, force: true }) }
+}
+
+function rebuildSwMetadata(distDir: string): void {
+  const digest = createHash('sha256')
+  const fileBytes = new Map<string, Uint8Array>()
+  const swSource = readFileSync(join(distDir, 'sw.js'), 'utf8')
+    .replace(/const version = '[a-f0-9]{16}';/, "const version = '__BUILD__';")
+    .replace(/const manifest = \{[^\n]+\};/, 'const manifest = /* __MANIFEST__ */ {};')
+  for (const file of [...webFiles, ...notices]) {
+    if (file === 'sw.js') {
+      digest.update(swSource)
+      continue
+    }
+    const bytes = readFileSync(join(distDir, file))
+    fileBytes.set(file, bytes)
+    digest.update(bytes)
+  }
+  const headersText = readFileSync(join(distDir, '_headers'), 'utf8')
+  digest.update(headersText)
+  const version = digest.digest('hex').slice(0, 16)
+  const resources = [...webFiles.filter(f => f !== 'sw.js'), ...notices]
+  const manifest = Object.fromEntries(resources.map(file => [file === 'index.html' ? '/' : `/${file}`, createHash('sha256').update(fileBytes.get(file)!).digest('hex')]))
+  const swPath = join(distDir, 'sw.js')
+  const swText = swSource
+    .replace('__BUILD__', version)
+    .replace('/* __MANIFEST__ */ {}', JSON.stringify(manifest))
+  writeFileSync(swPath, swText)
+}
+
+test('真實 dist/web 與 wrangler.jsonc 通過部署前檢核並誠實回報已知非阻擋缺口', () => {
+  const report = auditPreviewDist(realDist, { root: repoRoot })
+  expect(report.ok, report.errors.join('\n')).toBe(true)
+  expect(report.errors).toEqual([])
+  expect(report.version).toMatch(/^[a-f0-9]{16}$/)
+  expect(report.fileCount).toBe(webFiles.length + notices.length + 1)
+  expect(report.manifestCount).toBe(webFiles.length - 1 + notices.length)
+  expect(report.largestFile?.bytes).toBeLessThan(25 * 1024 * 1024)
+  // 確認盤點警告有揭露實際設定缺口，而非悄悄吞掉。
+  const warningsText = report.warnings.join('\n')
+  expect(warningsText).toContain('Referrer-Policy')
+  expect(warningsText).toContain('person-model.tflite')
+  expect(warningsText).toContain('html_handling')
+  expect(warningsText).toContain('manifest')
+  expect(formatPreviewReport(report)).toContain('預覽部署前檢核通過')
+})
+
+test('拒絕額外未核准檔案、符號連結、缺檔與超過單檔上限', () => {
+  const scratch = makeScratchDist()
+  try {
+    writeFileSync(join(scratch.dist, 'stray-private.mp4'), 'synthetic')
+    expect(auditPreviewDist(scratch.dist).ok).toBe(false)
+    rmSync(join(scratch.dist, 'stray-private.mp4'))
+
+    rmSync(join(scratch.dist, 'main.js'))
+    expect(auditPreviewDist(scratch.dist).ok).toBe(false)
+    symlinkSync(join(realDist, 'main.js'), join(scratch.dist, 'main.js'))
+    expect(auditPreviewDist(scratch.dist).ok).toBe(false)
+    rmSync(join(scratch.dist, 'main.js'))
+    cpSync(join(realDist, 'main.js'), join(scratch.dist, 'main.js'))
+
+    const tooSmallLimit = auditPreviewDist(scratch.dist, { maxFileBytes: 1024 })
+    expect(tooSmallLimit.ok).toBe(false)
+    expect(tooSmallLimit.errors.some(err => err.includes('超過單檔上限'))).toBe(true)
+
+    const tooFewFiles = auditPreviewDist(scratch.dist, { maxFileCount: 2 })
+    expect(tooFewFiles.ok).toBe(false)
+    expect(tooFewFiles.errors.some(err => err.includes('檔案總數'))).toBe(true)
+  } finally {
+    scratch.cleanup()
+  }
+})
+
+test('拒絕 SW manifest 雜湊竄改、版本漂移與二進位指紋異常', () => {
+  const scratch = makeScratchDist()
+  try {
+    const mainPath = join(scratch.dist, 'main.js')
+    writeFileSync(mainPath, `${readFileSync(mainPath, 'utf8')}\n// tampered\n`)
+    const tampered = auditPreviewDist(scratch.dist)
+    expect(tampered.ok).toBe(false)
+    expect(tampered.errors.some(err => err.includes('manifest 雜湊不符：/main.js'))).toBe(true)
+    expect(tampered.errors.some(err => err.includes('版本指紋漂移'))).toBe(true)
+
+    const modelPath = join(scratch.dist, 'person-model.tflite')
+    expect(binaryAssetHashes['person-model.tflite']).toBeDefined()
+    writeFileSync(modelPath, new Uint8Array([0, 1, 2, 3]))
+    const badModel = auditPreviewDist(scratch.dist)
+    expect(badModel.ok).toBe(false)
+    expect(badModel.errors.some(err => err.includes('二進位資產指紋不符：person-model.tflite'))).toBe(true)
+  } finally {
+    scratch.cleanup()
+  }
+})
+
+test('CSP 與 _headers 檢核拒絕放寬 script-src、未知 connect-src、分路徑規則與漏標頭', () => {
+  const badInline = pagesHeaders.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
+  expect(auditCspAndHeaders(badInline).errors.some(err => err.includes("'unsafe-inline'"))).toBe(true)
+
+  const badConnect = pagesHeaders.replace('https://www.googleapis.com', 'https://www.googleapis.com https://tracker.example.net')
+  expect(auditCspAndHeaders(badConnect).errors.some(err => err.includes('未核准外部來源'))).toBe(true)
+
+  const splitRule = `${pagesHeaders}\n/person-model.tflite\n  Content-Type: application/octet-stream\n`
+  expect(auditCspAndHeaders(splitRule).errors.some(err => err.includes('單一 /* 規則'))).toBe(true)
+
+  const missingNosniff = pagesHeaders.replace('  X-Content-Type-Options: nosniff\n', '')
+  expect(auditCspAndHeaders(missingNosniff).errors.some(err => err.includes('nosniff'))).toBe(true)
+})
+
+test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄端點放寬都會失敗', () => {
+  const tracker = auditExternalUrls('main.js', "fetch('https://static.cloudflareinsights.com/beacon.min.js')", ["'self'"])
+  expect(tracker.errors.some(err => err.includes('cloudflare-web-analytics'))).toBe(true)
+
+  const inlineScript = auditExternalUrls('index.html', '<script>alert(1)</script>', ["'self'"])
+  expect(inlineScript.errors.some(err => err.includes('內嵌 script'))).toBe(true)
+
+  const extScript = auditExternalUrls('index.html', '<script src="https://cdn.example.net/x.js"></script>', ["'self'"])
+  expect(extScript.errors.some(err => err.includes('外部 script'))).toBe(true)
+
+  const widenedOdml = auditExternalUrls('vision-bundle.js', '"https://odml.pa.googleapis.com/v1/log"', ["'self'", 'https://odml.pa.googleapis.com'])
+  expect(widenedOdml.errors.some(err => err.includes('誤放行'))).toBe(true)
+
+  const blockedOdml = auditExternalUrls('vision-bundle.js', '"https://odml.pa.googleapis.com/v1/log"', ["'self'", 'https://www.googleapis.com'])
+  expect(blockedOdml.errors).toEqual([])
+  expect(blockedOdml.warnings.some(warn => warn.includes('遭 CSP connect-src 阻擋'))).toBe(true)
+
+  const scratch = makeScratchDist()
+  try {
+    const mainPath = join(scratch.dist, 'main.js')
+    const leaked = ['person', 'mail.test'].join('@')
+    writeFileSync(mainPath, `${readFileSync(mainPath, 'utf8')}\n// ${leaked}\n`)
+    rebuildSwMetadata(scratch.dist)
+    const report = auditPreviewDist(scratch.dist)
+    expect(report.ok).toBe(false)
+    expect(report.errors.some(err => err.includes('non-example-email'))).toBe(true)
+  } finally {
+    scratch.cleanup()
+  }
+})
+
+test('wrangler.jsonc 檢核攔截缺 previews、錯誤 assets 目錄與新增 Worker 計費入口', () => {
+  const scratch = makeScratchDist()
+  try {
+    const cfgPath = join(scratch.base, 'wrangler.jsonc')
+    writeFileSync(cfgPath, JSON.stringify({
+      name: 'dance-stamp',
+      compatibility_date: '2026-10-23',
+      main: 'worker.js',
+      build: { command: 'echo skip' },
+      assets: { directory: './web', run_worker_first: true },
+    }))
+    const audit = auditWranglerConfig(scratch.base)
+    expect(audit.errors.some(err => err.includes('build.command'))).toBe(true)
+    expect(audit.errors.some(err => err.includes('assets.directory'))).toBe(true)
+    expect(audit.errors.some(err => err.includes('previews'))).toBe(true)
+    expect(audit.errors.some(err => err.includes('main Worker'))).toBe(true)
+    expect(audit.errors.some(err => err.includes('run_worker_first'))).toBe(true)
+  } finally {
+    scratch.cleanup()
+  }
+})
+
+test('CLI 支援 --check --json 與 --print-deploy-cmd，且拒絕未知或正式部署參數', () => {
+  const cli = join(repoRoot, 'scripts/preview-ready.ts')
+  const jsonRun = Bun.spawnSync([process.execPath, '--no-env-file', cli, '--check', '--json'], { cwd: repoRoot })
+  expect(jsonRun.exitCode).toBe(0)
+  const parsed = JSON.parse(jsonRun.stdout.toString())
+  expect(parsed.ok).toBe(true)
+  expect(parsed.errors).toEqual([])
+
+  const cmdRun = Bun.spawnSync([process.execPath, '--no-env-file', cli, '--print-deploy-cmd'], { cwd: repoRoot })
+  expect(cmdRun.exitCode).toBe(0)
+  expect(cmdRun.stdout.toString()).toContain('npx wrangler versions upload --dry-run')
+  expect(cmdRun.stdout.toString()).toContain('切勿使用 `wrangler deploy`')
+
+  for (const forbidden of ['--deploy', '--prod', '--unknown-flag']) {
+    const rejected = Bun.spawnSync([process.execPath, '--no-env-file', cli, forbidden], { cwd: repoRoot })
+    expect(rejected.exitCode).toBe(1)
+    expect(rejected.stderr.toString()).toContain('不執行正式部署')
+  }
+})
