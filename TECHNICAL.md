@@ -1,7 +1,7 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-**首頁合成操作示範、本機 DSP 架構圖與社群預覽圖（堆疊於 PR #298 之上，2026-12-28）**：白話說，光看文字很難想像「這個工具打開來長什麼樣子、怎麼保證影片不會偷偷上傳」。我們用電腦畫出兩個完全虛構的幾何小舞者跟著 120 BPM 八拍跳舞（其中一位刻意慢了 0.6 秒），真的載進 Dance Stamp 網頁畫面對齊、鏡像並拍成動圖，再配上一張「影片留在本機、用聲音找拍點」的流程圖和 GitHub 分享封面圖。
+**首頁合成操作示範、本機 DSP 架構圖與社群預覽圖（PR #299，延續 [#293](https://github.com/sunpochin/dance-stamp/issues/293)，2026-12-28）**：白話說，光看文字很難想像「這個工具打開來長什麼樣子、怎麼保證影片不會偷偷上傳」。我們用電腦畫出兩個完全虛構的幾何小舞者跟著 120 BPM 八拍跳舞（其中一位刻意慢了 0.6 秒），真的載進 Dance Stamp 網頁畫面對齊、鏡像並拍成動圖，再配上一張「現已開放手動並排匯出、聲音自動找拍點模組規劃接入中」的本機流程圖和 GitHub 分享封面圖。
 
 技術決策與取捨：（1）新增 `assets/dance-stamp-demo.gif`（840×631，32 格／8 fps，`1.2M`）與 `assets/desktop-preview.png`（`238K`），由無頭 Chrome 載入本機建置的 `dist/web/` 與兩支 100% 合成 H.264/AAC 測試片（`/tmp` 產生，不入庫）實際觸發 `#self-seek`／`#self-start`／`#self-mirror`／`#scrub` 截取；刻意以當前 `data-comparison-only` 桌面預覽實際開放的 `#compare` 微調按鈕與 `#canvas` 左右並排畫面為主，**不偽造或解開暫藏的 A–B 循環控制**；（2）新增 `assets/hero-local-dsp-flow.svg` 與 `assets/social-preview.svg`／`social-preview.png`（1280×640），視覺系統對齊同作者 `reviewlatch`（深藍灰底、青綠／薄荷主色與 3 欄流程卡），所有指標（`18/18`、`≤ 10 ms`、`7.65 MiB`、`ρ_max≥0.38`、`PSR≥6.5`、`η≥1.22`）皆對應本檔與 [audio-sync-dsp.js](web/audio-sync-dsp.js) 實測常數，無虛構數據；（3）`assets/` 不納入 `scripts/web-assets.ts` 的 `dist/web/` 白名單，避免影響離線包體積與 Service Worker manifest，同時仍接受 `scripts/check-public.ts` 全檔掃描；本次僅驗證靜態資產視覺檢視與 `bun run check`，不宣稱真機／Safari 或真實舞片已驗收。
 

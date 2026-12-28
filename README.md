@@ -31,7 +31,7 @@ Coverage reflects the latest **successful full measurement on `main`** across al
 4. **Local-First Privacy**: Videos, camera streams, and notes stay on your device by default — zero paid APIs, zero subscriptions, zero ads, and no automatic uploads. Optional Google Drive continuation/share-link engineering candidates exist (`docs/CLOUD_SYNC_SHARING.md`), requiring your own OAuth client and still awaiting real-device cloud verification.
 
 <p align="center">
-  <img src="assets/hero-local-dsp-flow.svg" alt="Dance Stamp local-first architecture: two local videos pass through in-browser 8 kHz onset DSP and fail-closed NCC guard into side-by-side sync, 8-count loop, and single VS MP4 export" width="100%" />
+  <img src="assets/hero-local-dsp-flow.svg" alt="Dance Stamp local-first architecture: two local videos currently align via manual side-by-side sync and export as a single VS video (MP4 or WebM), while the offline-tested 8 kHz onset DSP module and fail-closed NCC guard are prepared for planned UI integration" width="100%" />
 </p>
 
 ## Quick Start (Bun `1.4.4`)

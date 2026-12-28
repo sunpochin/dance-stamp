@@ -1,7 +1,7 @@
 <!-- 檔案用途：GitHub Social Preview 分享預覽圖（1280x640）；所在層：視覺資產；主要關聯：README.md、README.zh-TW.md。 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="sp-title sp-desc">
   <title id="sp-title">Dance Stamp Social Preview</title>
-  <desc id="sp-desc">Dance Stamp: local-first dance video comparison workbench with in-browser 8 kHz onset DSP, 8-count metronome, and single VS MP4 export. Free, noncommercial, zero uploads.</desc>
+  <desc id="sp-desc">Dance Stamp: local-first dance video comparison workbench with active manual side-by-side sync, single VS video export (MP4 or WebM), standalone metronome, and an offline-tested 8 kHz onset DSP module (UI integration planned). Free, noncommercial, zero uploads.</desc>
   <defs>
     <linearGradient id="sp-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1220"/>
@@ -73,29 +73,29 @@
     <text x="24" y="53" class="cmd"><tspan fill="#2dd4bf">$</tspan> bun install --frozen-lockfile --ignore-scripts &amp;&amp; bun run dev</text>
   </g>
 
-  <!-- 右側精簡 DSP 流程卡 -->
+  <!-- 右側精簡流程卡（區分現有手動比較與待接入 DSP 模組） -->
   <g transform="translate(848, 86)">
     <rect width="364" height="284" rx="18" fill="url(#sp-card)" stroke="#334155" stroke-width="1.5"/>
-    <text x="24" y="34" class="pipe-head" fill="#5eead4">LOCAL DSP PIPELINE</text>
+    <text x="24" y="34" class="pipe-head" fill="#5eead4">LOCAL COMPARISON &amp; PLANNED DSP</text>
 
     <rect x="24" y="52" width="316" height="58" rx="10" fill="#0f172a" stroke="#60a5fa" stroke-opacity="0.5"/>
     <circle cx="44" cy="81" r="5" fill="#60a5fa"/>
-    <text x="60" y="76" class="pipe-body">2 Local Clips (Teacher + Self)</text>
-    <text x="60" y="96" class="pipe-mono">MOV · MP4 · zero uploads</text>
+    <text x="60" y="76" class="pipe-body">2 Local Clips (Manual Sync Active)</text>
+    <text x="60" y="96" class="pipe-mono">MOV · MP4 · WebM · zero uploads</text>
 
-    <line x1="182" y1="112" x2="182" y2="128" stroke="#2dd4bf" stroke-width="2" marker-end="url(#sp-arrow)"/>
+    <line x1="182" y1="112" x2="182" y2="128" stroke="#2dd4bf" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#sp-arrow)"/>
 
-    <rect x="24" y="132" width="316" height="60" rx="10" fill="#0e293b" stroke="#2dd4bf" stroke-opacity="0.7"/>
-    <text x="40" y="157" class="pipe-body" fill="#99f6e4">8 kHz Onset DSP + NCC Guard</text>
-    <text x="40" y="178" class="pipe-mono">ρ_max≥0.38 · PSR≥6.5 · η≥1.22</text>
+    <rect x="24" y="132" width="316" height="60" rx="10" fill="#0e293b" stroke="#2dd4bf" stroke-opacity="0.7" stroke-dasharray="6 4"/>
+    <text x="40" y="157" class="pipe-body" fill="#99f6e4">8 kHz Onset DSP (UI Planned)</text>
+    <text x="40" y="178" class="pipe-mono">offline module · ρ≥0.38 · PSR≥6.5</text>
 
-    <line x1="182" y1="194" x2="182" y2="210" stroke="#2dd4bf" stroke-width="2" marker-end="url(#sp-arrow)"/>
+    <line x1="182" y1="194" x2="182" y2="210" stroke="#2dd4bf" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#sp-arrow)"/>
 
     <rect x="24" y="214" width="150" height="48" rx="10" fill="#064e3b" fill-opacity="0.55" stroke="#34d399" stroke-opacity="0.7"/>
-    <text x="99" y="244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15.5" font-weight="700" fill="#a7f3d0">VS MP4 EXPORT</text>
+    <text x="99" y="244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14.5" font-weight="700" fill="#a7f3d0">VS VIDEO EXPORT</text>
 
-    <rect x="190" y="214" width="150" height="48" rx="10" fill="#7f1d1d" fill-opacity="0.55" stroke="#f87171" stroke-opacity="0.7"/>
-    <text x="265" y="244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15.5" font-weight="700" fill="#fecaca">FAIL-CLOSED</text>
+    <rect x="190" y="214" width="150" height="48" rx="10" fill="#7f1d1d" fill-opacity="0.55" stroke="#f87171" stroke-opacity="0.7" stroke-dasharray="5 3"/>
+    <text x="265" y="244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14.5" font-weight="700" fill="#fecaca">GUARD PLANNED</text>
   </g>
 
   <!-- 底部三張實測指標卡（對應 TECHNICAL.md 基準） -->

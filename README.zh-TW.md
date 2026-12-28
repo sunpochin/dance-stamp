@@ -46,7 +46,10 @@ Coverage 是最近一次 **main 完整成功量測**的行數／函式／分支�
 不設 Pro、訂閱、廣告、付費 API 或雲端影片分鐘額度。免費不代表無限硬碟、永久瀏覽器保存或免費無限影片雲端。
 
 <p align="center">
-  <img src="assets/hero-local-dsp-flow.svg" alt="Dance Stamp 本機優先架構圖：兩支本機影片經瀏覽器 8 kHz Onset DSP 與 NCC 信心守門，輸出並排同步、八拍循環與單一 VS MP4" width="100%" />
+  <img src="assets/hero-local-dsp-flow.svg" alt="Dance Stamp 本機優先架構圖：目前開放兩支本機影片手動並排對齊與單一 VS 影片（MP4／WebM）匯出；中間 8 kHz Onset DSP 與 NCC 信心守門為已通過離線測試之純運算模組，介面整合規劃中" width="100%" />
+</p>
+<p align="center">
+  <sub>註：目前桌面預覽開放手動並排微調與單一 VS 影片（MP4 或瀏覽器回退 WebM）匯出；<code>web/audio-sync-dsp.js</code> 已完成離線合成測試，Worker 與預覽介面整合尚待接入。</sub>
 </p>
 
 ## 閱讀順序
