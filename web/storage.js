@@ -1,6 +1,7 @@
 /* 檔案用途：版本化初始化、筆記 revision 與媒體短交易。所在層：IndexedDB 儲存。主要關聯：library.js、main.js、DATA_FORMAT.md。 */
 import { assembleChunks } from './recorder.js';
 import { newLibrary, validateBackup, migrateLibrary } from './library.js';
+import { PARTY_GOAL_KEY, validatePartyGoal } from './practice-dashboard.js';
 /** @type {Promise<IDBDatabase> | null} */
 let database = null;
 const stores = ['metadata', 'media', 'chunks'];
@@ -148,6 +149,24 @@ export async function saveCloudWork(id, work, signal) {
   const tx = db.transaction('metadata', 'readwrite'), { done } = completed(tx, signal);
   // 工作採新增且不可改寫，另一分頁不會把已開始的快照改成不同來源；保留中斷工作供明確重試。
   tx.objectStore('metadata').add(work, `cloud-work:${id}`); await done;
+}
+/** 讀取獨立保存於 metadata store 的舞會倒數目標，不影響 Library 與 v1/v2 備份結構。 */
+export async function readPartyGoal() {
+  const db = await openStore();
+  return (await request(db.transaction('metadata').objectStore('metadata').get(PARTY_GOAL_KEY))) ?? null;
+}
+/** @param {import('./types').PartyGoal | null} goal @param {AbortSignal} [signal] */
+export async function writePartyGoal(goal, signal) {
+  const validated = goal === null ? null : validatePartyGoal(goal);
+  const db = await openStore(); signal?.throwIfAborted();
+  const tx = db.transaction('metadata', 'readwrite'), { done, abort } = completed(tx, signal);
+  let failure;
+  try {
+    const store = tx.objectStore('metadata');
+    if (validated === null) store.delete(PARTY_GOAL_KEY);
+    else store.put(validated, PARTY_GOAL_KEY);
+  } catch (error) { failure = error; abort(); }
+  try { await done; } catch (error) { throw storageUnconfirmed() ? storageFailure.signal.reason : signal?.aborted ? signal.reason : failure || error; }
 }
 /** @param {string} id @param {number} index @param {Blob} blob */
 export async function saveChunk(id, index, blob) {

@@ -5,10 +5,11 @@ import { validateBackup, parseBackup, planBackupImport, createShare, mediaInvent
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
-import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
+import { readLibrary, writeLibrary, readMedia, readMediaKeys, readPartyGoal, writePartyGoal, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
 import { createCloudUI } from './cloud-ui.js';
+import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -192,6 +193,8 @@ function updateControls() {
     showStorageRecovery();
   }
   updateOverlayControls(); updateSourceTimelines(); updateStopControl();
+  // storageCompletion 測試會單獨抽出本函式進 VM 執行，未載入模組底部初始化，須先判斷 dashboard 是否存在。
+  if (typeof dashboard !== 'undefined') dashboard.syncLock();
 }
 function updateOverlayControls() {
   let available = !!referenceDurationMs && !!selfDurationMs && !!activeTakeId && !pendingTakeId && !pendingLinkId;
@@ -270,6 +273,7 @@ async function operation(task) {
   updateOverlayControls();
   $('practice').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
+  if (typeof dashboard !== 'undefined') dashboard.syncLock();
   try {
     await ready; await comparisonSave;
     // 等待期間也可能轉為未確認；已排隊的換片不能越過封鎖，否則仍會清掉當次自拍。
@@ -1181,6 +1185,7 @@ function renderLibrary() {
   for (const move of state.data.moves) $('marker-move').add(new Option(`${move.name} · ${move.danceStyle} · ${moveStatuses[move.status]}`, move.id));
   $('marker-move').value = moveSelection;
   renderSearch();
+  dashboard?.refresh();
   $('markers').replaceChildren(); $('takes').replaceChildren();
   for (const marker of state.data.markers.filter(m => m.videoId === currentVideoId).sort((a, b) => a.startMs - b.startMs)) {
     const li = document.createElement('li'), text = document.createElement('p');
@@ -1903,10 +1908,26 @@ const cloud = createCloudUI({
     } finally { video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
   },
 });
+const dashboard = createPracticeDashboardUI({
+  getLibrary: () => state?.data ?? null,
+  isDisabled: () => !!active || storageUnconfirmed(),
+  loadGoal: readPartyGoal,
+  saveGoal: async goal => {
+    try {
+      await writePartyGoal(goal);
+    } catch (error) {
+      // 舞會目標寫入若缺乏交易結束收據，也必須立刻進入同一套全頁救援與唯讀鎖定。
+      if (storageUnconfirmed()) { showStorageRecovery(); updateControls(); }
+      throw error;
+    }
+  },
+});
 ready = (async () => {
   state = await readLibrary(); validateBackup(state.data);
   // 不自動改寫其他分頁可能仍在錄製的 take；恢復操作會先取得該 take 的互斥鎖。
   renderLibrary(); $('storage-status').textContent = `此瀏覽器有 ${state.data.videos.length} 份影片筆記。`;
+  // 舞會目標獨立於筆記備份；讀取失敗時只停用目標寫入，不影響主播放器與既有筆記。
+  await dashboard.init();
   applyPracticeSettings(); updateControls();
   // 能力檢查獨立於筆記開啟；離線服務或 persist 失敗不能讓既有資料無法使用。
   startOffline({ offline: $('offline-status'), capacity: $('capacity-status'), persistence: $('persistence-status'), updates: $('update-status'), updateNotice: $('update-notice'), applyUpdate: $('apply-update'),
