@@ -12,7 +12,7 @@ beforeAll(async () => { await ensureVisionModel(resolve(import.meta.dir, '../..'
 
 function publicPayload() {
   // 封裝邊界必須走真正的固定二進位，不能用任意文字假裝模型或 WASM。
-  return new Map(packageInputs.map(name => [name, binaryAssetHashes[name.slice('dist/web/'.length)] && name.startsWith('dist/web/') ? readFileSync(resolve(import.meta.dir, '../..', visionAssets[name.slice('dist/web/'.length)])) : name.startsWith('dist/web/') && mediabunnyAssets[name.slice('dist/web/'.length)] ? webAssetBytes(resolve(import.meta.dir, '../..'), name.slice('dist/web/'.length)) : new TextEncoder().encode('synthetic-public-text')]))
+  return new Map(packageInputs.map(name => [name, binaryAssetHashes[name.slice('dist/web/'.length)] && name.startsWith('dist/web/') ? webAssetBytes(resolve(import.meta.dir, '../..'), name.slice('dist/web/'.length)) : name.startsWith('dist/web/') && mediabunnyAssets[name.slice('dist/web/'.length)] ? webAssetBytes(resolve(import.meta.dir, '../..'), name.slice('dist/web/'.length)) : new TextEncoder().encode('synthetic-public-text')]))
 }
 
 function fixtureGitEnv(environment = process.env) {
