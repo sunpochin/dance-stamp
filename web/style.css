@@ -83,6 +83,7 @@ nav a { color: #c5ced0; padding: 10px 4px; min-height: 46px; }
 .source-timeline { margin: 10px 0 16px; border-top: 1px solid #455258; padding-top: 8px; }
 .source-timeline label { flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
 .source-timeline output, .chosen-start { color: #b9f2c8; font-variant-numeric: tabular-nums; }
+.frame-readout { color: #b9f2c8; font-size: .92rem; font-variant-numeric: tabular-nums; padding: 6px 4px; }
 /* 選框用原生 pointer capture 接手拖曳；只在畫布停用觸控捲動，旁邊仍可正常捲頁。 */
 .follow-tools { border-top: 1px solid #455258; padding-top: 12px; margin-top: 8px; }
 .follow-tools .check-label { flex-direction: row; align-items: center; }
