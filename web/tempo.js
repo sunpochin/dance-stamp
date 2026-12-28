@@ -30,13 +30,15 @@ export function estimateTempo(envelope, hz = 100) {
   if (!best) return null;
   return { bpm: best.bpm, confidence: best.correlation >= 0.65 ? '較穩定' : '需聽原聲確認', candidates: candidates.filter(n => Math.abs(n.bpm - best.bpm) > 3).slice(0, 3).map(n => n.bpm) };
 }
+// 對齊產品 20–300 BPM 下界（20 BPM 單拍週期為 3000ms）與 metronome.js 的 3 秒點拍重設視窗，避免 20–23.9 BPM 被誤判為過期停頓。
+export const DEFAULT_MAX_TAP_GAP_MS = 3000;
 /**
  * 捨棄長停頓（超過 maxGapMs）之前的舊點拍，只保留最後一段連續點拍序列。
  * @param {number[]} taps
  * @param {number} [maxGapMs]
  * @returns {number[]}
  */
-export function trimStaleTaps(taps, maxGapMs = 2500) {
+export function trimStaleTaps(taps, maxGapMs = DEFAULT_MAX_TAP_GAP_MS) {
   if (!Array.isArray(taps) || taps.length === 0 || !Number.isFinite(maxGapMs) || maxGapMs <= 0) return [];
   if (!Number.isFinite(taps[taps.length - 1])) return [];
   // 從最新點拍往回找，只要間隔超過停頓門檻或出現時間倒流／無效值就截斷，避免前一段休息把中位數拉慢。
@@ -56,7 +58,7 @@ export function trimStaleTaps(taps, maxGapMs = 2500) {
  * @param {number} [maxGapMs]
  * @returns {number | null}
  */
-export function tapTempo(taps, maxGapMs = 2500) {
+export function tapTempo(taps, maxGapMs = DEFAULT_MAX_TAP_GAP_MS) {
   const recent = trimStaleTaps(taps, maxGapMs);
   if (recent.length < 3) return null;
   const intervals = recent.slice(1).map((n, i) => n - recent[i]).sort((a, b) => a - b);
