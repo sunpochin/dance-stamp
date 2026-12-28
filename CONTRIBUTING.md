@@ -21,7 +21,7 @@ Thank you for helping improve Dance Stamp! Most core modules are pure JavaScript
    bun run dev
    ```
 
-> **Note**: `bun run check` enforces the pinned Bun version in `.bun-version`, checks harness manifest hashes (`vendor/` is locked), scans all tracked files for leaked personal data (`scripts/check-public.ts`), runs all unit tests, runs `tsc` (`tsconfig.json` & `tsconfig.sw.json`), runs Biome lint (`--error-on-warnings`), and builds `dist/web/`.
+> **Note**: `bun run check` enforces the pinned Bun version in `.bun-version`, checks harness manifest hashes (`vendor/` is locked), scans all tracked files for leaked personal data (`scripts/check-public.ts`), runs all unit tests, runs `tsc` (`tsconfig.json` & `tsconfig.sw.json`), runs Biome lint (`--error-on-warnings`), and builds `dist/web/`. On a fresh checkout without `.cache/mediapipe/efficientdet-lite0.tflite`, `bun run check` (`tests/unit/releasePackage.test.ts` and `scripts/build-web.ts`) downloads the pinned MediaPipe person-detection model into `.cache/mediapipe/` (requires network access on first run).
 
 ---
 

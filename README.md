@@ -18,9 +18,9 @@ Coverage reflects the latest **successful full measurement on `main`** across al
 
 ## What It Does
 
-1. **Practice & Compare Side-by-Side**: Pick a teacher demo and your own practice take, mark start/end frames, adjust speed (`0.5x`, `0.75x`, `1x`), mirror, A–B loop, fine-tune millisecond offset, and export a single combined VS MP4 with reference audio.
-2. **8-Count Beat Grid & Standalone Metronome**: Map source video timestamps to 8-counts ([`web/beats.js`](web/beats.js)), estimate tempo or tap-tempo ([`web/tempo.js`](web/tempo.js)), and practice with an audio-clock metronome ([`web/metronome.js`](web/metronome.js)).
-3. **Deterministic In-Browser Audio Sync DSP**: Pure Web Audio/FFT onset-envelope cross-correlation with fail-closed confidence guards (`ρ_max`, PSR, peak ratio) so low-confidence clips never silently overwrite manual alignment ([`web/audio-sync-dsp.js`](web/audio-sync-dsp.js)).
+1. **Practice & Compare Side-by-Side**: Pick a teacher demo and your own practice take, mark start/end frames, adjust speed (`0.5x`, `0.75x`, `1x`), mirror, fine-tune millisecond offset, and export a single combined VS video with reference audio (MP4 or browser-dependent WebM fallback; the Safari-compatible export path currently requests WebM).
+2. **8-Count Beat Grid & Standalone Metronome (Module / Deferred UI)**: Map source video timestamps to 8-counts ([`web/beats.js`](web/beats.js)), estimate tempo or tap-tempo ([`web/tempo.js`](web/tempo.js)), and practice with an audio-clock metronome ([`web/metronome.js`](web/metronome.js)). In the current Desktop Web preview, A–B loop and 8-count beat-grid controls reside inside the deferred/hidden practice panel and are unavailable in the UI.
+3. **Deterministic In-Browser Audio Sync DSP (Unintegrated Module)**: Pure Web Audio/FFT onset-envelope cross-correlation with fail-closed confidence guards (`ρ_max`, PSR, peak ratio) so low-confidence clips never silently overwrite manual alignment ([`web/audio-sync-dsp.js`](web/audio-sync-dsp.js) is currently an offline-tested DSP module not yet wired into `web/main.js` / the preview UI).
 4. **Local-First Privacy**: Videos, camera streams, and notes stay on your device by default — zero paid APIs, zero subscriptions, zero ads, and no automatic uploads. Optional Google Drive continuation/share-link engineering candidates exist (`docs/CLOUD_SYNC_SHARING.md`), requiring your own OAuth client and still awaiting real-device cloud verification.
 
 ## Quick Start (Bun `1.4.4`)
@@ -50,7 +50,7 @@ External contributions are very welcome! You do **not** need an iPhone, OAuth cr
 
 👉 Start with **[CONTRIBUTING.md](CONTRIBUTING.md)** and browse curated **[Good First Issues](https://github.com/sunpochin/dance-stamp/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22)** or **[Help Wanted Issues](https://github.com/sunpochin/dance-stamp/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22)**.
 
-> **Privacy rule**: Never upload private class videos, real personal names, emails, or credentials to issues, PRs, or tests. Always use synthetic clips/fixtures (`scripts/check-public.ts` enforces this in CI).
+> **Privacy rule**: Never upload private class videos, real personal names, emails, or credentials to issues, PRs, or tests. Always use synthetic clips/fixtures (`scripts/check-public.ts` runs pattern-based checks on Git-tracked files in CI, not issue/PR attachments, and cannot verify that media clips are synthetic or catch every personal name—review all files and attachments manually before uploading).
 
 ## Documentation Map
 
