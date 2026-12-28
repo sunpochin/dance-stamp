@@ -112,6 +112,14 @@ export interface Elements {
   "open-library": HTMLButtonElement;
   "select-video": HTMLButtonElement;
   "select-self-video": HTMLButtonElement;
+  "open-cloud": HTMLButtonElement;
+  "try-demo": HTMLButtonElement;
+  "clear-demo": HTMLButtonElement;
+  "demo-strip": HTMLElement;
+  "demo-summary": HTMLParagraphElement;
+  "demo-markers": HTMLDivElement;
+  "demo-align": HTMLButtonElement;
+  "demo-loop": HTMLButtonElement;
   "reference-picker": HTMLDetailsElement;
   "self-picker": HTMLDetailsElement;
   "reference-selection": HTMLSpanElement;

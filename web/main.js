@@ -1,7 +1,8 @@
 /* 檔案用途：串起 M0 選片、相機、校正與單一 VS 成檔。所在層：獨立 Web 原型。主要關聯：timeline.js、recorder.js、MEDIA_PROBE.md。 */
 import { comparison, positions, contain, validateMarkerRange, captureDuration, MAX_COMPARISON_MS, advanceCaptureBudget } from './timeline.js';
 import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record, extension, cameraError } from './recorder.js';
-import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory } from './library.js';
+import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory, newLibrary } from './library.js';
+import { DEMO_IDS, DEMO_SPEC, buildDemoLibrary, guardDemoActivation, hasUserData, isDemoId, synthesizeDemoPair } from './demo-synth.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
@@ -75,6 +76,10 @@ let markerVideoId;
 let moveEditingId, moveDirty = false;
 let metadataVideoId;
 let beatEditorVideoId, beatDirty = false;
+// 內建範例採記憶體沙盒模式，絕不寫入 IndexedDB，避免覆蓋或汙染使用者既有筆記與媒體。
+let demoActive = false;
+/** @type {import('./types').LibraryState | null} */
+let savedUserState = null;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
 
@@ -184,6 +189,14 @@ function updateControls() {
   // 錄製後固定來源區間與速度，避免調校時悄悄改變自拍的時間意義。
   for (const id of /** @type {const} */ (['start', 'end', 'rate'])) $(id).disabled = !!selfDurationMs && !existingMode;
   $('practice').disabled = !currentVideoId || !!active;
+  $('try-demo').disabled = !!active || storageUnconfirmed();
+  $('clear-demo').hidden = !demoActive;
+  $('clear-demo').disabled = !!active;
+  $('demo-strip').hidden = !demoActive;
+  $('demo-align').disabled = !demoActive || !!active;
+  $('demo-loop').disabled = !demoActive || !!active;
+  // 範例模式暫停雲端與寫庫操作，避免把合成示範混入個人雲端或覆蓋既有資料。
+  $('open-cloud').disabled = !!active || demoActive || storageUnconfirmed();
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = !!active;
   if (storageUnconfirmed()) {
     // 停止接受可能改寫或換掉當次影片的操作；原生下載連結及救援備份在 fieldset 外，仍可使用。
@@ -525,8 +538,12 @@ $('existing-mode').addEventListener('click', () => {
 $('select-video').addEventListener('click', () => $('reference-file').click());
 $('select-self-video').addEventListener('click', () => $('self-file').click());
 $('reference-file').addEventListener('change', () => operation(async signal => {
+  if (!$('reference-file').files?.[0]) return;
   if (keepMarkerDraft()) { $('reference-file').value = ''; return; }
-  if (takeBlob && !pendingLinkId && !confirm(comparisonOnly ? '更換示範影片前，請先下載目前的 VS。確定更換？' : '更換示範前，請先下載自拍與 VS。確定改選？')) { $('reference-file').value = ''; return; }
+  if (demoActive) {
+    // 使用者改選自己影片時先安全退出範例沙盒，確保真實檔案只存入真正的本機筆記庫。
+    await exitDemoMode();
+  } else if (takeBlob && !pendingLinkId && !confirm(comparisonOnly ? '更換示範影片前，請先下載目前的 VS。確定更換？' : '更換示範前，請先下載自拍與 VS。確定改選？')) { $('reference-file').value = ''; return; }
   releaseCamera();
   const videoId = crypto.randomUUID(), assetId = crypto.randomUUID();
   const selected = await chooseFile($('reference-file'), reference, 'reference', signal, async candidate => {
@@ -555,6 +572,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   status(`示範影片已載入：${reference.videoWidth}×${reference.videoHeight}，${(selected.duration / 1000).toFixed(1)} 秒。請選右邊練習影片，對齊同一個動作。`);
 }));
 $('self-file').addEventListener('change', () => operation(async signal => {
+  if (demoActive) { $('self-file').value = ''; throw new Error('目前為內建範例模式；請先按「清除範例」並選取自己的示範影片。'); }
   if (!referenceDurationMs || !currentVideoId) throw new Error('請先載入並連結示範影片。');
   if (takeBlob && !pendingTakeId && !confirm(comparisonOnly ? '確定更換練習影片？已匯出的 VS 仍會保留。' : '請先下載上一段自拍。確定載入另一段？')) { $('self-file').value = ''; return; }
   releaseCamera();
@@ -893,8 +911,12 @@ $('export').addEventListener('click', () => operation(async signal => {
     output.pause(); output.src = urls.get('output-download'); output.hidden = false;
     $('share').disabled = false;
     try {
-      await persistExport(blob, diagnostics.export.decodedDurationMs, presentation);
-      status('VS 影片已成檔並保存在此瀏覽器。請下載，離開本站後重新播放驗證。');
+      if (demoActive) {
+        status('範例 VS 影片已合成，可用下方連結播放與下載（範例模式不寫入本機資料庫，以免覆蓋既有資料）。');
+      } else {
+        await persistExport(blob, diagnostics.export.decodedDurationMs, presentation);
+        status('VS 影片已成檔並保存在此瀏覽器。請下載，離開本站後重新播放驗證。');
+      }
     } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught));
       if (storageUnconfirmed()) $('output-status').textContent = 'VS 已成檔可下載；這次保存狀態未確認。';
       status(storageUnconfirmed() ? `VS 已成檔可下載。${storageUnconfirmedMessage}` : `VS 已成檔但無法保存到此瀏覽器：${error.message} 請立即下載；原片仍保留。`);
@@ -993,6 +1015,13 @@ for (const id of /** @type {const} */ (['beat-save', 'beat-clear'])) $(id).addEv
 // UI 入口明確傳自己的 signal；不能借用 active，否則停止會連帶取消錄影保全或別次比較佇列。
 async function saveData(change, mediaChange, signal) {
   const next = structuredClone(state.data); change(next); validateBackup(next);
+  if (demoActive) {
+    // 範例模式只更新記憶體沙盒，不觸碰 IndexedDB，從根本阻斷覆蓋使用者資料的可能。
+    state = { revision: state.revision + 1, data: next };
+    $('storage-status').textContent = '內建範例模式：變更僅留於本次預覽，不會寫入本機資料庫。';
+    renderLibrary();
+    return;
+  }
   state = await writeLibrary(next, state.revision, mediaChange, signal);
   $('storage-status').textContent = '已保存在此瀏覽器。JSON 備份及影片請另行下載。';
   renderLibrary();
@@ -1121,7 +1150,10 @@ function clearDeletedPlayer(id, keys) {
   const video = $(id); video.pause(); video.removeAttribute('src'); video.load();
   for (const key of keys) { const url = urls.get(key); if (url) URL.revokeObjectURL(url); urls.delete(key); }
 }
-$('delete-video').addEventListener('click', () => operation(() => showDelete('video', $('library').value)));
+$('delete-video').addEventListener('click', () => operation(() => {
+  if (demoActive) throw new Error('範例資料未寫入本機資料庫，請直接使用上方「清除範例」。');
+  return showDelete('video', $('library').value);
+}));
 $('delete-cancel').addEventListener('click', () => { closeDeleteDialog(); status('已取消移除，原資料保留。'); });
 $('delete-dialog').addEventListener('cancel', () => { closeDeleteDialog(); status('已取消移除，原資料保留。'); });
 $('delete-confirm').addEventListener('click', () => operation(async signal => {
@@ -1473,6 +1505,7 @@ $('confirm-link').addEventListener('click', () => operation(async signal => {
   status(referenceDurationMs < requireCurrentVideo().durationMs ? '影片已連結；此檔較短，超界標記保留並需要修復。' : '影片已連結，筆記與配方保持原有時間。');
 }));
 $('copy-reference').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('範例模式不會將合成示範片寫入本機資料庫；請先按「清除範例」。');
   if (!currentReferenceFile) throw new Error('請先連結示範影片。');
   if (currentReferenceFile.size > 200 * 1024 * 1024) throw new Error('副本初期限制 200 MiB；仍可選片練習並保存筆記。');
   const asset = state.data.assets.find(a => a.videoId === currentVideoId && a.kind === 'reference');
@@ -1552,12 +1585,16 @@ function downloadBackup() {
   status(storageUnconfirmed() ? '已交給瀏覽器另存本頁最後確認的筆記；不含未保存的表單草稿或影片。請確認下載完成，並另存原片與 VS。' : '筆記與配方備份已下載，不含影片。請另存示範、自拍與 VS。');
 }
 // 救援備份只讀記憶體，刻意繞過已封鎖的操作佇列；不把未確認的交易結果合進備份。
-$('backup').addEventListener('click', () => { if (storageUnconfirmed()) downloadBackup(); else operation(async () => downloadBackup()); });
+$('backup').addEventListener('click', () => {
+  if (demoActive) { status('目前為內建範例模式；為避免範例紀錄混入個人備份，請先按「清除範例」再下載筆記備份。'); return; }
+  if (storageUnconfirmed()) downloadBackup(); else operation(async () => downloadBackup());
+});
 $('storage-backup').addEventListener('click', downloadBackup);
 $('storage-reopen').addEventListener('click', () => {
   if (confirm('請先確認筆記、原片與 VS 已下載完成。未保存的表單草稿不會自動帶回。要重新開啟同一頁讀回保存結果嗎？')) location.reload();
 });
 $('share-notes').addEventListener('click', () => operation(async () => {
+  if (demoActive) { status('目前為內建範例模式，請先按「清除範例」再分享個人筆記。'); return; }
   if (keepMarkerDraft()) return;
   invalidateShare(); $('share-items').replaceChildren();
   for (const input of $('share-fields').querySelectorAll('input')) input.checked = false;
@@ -1618,6 +1655,7 @@ $('share-system').addEventListener('click', async () => {
 $('share-cancel').addEventListener('click', closeShareDialog);
 $('share-dialog').addEventListener('cancel', e => { e.preventDefault(); closeShareDialog(); });
 $('restore').addEventListener('change', () => operation(async signal => {
+  if (demoActive) { $('restore').value = ''; throw new Error('目前為內建範例模式，請先按「清除範例」再匯入個人備份。'); }
   const file = $('restore').files?.[0]; $('restore').value = ''; if (!file) return;
   if (file.size > 10 * 1024 * 1024) throw new Error('備份超過 10 MiB。');
   releaseCamera();
@@ -1692,7 +1730,7 @@ function clearPracticeWatch() {
 }
 function stopPractice() {
   looping = false; practiceStarting = false; clearPracticeWatch(); practiceController?.abort(); practiceController = null; practiceSeek = null;
-  reference.pause(); $('loop').textContent = '開始 A–B 循環'; updateStopControl();
+  reference.pause(); $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍'; updateStopControl();
 }
 function applyPracticeSettings() {
   const rate = Number($('practice-rate').value);
@@ -1773,18 +1811,19 @@ reference.addEventListener('seeking', () => {
 });
 $('set-a').addEventListener('click', () => { if (!active && !selfDurationMs) $('start').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 A。'); });
 $('set-b').addEventListener('click', () => { if (!active && !selfDurationMs) $('end').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 B。'); });
-$('loop').addEventListener('click', async () => {
+async function toggleLoop() {
   if (active) return;
   if (looping) { stopPractice(); return; }
   clearPracticeWatch(); practiceController?.abort();
   const controller = new AbortController(); practiceController = controller;
-  looping = true; $('loop').textContent = '停止 A–B 循環';
+  looping = true; $('loop').textContent = '停止 A–B 循環'; $('demo-loop').textContent = '停止 A–B 循環';
   try { await playLoopFromA(controller); if (controller === practiceController) status('A–B 循環練習中。'); }
   catch (caught) {
     if (controller !== practiceController) return;
     const error = caught instanceof Error ? caught : new Error(String(caught)); stopPractice(); if (error.name !== 'AbortError') status(error.message);
   }
-});
+}
+$('loop').addEventListener('click', toggleLoop);
 for (const video of [reference, self, output]) video.addEventListener('error', () => {
   if (active) return;
   stop(); status('播放中斷，這個影片內容或格式無法繼續解碼。筆記與原片保留，可重新選片。');
@@ -1850,6 +1889,7 @@ for (const el of $('offset-controls').querySelectorAll('button')) el.addEventLis
   $('offset').value = String((Math.round(Number($('offset').value) * 1000) + Number(el.dataset.offset)) / 1000);
 }));
 $('copy-self').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('範例模式不會將合成練習片寫入本機資料庫；請先按「清除範例」。');
   const take = state.data.takes.find(t => t.id === activeTakeId), blob = takeBlob;
   if (!take || !blob) throw new Error('請先選取並連結我的影片。');
   if (blob.size > 200 * 1024 * 1024) throw new Error('副本初期限制 200 MiB；仍可當次比較，原片請自行保存。');
@@ -1876,6 +1916,7 @@ const cloud = createCloudUI({
   },
   planImport: (data, signal) => planBackupImport(state.data, data, signal),
   applyImport: async (plan, revision, media, signal) => {
+    if (demoActive) throw new Error('目前為內建範例模式，請先按「清除範例」再從雲端接續。');
     for (const { id } of media) Object.assign(plan.data.assets.find(a => a.id === id), { state: 'ready', storageKind: 'indexeddb' });
     state = await writeLibrary(plan.data, revision, media, signal); renderLibrary();
   },
@@ -1903,6 +1944,209 @@ const cloud = createCloudUI({
     } finally { video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
   },
 });
+function renderDemoMarkers() {
+  const container = $('demo-markers');
+  container.replaceChildren();
+  for (const marker of state.data.markers.filter(m => m.videoId === DEMO_IDS.videoId).sort((a, b) => a.startMs - b.startMs)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = `${(marker.startMs / 1000).toFixed(2)}s${marker.endMs === undefined ? '' : `–${(marker.endMs / 1000).toFixed(2)}s`} · ${marker.title}`;
+    btn.addEventListener('click', () => operation(async signal => {
+      if (!demoActive || !referenceDurationMs) return;
+      if (marker.endMs !== undefined) {
+        $('start').value = String(marker.startMs / 1000);
+        $('end').value = String(Math.min(marker.endMs, referenceDurationMs) / 1000);
+        $('scrub').value = '0';
+        await saveCurrentRecipe(recipe(), signal);
+        await align(recipe(), 0, signal);
+        updateIntersection();
+      } else {
+        await seek(reference, marker.startMs / 1000, signal);
+        updateSourceTimelines();
+      }
+      status(`${marker.title}：${marker.note}`);
+    }));
+    container.append(btn);
+  }
+}
+
+async function exitDemoMode(message) {
+  stopPractice();
+  releaseCamera();
+  clearMarkerEditor();
+  // 只清除範例自己的 session 媒體與物件網址，絕不觸碰或刪除 IndexedDB 的任何資料。
+  for (const id of [...sessionMedia.keys()]) if (isDemoId(id)) sessionMedia.delete(id);
+  clearDeletedPlayer('reference', ['reference', 'reference-download']);
+  clearDeletedPlayer('self', ['self', 'take-download']);
+  clearDeletedPlayer('output', ['output-download']);
+  $('reference-download').hidden = true;
+  $('take-download').hidden = true;
+  $('output-download').hidden = true;
+  output.hidden = true;
+  $('share').disabled = true;
+  $('output-status').textContent = '';
+  $('demo-markers').replaceChildren();
+  demoActive = false;
+  existingMode = false;
+  currentVideoId = null;
+  pendingLinkId = null;
+  pendingTakeId = null;
+  activeTakeId = null;
+  referenceDurationMs = 0;
+  selfDurationMs = 0;
+  currentReferenceFile = null;
+  takeBlob = null;
+  outputBlob = null;
+  outputAssetId = null;
+  outputRecipe = undefined;
+  overlaySources = '';
+  $('confirm-link').hidden = true;
+  $('confirm-take').hidden = true;
+  $('video-title').value = '';
+  $('try-demo').textContent = '試用內建範例（免上傳）';
+  // 重新讀回真實本機資料庫（若暫時無法讀取則退回進入範例前保留的記憶體快照），確保使用者資料零損失。
+  const fallback = savedUserState || { revision: 0, data: newLibrary() };
+  state = storageUnconfirmed() ? fallback : await readLibrary().catch(() => fallback);
+  savedUserState = null;
+  $('storage-status').textContent = `此瀏覽器有 ${state.data.videos.length} 份影片筆記。`;
+  renderLibrary();
+  updateControls();
+  if (message) status(message);
+}
+
+$('try-demo').addEventListener('click', () => operation(async signal => {
+  const hasRealSession = !demoActive && !!(currentReferenceFile || takeBlob || pendingLinkId || pendingTakeId);
+  const currentMeta = state?.data.videos.find(value => value.id === currentVideoId);
+  const metadataDirty = !!(currentMeta && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (currentMeta[field] || '')));
+  const confirmed = hasRealSession
+    ? confirm('載入內建範例會暫時切換目前的預覽畫面；已保存的本機筆記不會被覆蓋或刪除。確定切換？')
+    : true;
+  const guard = guardDemoActivation({
+    busy: false,
+    hasCamera: !!camera,
+    storageBlocked: storageUnconfirmed(),
+    hasDrafts: beatDirty || moveDirty || metadataDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open,
+    hasSessionMedia: hasRealSession,
+    userConfirmedReplace: confirmed,
+  });
+  if (!guard.ok) { status(guard.reason); return; }
+
+  const userSnapshot = demoActive && savedUserState ? savedUserState : state;
+  const existingUserNotes = hasUserData(userSnapshot.data);
+  status('正在瀏覽器內即時合成示範雙片與 Salsa 8 拍鼓點（免上傳）…');
+  const demo = await synthesizeDemoPair({ signal });
+  signal.throwIfAborted();
+
+  // 保留舊示範網址，若右片解碼失敗或中途取消則還原，不讓畫面停在半切換狀態。
+  const prevRefUrl = urls.get('reference');
+  const prevRefTime = reference.currentTime;
+  const refDuration = await loadCandidate(demo.referenceFile, reference, 'reference', signal);
+  let selfDuration;
+  try {
+    selfDuration = await loadCandidate(demo.selfFile, self, 'self', signal);
+    signal.throwIfAborted();
+  } catch (error) {
+    if (prevRefUrl) {
+      await load(reference, prevRefUrl).then(dur => seek(reference, Math.min(prevRefTime, dur / 1000))).catch(() => {});
+      const demoRefUrl = urls.get('reference');
+      if (demoRefUrl && demoRefUrl !== prevRefUrl) URL.revokeObjectURL(demoRefUrl);
+      urls.set('reference', prevRefUrl);
+    } else {
+      const demoRefUrl = urls.get('reference');
+      if (demoRefUrl) URL.revokeObjectURL(demoRefUrl);
+      urls.delete('reference');
+      reference.removeAttribute('src');
+      reference.load();
+    }
+    throw error;
+  }
+
+  const demoLibrary = buildDemoLibrary({
+    referenceByteLength: demo.referenceFile.size,
+    referenceMimeType: demo.referenceFile.type || 'video/webm',
+    referenceDurationMs: refDuration,
+    selfByteLength: demo.selfFile.size,
+    selfMimeType: demo.selfFile.type || 'video/webm',
+    selfDurationMs: selfDuration,
+  });
+
+  savedUserState = userSnapshot;
+  demoActive = true;
+  existingMode = true;
+  currentVideoId = DEMO_IDS.videoId;
+  activeTakeId = DEMO_IDS.takeId;
+  pendingLinkId = null;
+  pendingTakeId = null;
+  $('confirm-link').hidden = true;
+  $('confirm-take').hidden = true;
+  referenceDurationMs = refDuration;
+  selfDurationMs = selfDuration;
+  currentReferenceFile = demo.referenceFile;
+  takeBlob = demo.selfFile;
+  outputBlob = null;
+  outputAssetId = null;
+  outputRecipe = undefined;
+  output.pause();
+  output.removeAttribute('src');
+  output.load();
+  output.hidden = true;
+  $('output-download').hidden = true;
+  $('output-status').textContent = '';
+  $('share').disabled = true;
+  self.muted = true;
+  sessionMedia.set(DEMO_IDS.referenceAssetId, demo.referenceFile);
+  sessionMedia.set(DEMO_IDS.selfAssetId, demo.selfFile);
+  state = { revision: 1, data: demoLibrary };
+
+  $('start').value = '0';
+  $('end').value = String(refDuration / 1000);
+  $('offset').value = '0';
+  $('rate').value = '1';
+  $('scrub').value = '0';
+  $('reference-mirror').checked = false;
+  $('self-mirror').checked = false;
+  $('reference-selection').textContent = '內建示範（幾何舞者）';
+  $('reference-selection').dataset.source = reference.getAttribute('src') || '';
+  $('reference-picker').open = false;
+  $('self-selection').textContent = '內建練習（+0.250s 偏移）';
+  $('self-selection').dataset.source = self.getAttribute('src') || '';
+  $('self-picker').open = false;
+  $('video-title').value = demoLibrary.videos[0].title;
+  $('try-demo').textContent = '重新合成範例';
+  $('demo-summary').textContent = `已於本機合成雙片（${demo.elapsedMs} ms · ${demo.engine === 'webcodecs-webm' ? 'WebCodecs VP8/Opus' : 'MediaRecorder'}），無外部下載、無真人影像。${existingUserNotes ? `您的 ${userSnapshot.data.videos.length} 份既有筆記已安全隔離保留。` : '按「清除範例」即可隨時回復空白狀態。'} 範例期間暫停備份、還原與雲端。`;
+  $('storage-status').textContent = '內建範例模式：不寫入本機資料庫，既有資料完全保留。';
+
+  download('reference-download', demo.referenceFile, 'dance-demo-reference');
+  download('take-download', demo.selfFile, 'dance-demo-self');
+  updateAudioStatus();
+  renderDemoMarkers();
+  renderLibrary();
+  updateControls();
+  updateIntersection();
+  draw(recipe());
+  status(`內建範例已就緒（${demo.elapsedMs} ms 本機合成）。可直接播放並排、疊影、變速、A–B 循環或匯出 VS！${existingUserNotes ? '既有本機筆記已保留。' : ''}`);
+}));
+
+$('clear-demo').addEventListener('click', () => operation(async () => {
+  await exitDemoMode('已清除內建範例；您的既有本機筆記與媒體完全保留。');
+}));
+
+$('demo-align').addEventListener('click', () => {
+  if (!demoActive || active) return;
+  changeComparison(() => { $('offset').value = String(DEMO_SPEC.practiceOffsetMs / 1000); });
+  status('已套用 +0.250 秒偏移，練習片與示範片第 1 拍對齊；可播放並排或疊影確認鼓點同步。');
+});
+
+$('demo-loop').addEventListener('click', async () => {
+  if (!demoActive || active) return;
+  if (looping) { stopPractice(); status('已停止 A–B 循環。'); return; }
+  // 先將片段設為第 1 組八拍，再重用既有的唯一 A–B 循環控制流程。
+  $('start').value = '0';
+  $('end').value = String(Math.min(3, referenceDurationMs / 1000));
+  updateIntersection();
+  await toggleLoop();
+});
+
 ready = (async () => {
   state = await readLibrary(); validateBackup(state.data);
   // 不自動改寫其他分頁可能仍在錄製的 take；恢復操作會先取得該 take 的互斥鎖。
