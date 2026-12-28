@@ -15,6 +15,34 @@ export function beatPosition(grid, sourceMs) {
   const index = Math.floor((sourceMs - grid.firstBeatMs) * grid.bpm / 60_000 + 1e-9);
   return { eight: Math.floor(index / 8) + 1, beat: index % 8 + 1 };
 }
+/**
+ * 由八拍位置反推原片時間戳（毫秒），作為 beatPosition 的精確反函數；輸入無效或超出片長時回傳 null。
+ * @param {import('./types').BeatGrid | undefined} grid
+ * @param {number} eight
+ * @param {number} beat
+ * @param {number} [durationMs]
+ * @returns {number | null}
+ */
+export function beatTimestampMs(grid, eight, beat, durationMs) {
+  if (!grid || typeof grid !== 'object' || typeof grid.bpm !== 'number' || !Number.isFinite(grid.bpm) || grid.bpm < 20 || grid.bpm > 300
+    || typeof grid.firstBeatMs !== 'number' || !Number.isFinite(grid.firstBeatMs) || grid.firstBeatMs < 0) return null;
+  if (!Number.isSafeInteger(eight) || eight < 1 || !Number.isSafeInteger(beat) || beat < 1 || beat > 8) return null;
+  const index = (eight - 1) * 8 + (beat - 1);
+  const sourceMs = grid.firstBeatMs + index * 60_000 / grid.bpm;
+  // 片長邊界與 validateBeatGrid 一致採用半開區間 [0, durationMs)，剛好等於片尾時已無下一拍可跳轉。
+  if (durationMs !== undefined && (!Number.isFinite(durationMs) || durationMs <= 0 || sourceMs >= durationMs)) return null;
+  return sourceMs;
+}
+/**
+ * 將八拍位置格式化為精簡標記（例如 `8×2 · 5`）；當位置為 null 或欄位無效時安全回傳 null。
+ * @param {{ eight: number, beat: number } | null | undefined} position
+ * @returns {string | null}
+ */
+export function formatBeatLabel(position) {
+  if (!position || typeof position !== 'object' || !Number.isSafeInteger(position.eight) || position.eight < 1
+    || !Number.isSafeInteger(position.beat) || position.beat < 1 || position.beat > 8) return null;
+  return `8×${position.eight} · ${position.beat}`;
+}
 /** @param {import('./types').BeatGrid} grid @param {number} rate */
 export function countInPlan(grid, rate) {
   if (![0.5, 0.75, 1].includes(rate) || ![4, 8].includes(grid.countInBeats)) throw new Error('請先保存拍數倒數及有效錄影速度。');
