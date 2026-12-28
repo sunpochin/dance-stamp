@@ -30,10 +30,36 @@ export function estimateTempo(envelope, hz = 100) {
   if (!best) return null;
   return { bpm: best.bpm, confidence: best.correlation >= 0.65 ? '較穩定' : '需聽原聲確認', candidates: candidates.filter(n => Math.abs(n.bpm - best.bpm) > 3).slice(0, 3).map(n => n.bpm) };
 }
-/** @param {number[]} taps */
-export function tapTempo(taps) {
-  if (taps.length < 3) return null;
-  const intervals = taps.slice(1).map((n, i) => n - taps[i]).sort((a, b) => a - b);
+/**
+ * 捨棄長停頓（超過 maxGapMs）之前的舊點拍，只保留最後一段連續點拍序列。
+ * @param {number[]} taps
+ * @param {number} [maxGapMs]
+ * @returns {number[]}
+ */
+export function trimStaleTaps(taps, maxGapMs = 2500) {
+  if (!Array.isArray(taps) || taps.length === 0 || !Number.isFinite(maxGapMs) || maxGapMs <= 0) return [];
+  if (!Number.isFinite(taps[taps.length - 1])) return [];
+  // 從最新點拍往回找，只要間隔超過停頓門檻或出現時間倒流／無效值就截斷，避免前一段休息把中位數拉慢。
+  let start = 0;
+  for (let i = taps.length - 1; i > 0; i--) {
+    const gap = taps[i] - taps[i - 1];
+    if (!Number.isFinite(taps[i - 1]) || gap < 0 || gap > maxGapMs) {
+      start = i;
+      break;
+    }
+  }
+  return taps.slice(start);
+}
+/**
+ * 從連續點拍時間戳估算 BPM；停頓超過 maxGapMs 之前的舊點拍會先被捨棄。
+ * @param {number[]} taps
+ * @param {number} [maxGapMs]
+ * @returns {number | null}
+ */
+export function tapTempo(taps, maxGapMs = 2500) {
+  const recent = trimStaleTaps(taps, maxGapMs);
+  if (recent.length < 3) return null;
+  const intervals = recent.slice(1).map((n, i) => n - recent[i]).sort((a, b) => a - b);
   const median = intervals[Math.floor(intervals.length / 2)];
   const steady = intervals.filter(n => Math.abs(n - median) < median * 0.25);
   const bpm = 60000 / (steady.reduce((a, b) => a + b, 0) / steady.length);

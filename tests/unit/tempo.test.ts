@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test'
 import { runInNewContext } from 'node:vm'
 import { sourceForVm, vmCoverageContext } from '../app-coverage/instrument'
-import { estimateTempo, tapTempo } from '../../web/tempo.js'
+import { estimateTempo, tapTempo, trimStaleTaps } from '../../web/tempo.js'
 function counting(bpm: number) {
   // 合成每個數字的音量輪廓，含輕微音節和不等音量；不含真人聲音。
   return Array.from({ length: 2000 }, (_, i) => {
@@ -30,6 +30,25 @@ test('點拍需要三次，排除一次誤觸並保留小數速度', () => {
   expect(tapTempo([0, 60000 / 137.5, 120000 / 137.5])).toBe(137.5)
   expect(tapTempo([0, 0, 0])).toBeNull()
   expect(tapTempo([0, 100, 200])).toBeNull()
+})
+test('長停頓後自動捨棄過期點拍並只保留最新一段；停頓後不足三次或無效門檻回傳 null', () => {
+  // 前一段 60 BPM（間隔 1000ms）停頓 4 秒後改打 120 BPM（間隔 500ms），不能被舊段落與長停頓拉慢。
+  expect(trimStaleTaps([0, 1000, 2000, 6000, 6500, 7000])).toEqual([6000, 6500, 7000])
+  expect(tapTempo([0, 1000, 2000, 6000, 6500, 7000])).toBe(120)
+  // 恰好等於預設門檻 2500ms 仍算連續；超過 2500ms 才重設，且重設後僅兩次點拍須回傳 null。
+  expect(trimStaleTaps([0, 2500, 3000])).toEqual([0, 2500, 3000])
+  expect(trimStaleTaps([0, 500, 1000, 3501, 4001])).toEqual([3501, 4001])
+  expect(tapTempo([0, 500, 1000, 3501, 4001])).toBeNull()
+  // 可自訂更寬鬆的 maxGapMs 以支援 20 BPM（間隔 3000ms）；時間倒流亦從新起點重算。
+  expect(tapTempo([0, 3000, 6000], 4000)).toBe(20)
+  expect(trimStaleTaps([1000, 1500, 200, 700, 1200])).toEqual([200, 700, 1200])
+  // 無效 maxGapMs 或非有限時間戳一律安全回傳空陣列與 null，不猜測預設值。
+  for (const invalidGap of [0, -100, NaN, Infinity, -Infinity]) {
+    expect(trimStaleTaps([0, 500, 1000], invalidGap)).toEqual([])
+    expect(tapTempo([0, 500, 1000], invalidGap)).toBeNull()
+  }
+  expect(trimStaleTaps([])).toEqual([])
+  expect(trimStaleTaps([0, 500, NaN])).toEqual([])
 })
 
 
