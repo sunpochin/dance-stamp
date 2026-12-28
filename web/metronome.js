@@ -1,5 +1,6 @@
 /* 檔案用途：本機片段分析與可停止的獨立節拍器。所在層：Web 控制器。主要關聯：tempo.js、tempo-worklet.js、metronome.html。 */
 import { estimateTempo, tapTempo } from './tempo.js';
+import { resolveMetronomeShortcut } from './metronome-shortcuts.js';
 /** @template {HTMLElement} T @param {string} id @returns {T} */
 const element = id => /** @type {T} */ (document.getElementById(id));
 const bpmInput = /** @type {HTMLInputElement} */ (element('bpm'));
@@ -92,9 +93,16 @@ element('reset-taps').addEventListener('click', () => { taps = []; say('tap-stat
 toggle.addEventListener('click', () => { if (running || starting) stop(); else void start(); });
 meter.addEventListener('change', () => { drawDots(); if (running) { stop(); void start(); } });
 document.addEventListener('keydown', event => {
-  if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLAnchorElement || event.target === source) return;
-  if (event.code === 'Space' && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); toggle.click(); }
-  if (event.key.toLowerCase() === 't') { event.preventDefault(); tap(); }
+  const action = resolveMetronomeShortcut(event);
+  if (!action) return;
+  event.preventDefault();
+  if (action.type === 'toggle') toggle.click();
+  else if (action.type === 'tap') tap();
+  else if (action.type === 'adjustBpm') {
+    // 停止狀態下也更新狀態文字，讓鍵盤與螢幕閱讀器使用者都能立即收到新速度回饋。
+    const nextBpm = Math.max(20, Math.min(300, Math.round((bpm + action.delta) * 10) / 10));
+    if (setTempo(nextBpm) && !running && !starting) say('play-status', `目前速度：${bpm} BPM。`);
+  }
 });
 function cancelAnalysis(message = '已取消分析，可重新選擇位置。') {
   generation++; ownSourceChanges = undefined;
