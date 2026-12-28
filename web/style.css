@@ -117,3 +117,12 @@ body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recov
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment-settings { display: none !important; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 差異熱點清單直接貼在共同時間線下方，讓點擊跳轉與重看維持同一操作距離。 */
+.diff-hotspots { margin: 16px 0 0; padding: 14px; border: 1px solid #455258; border-radius: 8px; background: #1b272c; }
+.diff-hotspots h3 { margin: 0 0 6px; font-size: .98rem; color: #b9f2c8; }
+.hotspot-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.hotspot-item { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; text-align: left; }
+.hotspot-item[aria-current="true"] { border-color: #b9f2c8; background: #1a3529; }
+.hotspot-time { color: #b9f2c8; font-weight: 650; font-variant-numeric: tabular-nums; }
+.hotspot-kind { font-size: .8rem; padding: 2px 8px; border: 1px solid #718087; border-radius: 999px; color: #e8f2ed; }
+.hotspot-summary { color: #f4f2ee; flex: 1 1 12rem; }

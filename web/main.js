@@ -8,6 +8,7 @@ import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
+import { createDiffHotspotsUI } from './diff-hotspots-ui.js';
 import { createCloudUI } from './cloud-ui.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
@@ -42,6 +43,22 @@ const following = createFollowUI({ reference, self }, {
     return side === 'reference' ? [first.referenceMs / 1000, last.referenceMs / 1000] : [first.selfMs / 1000, last.selfMs / 1000];
   },
   changed: () => { updateIntersection(); try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ } },
+});
+const diffHotspots = createDiffHotspotsUI({
+  videos: { reference, self },
+  sources: comparisonSources,
+  recipe,
+  track: side => following.track(side),
+  sourceKey: () => `${urls.get('reference') ?? ''}\n${urls.get('self') ?? ''}`,
+  signature: () => JSON.stringify({ ...recipe(), following: following.signature() }),
+  busy: () => !!active || storageUnconfirmed(),
+  operate: operation,
+  currentElapsedMs: () => Number($('scrub').value) * 1000,
+  seekTo: async (elapsedMs, signal) => {
+    $('scrub').value = String(elapsedMs / 1000);
+    await align(recipe(), elapsedMs, signal);
+  },
+  status,
 });
 let overlaySources = '';
 const overlayLayoutFields = /** @type {const} */ ([
@@ -205,6 +222,7 @@ function updateOverlayControls() {
     $(id).textContent = `${playing ? '暫停' : resumable ? '繼續' : '播放'}${label}`;
   }
   following.update(available);
+  diffHotspots.update(available);
   overlay.hidden = !available; $('overlay-empty').hidden = available;
   $('overlay-opacity').disabled = !available || !!active && !previewing;
   $('overlay-layout').disabled = $('overlay-opacity').disabled;

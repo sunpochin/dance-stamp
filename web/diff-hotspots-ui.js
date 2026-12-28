@@ -1,0 +1,261 @@
+/* 檔案用途：串接 Top-3 客觀動作差異熱點按鈕、本機動態輪廓取樣與點擊跳轉共同時間線。所在層：Web 介面。主要關聯：diff-hotspots.js、main.js、comparison-renderer.js。 */
+import { drawLayer } from './comparison-renderer.js';
+import {
+  computeGridLuma,
+  detectProfileDiffHotspots,
+  detectTrackDiffHotspots,
+  formatHotspotTime,
+  summarizeSilhouetteStep,
+  trackCoversRange,
+} from './diff-hotspots.js';
+import { seek } from './recorder.js';
+import { comparison, positions } from './timeline.js';
+
+const GRID_SIZE = 24;
+const MAX_PROFILE_SAMPLES = 120;
+const KIND_LABELS = /** @type {const} */ ({
+  timing_lag: '時間差',
+  limb_angle: '肢體角度',
+  center_height: '重心高低',
+  motion_energy: '動作幅度',
+  lateral_shift: '左右偏移',
+});
+
+/**
+ * @param {HTMLCanvasElement} probeCanvas
+ * @param {CanvasRenderingContext2D} probeContext
+ * @param {import('./comparison-renderer').Source} source
+ * @param {boolean} mirror
+ */
+function sampleLumaGrid(probeCanvas, probeContext, source, mirror) {
+  probeContext.fillStyle = '#000';
+  probeContext.fillRect(0, 0, probeCanvas.width, probeCanvas.height);
+  drawLayer(probeContext, source, probeCanvas.width, probeCanvas.height, mirror, { scale: 1, x: 0, y: 0 });
+  const data = probeContext.getImageData(0, 0, probeCanvas.width, probeCanvas.height).data;
+  return computeGridLuma(data, probeCanvas.width, probeCanvas.height);
+}
+
+/**
+ * @param {{
+ *   videos: { reference: HTMLVideoElement, self: HTMLVideoElement },
+ *   sources: () => import('./comparison-renderer').Sources,
+ *   recipe: () => import('./types').Comparison,
+ *   track: (side: 'reference' | 'self') => import('./follow').Track | null,
+ *   sourceKey: () => string,
+ *   signature: () => string,
+ *   busy: () => boolean,
+ *   operate: (task: (signal: AbortSignal) => Promise<void>) => Promise<void>,
+ *   seekTo: (elapsedMs: number, signal: AbortSignal) => Promise<void>,
+ *   currentElapsedMs: () => number,
+ *   status: (message: string) => void,
+ * }} options
+ */
+export function createDiffHotspotsUI(options) {
+  const rawButton = document.getElementById('diff-hotspots-analyze');
+  const rawNote = document.getElementById('diff-hotspots-status');
+  const rawList = document.getElementById('diff-hotspots-list');
+  if (!(rawButton instanceof HTMLButtonElement) || !(rawNote instanceof HTMLParagraphElement) || !(rawList instanceof HTMLOListElement)) {
+    throw new Error('缺少差異熱點必要控制。');
+  }
+  // 透過 instanceof 並賦值新常數，讓閉包函式保留型別縮窄且避免使用強制斷言。
+  const button = rawButton;
+  const note = rawNote;
+  const list = rawList;
+
+  /** @type {import('./diff-hotspots').DiffHotspot[]} */
+  let hotspots = [];
+  /** @type {import('./diff-hotspots').DiffHotspot[] | null} */
+  let renderedHotspots = null;
+  let lastSourceKey = '';
+  let lastSignature = '';
+  let lastMode = '';
+  let lastSampleCount = 0;
+  let activeHotspotId = '';
+
+  function renderList() {
+    const stale = !!lastSignature && lastSignature !== options.signature();
+    // 同一批熱點只更新禁用與目前選中狀態，避免重建 DOM 造成鍵盤焦點遺失。
+    if (renderedHotspots === hotspots) {
+      for (const node of list.querySelectorAll('button.hotspot-item')) {
+        if (!(node instanceof HTMLButtonElement)) continue;
+        node.disabled = options.busy();
+        if (node.dataset.hotspotId === activeHotspotId) node.setAttribute('aria-current', 'true');
+        else node.removeAttribute('aria-current');
+      }
+      list.hidden = hotspots.length === 0;
+      if (stale && hotspots.length) {
+        note.textContent = '比較設定已變動，以下為先前分析的時間點；請重新分析以對齊目前設定。';
+      }
+      return;
+    }
+    list.textContent = '';
+    for (const hotspot of hotspots) {
+      const item = document.createElement('li');
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      jump.className = 'hotspot-item';
+      jump.dataset.hotspotId = hotspot.id;
+      jump.disabled = options.busy();
+      if (hotspot.id === activeHotspotId) jump.setAttribute('aria-current', 'true');
+
+      const time = document.createElement('span');
+      time.className = 'hotspot-time';
+      time.textContent = formatHotspotTime(hotspot.timeMs);
+
+      const kind = document.createElement('span');
+      kind.className = 'hotspot-kind';
+      kind.textContent = KIND_LABELS[hotspot.kind] ?? '動作差異';
+
+      const summary = document.createElement('span');
+      summary.className = 'hotspot-summary';
+      summary.textContent = hotspot.summary;
+
+      jump.append(time, kind, summary);
+      jump.addEventListener('click', () => {
+        if (options.busy()) return;
+        options.operate(async signal => {
+          const range = comparison(options.recipe());
+          // 切換設定後仍保護跳轉邊界，避免點擊舊熱點觸發超出區間例外。
+          const targetMs = Math.max(0, Math.min(range.durationMs, hotspot.timeMs));
+          await options.seekTo(targetMs, signal);
+          activeHotspotId = hotspot.id;
+          renderList();
+          options.status(`已跳轉至差異熱點 ${formatHotspotTime(targetMs)}：${hotspot.summary}`);
+        });
+      });
+      item.append(jump);
+      list.append(item);
+    }
+    renderedHotspots = hotspots;
+    list.hidden = hotspots.length === 0;
+    if (stale && hotspots.length) {
+      note.textContent = '比較設定已變動，以下為先前分析的時間點；請重新分析以對齊目前設定。';
+    }
+  }
+
+  /** @param {boolean} available */
+  function update(available) {
+    const sourceKey = available ? options.sourceKey() : '';
+    if (sourceKey !== lastSourceKey) {
+      // 換片後舊時間點會指向錯誤影片，必須清空；同片微調則保留並標示過期。
+      lastSourceKey = sourceKey;
+      lastSignature = '';
+      lastMode = '';
+      lastSampleCount = 0;
+      activeHotspotId = '';
+      hotspots = [];
+      renderedHotspots = null;
+    }
+    button.disabled = !available || options.busy();
+    if (!available) {
+      note.textContent = '載入老師與自己的影片並確認共同區間後，就能找出最值得重看的 3 個動作差異時間點。只列出客觀差異，不打分數。';
+      list.hidden = true;
+      return;
+    }
+    renderList();
+    if (!lastSignature) {
+      note.textContent = '按下「找出 Top-3 差異熱點」，在本機分析並挑出最值得重看的 3 個時間點。只提供客觀物理差異，不打分數。';
+    }
+  }
+
+  /** @param {import('./types').Comparison} value @param {AbortSignal} signal */
+  async function analyzeByProfile(value, signal) {
+    const { durationMs } = comparison(value);
+    const stepMs = Math.max(200, Math.ceil(durationMs / MAX_PROFILE_SAMPLES));
+    const total = Math.floor(durationMs / stepMs) + 1;
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = GRID_SIZE;
+    probeCanvas.height = GRID_SIZE;
+    const probeContext = probeCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!probeContext) throw new Error('無法建立本機動態分析畫布。');
+
+    const previousElapsedMs = Math.max(0, Math.min(durationMs, options.currentElapsedMs()));
+    /** @type {import('./diff-hotspots').MotionProfileSample[]} */
+    const refProfile = [];
+    /** @type {import('./diff-hotspots').MotionProfileSample[]} */
+    const selfProfile = [];
+    /** @type {Float32Array | null} */
+    let prevRef = null;
+    /** @type {Float32Array | null} */
+    let prevSelf = null;
+
+    try {
+      options.videos.reference.pause();
+      options.videos.self.pause();
+      for (let i = 0; i < total; i++) {
+        signal.throwIfAborted();
+        const elapsedMs = Math.min(durationMs, i * stepMs);
+        const pos = positions(value, elapsedMs);
+        await Promise.all([
+          seek(options.videos.reference, pos.referenceMs / 1000, signal, false),
+          seek(options.videos.self, pos.selfMs / 1000, signal, false),
+        ]);
+        const currentSources = options.sources();
+        const refLuma = sampleLumaGrid(probeCanvas, probeContext, currentSources.reference, value.referenceMirror);
+        const selfLuma = sampleLumaGrid(probeCanvas, probeContext, currentSources.self, value.selfMirror);
+        if (prevRef && prevSelf) {
+          refProfile.push({ timeMs: elapsedMs, ...summarizeSilhouetteStep(prevRef, refLuma, GRID_SIZE, GRID_SIZE) });
+          selfProfile.push({ timeMs: elapsedMs, ...summarizeSilhouetteStep(prevSelf, selfLuma, GRID_SIZE, GRID_SIZE) });
+        }
+        prevRef = refLuma;
+        prevSelf = selfLuma;
+        note.textContent = `正在本機分析動作差異（${i + 1}/${total}）…影像不會離開裝置。`;
+      }
+      return {
+        results: detectProfileDiffHotspots(refProfile, selfProfile),
+        sampleCount: refProfile.length,
+      };
+    } finally {
+      // 只在未取消時回復原本預覽秒數，避免使用者按停止後又額外等待 seek。
+      if (!signal.aborted) {
+        try { await options.seekTo(previousElapsedMs, signal); } catch { /* 回復畫面失敗不覆蓋分析結果。 */ }
+      }
+    }
+  }
+
+  button.addEventListener('click', () => options.operate(async signal => {
+    const value = options.recipe();
+    const { durationMs } = comparison(value);
+    if (durationMs < 1500) throw new Error('共同比較長度需至少 1.5 秒，才能分析差異熱點。');
+    const first = positions(value, 0), last = positions(value, durationMs);
+    const refTrack = options.track('reference');
+    const selfTrack = options.track('self');
+    const useTracks = !!refTrack && !!selfTrack
+      && trackCoversRange(refTrack, first.referenceMs / 1000, last.referenceMs / 1000)
+      && trackCoversRange(selfTrack, first.selfMs / 1000, last.selfMs / 1000);
+
+    const snapshotSource = options.sourceKey();
+    const snapshotSignature = options.signature();
+    let results;
+    let sampleCount = 0;
+    let modeLabel = '';
+    if (useTracks && refTrack && selfTrack) {
+      results = detectTrackDiffHotspots(refTrack, selfTrack, value);
+      sampleCount = Math.floor(durationMs / 50) + 1;
+      modeLabel = '兩側人物跟隨軌跡';
+    } else {
+      const profileRun = await analyzeByProfile(value, signal);
+      results = profileRun.results;
+      sampleCount = profileRun.sampleCount;
+      modeLabel = '本機動態輪廓';
+    }
+    signal.throwIfAborted();
+    lastSourceKey = snapshotSource;
+    lastSignature = snapshotSignature;
+    lastMode = modeLabel;
+    lastSampleCount = sampleCount;
+    activeHotspotId = '';
+    hotspots = results;
+    renderList();
+
+    if (!hotspots.length) {
+      note.textContent = `已用${lastMode}分析（${lastSampleCount} 個取樣點）：目前門檻下未偵測到明顯客觀差異（不打分數）。`;
+      options.status('分析完成：未偵測到明顯客觀差異。');
+    } else {
+      note.textContent = `已用${lastMode}分析（${lastSampleCount} 個取樣點，影像未離機）：列出 ${hotspots.length} 個較明顯的客觀差異時間點（不打分數）。點任一項目即可跳到共同時間線重看。`;
+      options.status(`已找出 ${hotspots.length} 個客觀動作差異熱點，點擊項目可跳轉重看。`);
+    }
+  }));
+
+  return { update };
+}

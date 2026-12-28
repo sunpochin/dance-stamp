@@ -134,6 +134,13 @@
     <p class="hint" id="comparison-pitch-status">比較預覽與 VS 的聲音會隨速度變調，以維持聲畫同步。</p>
     <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status" type="range" min="0" max="1" value="0" step="0.01"></label>
     <p id="intersection">選好右邊練習影片後，這裡會顯示可比較的長度。</p>
+    <section class="diff-hotspots" aria-labelledby="diff-hotspots-title">
+      <h3 id="diff-hotspots-title">Top-3 動作差異熱點（不打分數）</h3>
+      <p class="hint">在本機找出最值得重看的 3 個客觀動作差異時間點，不會給分數或好壞評價。若兩側已開啟人物跟隨，會直接比對追蹤軌跡；否則以本機動態輪廓分析（影像不離機）。</p>
+      <div class="actions"><button type="button" id="diff-hotspots-analyze" disabled>找出 Top-3 差異熱點</button></div>
+      <p id="diff-hotspots-status" class="hint" role="status" aria-live="polite">載入老師與自己的影片並確認共同區間後，就能找出最值得重看的 3 個動作差異時間點。只列出客觀差異，不打分數。</p>
+      <ol id="diff-hotspots-list" class="hotspot-list" aria-label="最值得重看的動作差異時間點" hidden></ol>
+    </section>
   </fieldset>
   <!-- 播放入口跟各自畫面放同區，時間與聲源仍共用，避免兩套進度混在一起。 -->
   <section aria-labelledby="side-title">
