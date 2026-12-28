@@ -1,5 +1,7 @@
-<!-- 檔案用途：產品及開發入口。所在層：根文件。主要關聯：AGENTS.md、TECHNICAL.md。 -->
+<!-- 檔案用途：英文公開產品與貢獻入口。所在層：根文件。主要關聯：README.zh-TW.md、CONTRIBUTING.md、AGENTS.md、TECHNICAL.md。 -->
 # Dance Stamp
+
+**English** · [繁體中文](README.zh-TW.md) · [Contributing](CONTRIBUTING.md) · [Good First Issues](https://github.com/sunpochin/dance-stamp/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22)
 
 [![CI](https://github.com/sunpochin/dance-stamp/actions/workflows/harness-ci.yml/badge.svg?branch=main&event=push)](https://github.com/sunpochin/dance-stamp/actions/workflows/harness-ci.yml?query=branch%3Amain)
 [![App lines coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsunpochin%2Fdance-stamp%2Fcodex%2Fcoverage-badges%2Flines.json)](https://github.com/sunpochin/dance-stamp/tree/codex/coverage-badges#readme)
@@ -8,57 +10,68 @@
 [![Stage: Desktop Web preview](https://img.shields.io/badge/stage-desktop_Web_preview-orange)](docs/WEB_PREVIEW.md)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-blue)](LICENSE)
 
-Coverage 是最近一次 **main 完整成功量測**的行數／函式／分支比例，涵蓋全部 `web/*.js`；點 badge 可查來源提交與 CI 報告。它不代表真機或影音品質已驗收；最新檢查狀態看 CI badge。
+Coverage reflects the latest **successful full measurement on `main`** across all `web/*.js` files (unit, VM, and isolated Chromium flows); click any badge to inspect its source commit and CI report. Instrumented test coverage does **not** certify real-device iOS/Safari hardware or subjective audio/video quality.
 
-把練舞影片變成可以標記、重播、錄下自己並比較的練習筆記。
+**Turn dance class videos into local-first practice notes you can mark, loop, compare side-by-side, and export as a single VS video — completely free, noncommercial, and source-available.**
 
-**產品目標：完全免費、非商用、原始碼公開。平台順序：Web 優先；核心功能無法可靠完成時，iOS 優先於 Android。**
+> **Current Stage (Desktop Web Preview)**: The current preview exposes side-by-side selection, start/end alignment, synchronized preview, and single VS video export for two recorded clips (`#10` / `#11`). Live camera recording, notes UI, and general library/JSON backup controls are temporarily hidden while preserving existing local data. Desktop Web ships first; mobile/iOS and full P0 real-device acceptance remain tracked separately ([Web Preview Guide](docs/WEB_PREVIEW.md), [Acceptance Plan](docs/ACCEPTANCE.md)).
 
-目前桌面 Web 預覽只開放兩支已錄影片的選片、校正、比較與單一 VS 下載；即時錄影、筆記與其他管理工具暫時隱藏，原有資料保留。依使用者本次決定，先做桌面 Web，iPhone／iOS 驗收不阻擋此預覽交付；未宣稱手機支援或完整 P0 驗收。詳見 [Web 使用說明](docs/WEB_PREVIEW.md)。
+## What It Does
 
-目前使用：左卡選示範、右卡選練習影片 → 用兩側「當下畫面設為起點」及老師的「設為結尾」按鈕選片段 → 共同預覽、微調 →「輸出單一 VS 影片」→ 下載後離開網站檢查畫面與聲音。一般 JSON 備份／匯入與資料管理入口暫藏；保存未確認時的救援仍會顯示，詳見 [保全與恢復](START_HERE.md#保存還原與更新)。
+1. **Practice & Compare Side-by-Side**: Pick a teacher demo and your own practice take, mark start/end frames, adjust speed (`0.5x`, `0.75x`, `1x`), mirror, fine-tune millisecond offset, and export a single combined VS video with reference audio (MP4 or browser-dependent WebM fallback; the Safari-compatible export path currently requests WebM).
+2. **8-Count Beat Grid & Standalone Metronome (Module / Deferred UI)**: Map source video timestamps to 8-counts ([`web/beats.js`](web/beats.js)), estimate tempo or tap-tempo ([`web/tempo.js`](web/tempo.js)), and practice with an audio-clock metronome ([`web/metronome.js`](web/metronome.js)). In the current Desktop Web preview, A–B loop and 8-count beat-grid controls reside inside the deferred/hidden practice panel and are unavailable in the UI.
+3. **Deterministic In-Browser Audio Sync DSP (Unintegrated Module)**: Pure Web Audio/FFT onset-envelope cross-correlation with fail-closed confidence guards (`ρ_max`, PSR, peak ratio) so low-confidence clips never silently overwrite manual alignment ([`web/audio-sync-dsp.js`](web/audio-sync-dsp.js) is currently an offline-tested DSP module not yet wired into `web/main.js` / the preview UI).
+4. **Local-First Privacy**: Videos, camera streams, and notes stay on your device by default — zero paid APIs, zero subscriptions, zero ads, and no automatic uploads. Optional Google Drive continuation/share-link engineering candidates exist (`docs/CLOUD_SYNC_SHARING.md`), requiring your own OAuth client and still awaiting real-device cloud verification.
 
-使用 Bun 1.4.4，先執行 `bun install --frozen-lockfile --ignore-scripts`，再執行 `bun run dev`，在此電腦開啟 `http://127.0.0.1:4174/`。`bun run build` 產出可自架的靜態 `dist/web/`；這是所取來源版本的建置，不等於另一次版本發布或網站部署。
+## Quick Start (Bun `1.4.4`)
 
-首頁新增選用的「個人雲端／影片連結」工程候選，可手動保存選定練習到 Google Drive、接續及管理獨立成品觀看連結；需網站擁有者先設定自己的 OAuth client。尚未取得真實雲端、匿名觀看與兩台實體裝置證據；設定與限制見 [雲端交接](docs/CLOUD_SYNC_SHARING.md#11-google-實作進度與設定)。未連接時可照常本機使用，影片不會自動上傳。
+All tools, skills, and tests live inside this repository — no external checkouts or API keys required.
 
-`bun run package:web` 可產生附校驗碼、使用說明與授權的獨立桌面候選包；取得已建置包後不需自行編譯，但仍需 Bun 啟動本機主機。見 [開始使用](START_HERE.md)／[發布準備與來源盤點](docs/RELEASE.md)。[v0.1.0](https://github.com/sunpochin/dance-stamp/releases/tag/v0.1.0) 已公開版本說明與來源，GitHub 自動產生的 source archive 不是這個預建置包；該 Release 沒有預建包附件。已有 HTTPS 預覽與 [固定來源證據](docs/evidence/issue-15-hosted-preview.md)，不代表正式來源／完整 P0 已驗收。CI 檢查包，不自動上傳發行包或部署。
+```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run hooks:install   # installs local pre-push / staged-safety git hooks
+bun run check           # harness, public-safety scan, unit tests, tsc checkJs, Biome lint, build
+bun run dev             # starts local preview at http://127.0.0.1:4174/
+```
 
-更新內容見 [版本更新紀錄](CHANGELOG.md) 與 [GitHub Releases](https://github.com/sunpochin/dance-stamp/releases)；版本號與里程碑整理方式見 [發布流程](docs/RELEASE.md#版本與更新說明)。v0.1.0 已發布；後續版本的草稿仍須各自審查與取得發布核准。
+- `bun run build` outputs the static bundle under `dist/web/` (a local source build, not a release).
+- `bun run package:web` creates a standalone checksummed desktop candidate package (see [START_HERE.md](START_HERE.md), [Release Docs](docs/RELEASE.md), [v0.1.0](https://github.com/sunpochin/dance-stamp/releases/tag/v0.1.0), and [Hosted Preview Evidence](docs/evidence/issue-15-hosted-preview.md)).
+- `bun run test:coverage` generates unit coverage (`coverage/lcov.info`); `bun run test:coverage:app` runs full-app instrumented coverage across `web/*.js` using local FFmpeg & Chrome (see [Unit Coverage](docs/evidence/issue-99-unit-coverage.md) and [App Coverage](docs/evidence/issue-103-app-coverage.md)).
 
-## 第一版要做到什麼
+## Contributing & Good First Issues
 
-1. 選取自己的課程影片，標記重要動作，點一下跳到重點。
-2. 變速、鏡像、A–B 循環，練熟一小段 Salsa shine。
-3. **一邊播放示範，一邊錄下自己；錄完校正時間，輸出帶示範音訊的左右 VS 影片。這是 P0，不能只交付雙播放器。**
-   同為 P0 的另一入口是「比較已有影片」：選老師課後影片與自己已錄好的影片，各自選起點、左右並排校正，再輸出同一種 VS 影片；不必開相機或重新錄影。桌面 Web 已提供此流程，由 [#10](https://github.com/sunpochin/dance-stamp/issues/10)／[#11](https://github.com/sunpochin/dance-stamp/issues/11) 追蹤；使用方式見 [Web 預覽](docs/WEB_PREVIEW.md)，手機支援仍待驗證。
-4. 筆記留在裝置，可以匯出、還原；影片不自動上傳。
+External contributions are very welcome! You do **not** need an iPhone, OAuth credentials, or private dance videos to contribute — many core modules are pure JavaScript with JSDoc TypeScript checking and fast offline unit tests:
 
-不設 Pro、訂閱、廣告、付費 API 或雲端影片分鐘額度。免費不代表無限硬碟、永久瀏覽器保存或免費無限影片雲端。
+- [`web/tempo.js`](web/tempo.js) — envelope tempo estimation & tap-tempo math
+- [`web/beats.js`](web/beats.js) — 8-count beat grid math & Web Audio count-in scheduler
+- [`web/timeline.js`](web/timeline.js) — comparison timeline math & capture frame budgets
+- [`web/audio-sync-dsp.js`](web/audio-sync-dsp.js) — deterministic 8 kHz onset DSP & NCC alignment
+- [`web/metronome.js`](web/metronome.js) — standalone metronome UI & keyboard accessibility
 
-## 閱讀順序
+👉 Start with **[CONTRIBUTING.md](CONTRIBUTING.md)** and browse curated **[Good First Issues](https://github.com/sunpochin/dance-stamp/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22)** or **[Help Wanted Issues](https://github.com/sunpochin/dance-stamp/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22)**.
 
-| 文件 | 回答的問題 |
+> **Privacy rule**: Never upload private class videos, real personal names, emails, or credentials to issues, PRs, or tests. Always use synthetic clips/fixtures (`scripts/check-public.ts` runs pattern-based checks on Git-tracked files in CI, not issue/PR attachments, and cannot verify that media clips are synthetic or catch every personal name—review all files and attachments manually before uploading).
+
+## Documentation Map
+
+Note: Most detailed internal design specs are maintained in Traditional Chinese alongside bilingual summaries.
+
+| Document | What It Covers |
 | --- | --- |
-| [產品規劃](docs/PRODUCT_PLAN.md) | 使用者是誰、P0 範圍、畫面與完整練習流程 |
-| [技術決策與架構圖解](TECHNICAL.md) | 為何優先 Web、框架比較、資料與媒體架構、面試與核心流程 Mermaid 圖 |
-| [錄影與 VS 規格](docs/RECORD_COMPARE.md) | 如何邊播邊錄、對齊、合成；何時轉向 iOS |
-| [資料與交換格式](docs/DATA_FORMAT.md) | 筆記、影片、練習 take、備份與跨裝置傳送 |
-| [驗收計畫](docs/ACCEPTANCE.md) | 真機、同步誤差、資料遺失、離線與匯出如何驗證 |
-| [路線圖與 issues](docs/ROADMAP.md) | 依賴、先後順序、粗估工作量與發佈門檻 |
-| [授權與免費政策](docs/LICENSING_AND_COST.md) | 非商用限制、GPLv3 轉換、iOS 發佈費用 |
-| [資料來源](docs/SOURCES.md) | 官方技術依據、參考產品與未驗證事項 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 10-minute setup, architecture rules, AI disclosure policy, and starter issues |
+| [AGENTS.md](AGENTS.md) & [HARNESS.md](docs/ai/HARNESS.md) | Repository invariants, safety boundaries, and harness checks |
+| [TECHNICAL.md](TECHNICAL.md) | Architecture decisions, rejected alternatives, and verification boundaries |
+| [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md) | Target users, P0 scope, and practice workflows |
+| [docs/RECORD_COMPARE.md](docs/RECORD_COMPARE.md) | Recording, sync, audio, and VS export specifications (G1–G7) |
+| [docs/DATA_FORMAT.md](docs/DATA_FORMAT.md) | Local storage schema, backup/restore, and media relinking |
+| [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | Real-device, offline, and media acceptance matrix |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Dependencies, milestones, and release gates |
+| [docs/LICENSING_AND_COST.md](docs/LICENSING_AND_COST.md) | Noncommercial policy, GPLv3 history, and zero-cost invariants |
+| [docs/SOURCES.md](docs/SOURCES.md) | Technical references and unverified claims |
+| [CHANGELOG.md](CHANGELOG.md) | Release notes and change history |
 
-## 授權
+## License
 
-本專案採用 [LICENSE](LICENSE) 的 **PolyForm Noncommercial 1.0.0**；匯入 harness 與第三方程式的原授權另列於 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+This repository uses **[PolyForm Noncommercial 1.0.0](LICENSE)** (with imported harness and third-party licenses listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-這是 **source-available（原始碼公開）**，不是 OSI 定義的 open source。可依授權條件進行非商用的使用、修改與分享；教育及公益等允許用途以授權原文為準。歷史上已按 GPLv3 授出的權利不會被追溯撤回。第三方依賴、影片、音樂各自保留原授權。詳細轉換說明見[授權文件](docs/LICENSING_AND_COST.md)。
-
-## 參與方式
-
-`bun run test:coverage` 重跑同一批單元測試，顯示行數／函式覆蓋率並輸出 `coverage/lcov.info`。這是測試載入模組的統計；`web/main.js`、`web/storage.js` 與以 VM 執行的 `web/sw.js` 尚無此報表的覆蓋率，不能把數字當成整個 Web App 或真機驗收。統計範圍與基準見 [覆蓋率證據](docs/evidence/issue-99-unit-coverage.md)。
-
-`bun run test:coverage:app` 另以同一套 Istanbul 計數合併單元、VM、隔離 Chromium 的既有操作／失敗恢復測試，將全部 `web/*.js`（含主畫面、儲存、SW）列入分母；需本機已安裝 FFmpeg 與 Chrome，可用 `DANCE_STAMP_CHROMIUM` 指定執行檔，不自動下載瀏覽器。每輪產生獨立的 `coverage/app-*/report.html`、總表、逐檔缺漏與來源指紋；原單元報表維持可用。這是插樁合成測試，與原生 Safari、影音品質或真人／實體裝置驗收分開。詳見 [全 App 量測](docs/evidence/issue-103-app-coverage.md)。
-
-先從[路線圖](docs/ROADMAP.md)的可行性驗證開始。開發工具、規則、skills 與必要文件都隨本 repo 提供，不需其他產品的 checkout 或本機參考副本。先讀 [AGENTS.md](AGENTS.md) 與[工具說明](docs/ai/HARNESS.md)，使用 Bun 1.4.4 執行 `bun run check`，並以 `bun run hooks:install` 安裝此 clone 的 Git 防護。`bun run check` 已包含 Web 建置與邏輯測試；瀏覽器回歸和媒體驗收另記錄，不能把工具檢查寫成整體產品完成。回報問題請提供合成或自有權利的短片，勿把私人課程影片直接貼到公開 issue。
+It is **source-available**, not OSI-approved open source: you may use, modify, and share the code for noncommercial purposes under the license terms. Rights previously granted under GPLv3 are not retroactively revoked. Third-party dependencies, videos, and music retain their own licenses. See [Licensing & Cost](docs/LICENSING_AND_COST.md) for details.

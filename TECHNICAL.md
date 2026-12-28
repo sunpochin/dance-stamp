@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**外部貢獻入口與英文門面（[#293](https://github.com/sunpochin/dance-stamp/issues/293)、[#294](https://github.com/sunpochin/dance-stamp/issues/294)–[#297](https://github.com/sunpochin/dance-stamp/issues/297)，2026-12-28）**：白話說，原本首頁只有中文、沒有告訴新手從哪裡改起，就像把店門牌寫得太深奧，路過想幫忙的工程師不知道該做什麼。現在我們把大門換成大家都能看懂的英文說明，原本完整的中文說明原封不動搬到旁邊放好，再附上 10 分鐘就能跑通測試的手冊、4 個不必真機或私人影片就能動手的小任務，以及防範 AI 亂送垃圾 PR 的規定。
+
+技術決策與取捨：（1）採用英文 [README.md](README.md) 作為 GitHub 預設首頁，並將完整繁體中文入口保存於 [README.zh-TW.md](README.zh-TW.md)（對齊同作者 `reviewlatch` 與 `antigravity-session-radar` 的雙語入口結構），而非維持全中文首頁或刪減中文規格；（2）新增 [CONTRIBUTING.md](CONTRIBUTING.md) 並更新雙語 [PR 範本](.github/PULL_REQUEST_TEMPLATE.md) 與 [Bug 回報範本](.github/ISSUE_TEMPLATE/bug-report.md)，明定 AI 協作揭露、單一議題範圍限制、`bun run check` 本地驗證與合成資料隱私紅線，降低無意義的驅動式（drive-by）AI PR 噪音而不阻擋認真貢獻者；（3）精選 4 個純 JS 邏輯／合成測試新手議題（`web/tempo.js` `#294`、`web/beats.js` `#295`、`web/metronome.js` `#296`、`web/audio-sync-dsp.js` `#297`），排除需 iPhone 真機或個人 OAuth 設定才能驗證的 P0 議題以免誤導外部貢獻者；（4）保留並精確翻譯 **PolyForm Noncommercial 1.0.0** 為 **source-available（非商用原始碼公開）**，排除誤稱為 OSI open source。本輪純屬文件、範本與 GitHub 探索標籤（topics）補強，不變動產品程式、授權或發布門檻，僅驗證 `bun run check` 與 `git diff --check`，真機與媒體流程未觸及亦未重測。
+
 **#259 舞會準備方向（2026-11-04）**：白話是先練一個下次舞會想用的動作，再到舞會試著用出來。使用者已確認先探索這個方向，並提出還在滑手機時需要練習提醒、開工具後需要一步一步準備換裝；外出練習也需要先選地點。在住處或其他練習地點先準備，與舞會上用招各有作用。產品目標、兩種協助與匿名線索見[自主練習提案](docs/PRACTICE_SESSIONS.md)，用語見[詞彙表](GLOSSARY.md)。
 
 接續訪談 Q1–Q23 已確認（更新至 2026-11-05）：使用者完成整體核對，明確要求新聊天開始第一個可操作版本，接手入口見[首版實作交接](docs/PRACTICE_SESSIONS.md#首版實作交接2026-11-05)。由舞者自己約下一次開始準備的時間，首次用 iPhone「提醒事項」手動設定一則文字與日期／時間，理由例如「週五想要練出這個 shine」。沒空可延後、改期或這次不練，沒回應不再催。先選住處、準備外出或已到練習地點，沿已確認清單一次做一件事，可略過並保留進度；常用地點名稱存本機，返回可續接或重選情境，新一次練習重新確認準備。第一版同裝置免 Dance Stamp 帳號。安排提醒前先挑好起步 8 拍，完整目標片段仍保留；準備好後可先看或跟跳，慢速跟跳一次就算有開始，可停止或繼續。熟練目標是不用一直看示範、跟所選影片原速音樂跳完整段一次，由本人判斷；收尾確認「我有跟跳」，可選「比上次順／差不多／還卡住」及自願心得，也能略過自評。首次交付已選可操作的準備、起步與回饋流程，接既有播放能力；首測手機由本人指定為 iPhone 17e。
