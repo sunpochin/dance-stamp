@@ -117,3 +117,10 @@ body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recov
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment-settings { display: none !important; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 手勢遙控採本機明確開關；窄螢幕與文字放大時按鈕換行不溢出。 */
+.gesture-remote { margin: 18px 0; padding: 14px; border: 1px solid #455258; border-radius: 10px; background: #1b272c; }
+.gesture-remote h3 { margin: 0 0 8px; font-size: 1rem; color: #b9f2c8; }
+#gesture-remote-preview { max-height: 220px; object-fit: contain; margin: 10px 0; }
+.gesture-legend { margin: 12px 0 0; padding: 12px; }
+.gesture-legend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 10px; }
+#gesture-remote-cooldown { margin: 4px 0; }
