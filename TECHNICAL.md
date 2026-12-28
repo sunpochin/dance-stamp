@@ -1,13 +1,14 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
-<<<<<<< HEAD
+**外部貢獻入口與英文門面（[#293](https://github.com/sunpochin/dance-stamp/issues/293)、[#294](https://github.com/sunpochin/dance-stamp/issues/294)–[#297](https://github.com/sunpochin/dance-stamp/issues/297)，2026-12-28）**：白話說，原本首頁只有中文、沒有告訴新手從哪裡改起，就像把店門牌寫得太深奧，路過想幫忙的工程師不知道該做什麼。現在我們把大門換成大家都能看懂的英文說明，原本完整的中文說明原封不動搬到旁邊放好，再附上 10 分鐘就能跑通測試的手冊、4 個不必真機或私人影片就能動手的小任務，以及防範 AI 亂送垃圾 PR 的規定。
+
+技術決策與取捨：（1）採用英文 [README.md](README.md) 作為 GitHub 預設首頁，並將完整繁體中文入口保存於 [README.zh-TW.md](README.zh-TW.md)（對齊同作者 `reviewlatch` 與 `antigravity-session-radar` 的雙語入口結構），而非維持全中文首頁或刪減中文規格；（2）新增 [CONTRIBUTING.md](CONTRIBUTING.md) 並更新雙語 [PR 範本](.github/PULL_REQUEST_TEMPLATE.md) 與 [Bug 回報範本](.github/ISSUE_TEMPLATE/bug-report.md)，明定 AI 協作揭露、單一議題範圍限制、`bun run check` 本地驗證與合成資料隱私紅線，降低無意義的驅動式（drive-by）AI PR 噪音而不阻擋認真貢獻者；（3）精選 4 個純 JS 邏輯／合成測試新手議題（`web/tempo.js` `#294`、`web/beats.js` `#295`、`web/metronome.js` `#296`、`web/audio-sync-dsp.js` `#297`），排除需 iPhone 真機或個人 OAuth 設定才能驗證的 P0 議題以免誤導外部貢獻者；（4）保留並精確翻譯 **PolyForm Noncommercial 1.0.0** 為 **source-available（非商用原始碼公開）**，排除誤稱為 OSI open source。本輪純屬文件、範本與 GitHub 探索標籤（topics）補強，不變動產品程式、授權或發布門檻，僅驗證 `bun run check` 與 `git diff --check`，真機與媒體流程未觸及亦未重測。
+
 **#11／#14 行動端系統分享（`#share`）與長片分塊 fMP4 匯出記憶體減壓（2026-12-26，WP-4）**：白話說，在支援系統分享的手機瀏覽器上，做好 VS 比較影片後會直接多出一顆「系統分享 VS」按鈕，方便存進手機相簿或用 AirDrop 傳給舞伴（沒有系統檔案分享能力的電腦瀏覽器則維持乾淨隱藏，不露出按了會報錯的空鈕）。此外，當比較片段超過一分鐘（最長五分鐘）時，匯出器改用「一段一段裝箱」的分塊寫法，不再把整支成品硬塞進同一塊不斷搬家擴張的連續記憶體，減少 iPhone Safari 因記憶體瞬間倍增而閃退的風險。
 
 技術上，1）[index.html](web/index.html) 移除 `#share` 的 `data-deferred` 改以 `hidden` 控制（維持 `[data-deferred]` 隱藏與鍵盤隔離契約），[main.js](web/main.js) 新增 `canShareOutputFile()` 與 `syncShareControl()`，於 `comparisonOnly` 模式僅在 `outputBlob` 就緒且 `navigator.canShare({ files: [file] })` 通過時顯示並啟用（完整介面仍維持既有成檔即顯示與點擊退路契約，相容 `tests/browser/vs-share.js`）；2）[pts-plan.js](web/pts-plan.js) 新增 `FRAGMENTED_TARGET_THRESHOLD_MS = 60_000` 與 `chooseExportTargetMode(durationMs)`，當成檔目標大於 60 秒自動傳入 `'fragmented'`，讓 [export-pts-core.js](web/export-pts-core.js) 改以 `AppendOnlyStreamTarget` 搭配 `Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 })` 收集 `Uint8Array[]` 分塊，並在 [pts-types.d.ts](web/pts-types.d.ts) 與診斷物件補齊 `memoryPolicy.contiguousBufferAvoided` 與 `output.encodedChunks`；3）排除強制在無分享能力的精簡頁顯示報錯鈕、排除將 60 秒以內一併改為 fMP4（保留既有 60 秒單一 `moov` 緩衝與桌面 Safari G7 證據基準）。`peakMemoryVerified` 與 `fmp4CompatibilityVerified` 誠實維持 `false`，實機 iPhone／macOS Safari 照片相簿與 QuickTime 播放相容性及真實裝置 RSS 峰值留待 WP-5 實機驗收。
 
-=======
->>>>>>> origin/feat/audio-sync-worker-ui
 **#10 既有影片音軌自動對拍 Worker 與預填介面（2026-12-26，WP-3）**：白話說，現在畫面「02 · 對齊與預覽」裡多了一顆「依音軌自動對齊起點」按鈕：按下去後會在背景工人房裡，只抽兩支影片的一小段聲音來比對鼓點（不會把整支大影片搬進記憶體，也不會卡住畫面），算得準就直接幫你把對齊秒數填好、立刻對齊兩邊畫面，不滿意還能一鍵「還原原起點」；算不準（例如自拍沒聲音、不同首歌、太短或按停止取消）就誠實提示原因並保留原本起點，絕不亂猜或弄丟舊 VS。
 
 技術上，新增同源專用 Module Worker [audio-sync-worker.js](web/audio-sync-worker.js) 與主執行緒生命週期 owner [audio-sync.js](web/audio-sync.js)，並接入 [main.js](web/main.js)、[index.html](web/index.html) 與 [types.d.ts](web/types.d.ts)：1）以 `BlobSource` + `AudioSampleSink` + `auditEdits`（[pts-input.js](web/pts-input.js)）僅讀取老師片 `[A, min(B, A + 60s*r)]` 與練習片最多 `120s` 音訊封包，先以練習時間換算（`isPracticeWindowLongEnough`，老師側除以 `rate`）檢查最短 3 秒重疊，再透過 `createPacketTimelineFeeder` 保時間軸餵送（容忍 `±2ms` WebM 整數毫秒捨入抖動、正向缺口補有限零塊保持 PCM 索引、負向重疊／倒退或格式突變一律拒絕）與 `createDownsampler` 抗混疊降採樣至 8kHz 單聲道後在 `finally` 立即 `sample.close()`；2）owner 沿用 10 秒無進展 watchdog、`AbortSignal`、`visibilitychange` 與 `pagehide` 確定性 `worker.terminate()`，忽略非 `isTrusted` 或異輪 `id` 訊息；3）高信心結果先驗證 `comparison({ ...value, offsetMs })` 交集非空，並先完成 `align(nextValue, 0, signal)` 與 `saveCurrentRecipe(nextValue, signal)` 後才同步寫回 `#offset`、重設 `#scrub` 為 `0` 並建立同 take 一鍵還原（若對齊或保存途中失敗／被停止，輸入、`#scrub` 與持久化配方均保持原值，不改動 v1/v2 JSON 備份結構或 `#209` 雲端格式）；4）七類拒絕或途中取消零狀態污染；5）納入 `scripts/web-assets.ts` 白名單與全 App 覆蓋率清單（`platform-plan.ts` 85／Linux 83 案）。排除主執行緒 `decodeAudioData`（大檔 OOM）、`blob:` Worker（違反 `worker-src 'self'` CSP）與新增獨立儲存欄位。本輪驗證涵蓋合成雙片對齊、`#scrub` 重設、一鍵還原、套用階段取消保全、封包缺口／抖動／重疊單元回歸、0.5×／0.75× 練習時間重疊門檻、靜音自拍拒絕、異曲拒絕與途中取消；真實手機實拍影片、實體 iPhone／Safari 與物理 Worker 資源退出仍未驗證。
@@ -52,10 +53,6 @@
 
 技術決策：靜態 Web 先用 GIS OAuth token model／後續 Dropbox PKCE 直接連接個人空間，區分身分登入、檔案授權與同步；首版不建自有帳號後端。先以選定資料、不可覆寫快照及明確衝突選擇完成手動接續，再評估前景自動同步。分享只對獨立成品副本建立供應商唯讀連結，匿名觀看先用供應商頁面。排除整庫默默上傳、單檔最後寫入覆蓋、公開私人同步根目錄及將分享頁假當媒體 CDN。權限、資料封套、失敗保全、成本與驗收只在上述文件維護；既有本機交換格式維持相容，新增雲端 runtime 與未驗證界線見該文件第 11 節。
 
-<<<<<<< HEAD
-=======
-
->>>>>>> origin/feat/audio-sync-worker-ui
 ## Safari錄影供聲的輸出時計模型與冷啟播對齊（2026-11-04）
 
 白話：製作聲音資料的進度可能比真正送出聲音更早，而且影片剛按下播放時，畫面可能還會停在起點零點一到零點二秒才開始動。錄影一方面等示範畫面真的開始前進後才從當下毫秒放出聲音（相機仍提早開錄不漏拍），一方面把瀏覽器已回報的輸出位置與時間推估位置一起核對畫面，兩端都守原100ms；已取得可信配對後若資料倒退或失效，就保留原片並停止。原本沒有可用API的瀏覽器仍用既有檢查。
