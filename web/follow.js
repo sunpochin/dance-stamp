@@ -1,9 +1,30 @@
 /* 檔案用途：人物選框、身分連續性與可重播裁切路徑。所在層：純畫面邏輯。主要關聯：follow-ui.js、main.js、person-worker.js。 */
 import { contain } from './timeline.js';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+export const MAX_FOLLOW_MS = 60_000;
 /** @typedef {{x:number,y:number,width:number,height:number}} Box */
 /** @typedef {Box & {time:number}} Sample */
 /** @typedef {{start:number,end:number,samples:Sample[],held:number}} Track */
+
+/** @param {number} start @param {number} end */
+export function validateFollowRange(start, end) {
+  const durationMs = (end - start) * 1000;
+  // 允許 1ms 浮點往返容差，沿用既有 60 秒單側跟隨上限；框選與分析前即提早拒絕，避免浪費長片推論。
+  if (!Number.isFinite(durationMs) || durationMs <= 0 || durationMs > MAX_FOLLOW_MS + 1) {
+    throw new Error('單側跟隨結果每次最多 60 秒，請縮短片段後重新框選。');
+  }
+  return durationMs;
+}
+/** @param {number} soundTime @param {number} videoTime @param {number} trackStart @param {number} durationSec */
+export function followAudioSchedule(soundTime, videoTime, trackStart, durationSec) {
+  const offset = Math.max(0, videoTime - trackStart);
+  if (!Number.isFinite(soundTime) || !Number.isFinite(offset) || offset >= durationSec) return null;
+  // 若 playing 回呼時影片已前進超過 100ms，繼續以 offset 略過會無聲丟棄開頭原音並掩蓋覆蓋率缺口，改直接拒絕。
+  if (offset > 0.1) throw new Error('音訊與畫面偏移超過 100ms，未完成跟隨影片。');
+  // 預留 10ms 原生音訊排程前置，並減去 100ms 容差內影片已前進的位移，保持起播對齊。
+  const scheduleAt = soundTime + 0.01;
+  return { scheduleAt, offset, audioStart: scheduleAt - offset };
+}
 
 /** @param {Box} box @returns {Box} */
 export function validBox(box) {

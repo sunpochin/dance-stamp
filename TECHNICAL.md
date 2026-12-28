@@ -9,9 +9,23 @@
 
 技術上，新增同源專用 Module Worker [audio-sync-worker.js](web/audio-sync-worker.js) 與主執行緒生命週期 owner [audio-sync.js](web/audio-sync.js)，並接入 [main.js](web/main.js)、[index.html](web/index.html) 與 [types.d.ts](web/types.d.ts)：1）以 `BlobSource` + `AudioSampleSink` + `auditEdits`（[pts-input.js](web/pts-input.js)）僅讀取老師片 `[A, min(B, A + 60s*r)]` 與練習片最多 `120s` 音訊封包，先以練習時間換算（`isPracticeWindowLongEnough`，老師側除以 `rate`）檢查最短 3 秒重疊，再透過 `createPacketTimelineFeeder` 保時間軸餵送（容忍 `±2ms` WebM 整數毫秒捨入抖動、正向缺口補有限零塊保持 PCM 索引、負向重疊／倒退或格式突變一律拒絕）與 `createDownsampler` 抗混疊降採樣至 8kHz 單聲道後在 `finally` 立即 `sample.close()`；2）owner 沿用 10 秒無進展 watchdog、`AbortSignal`、`visibilitychange` 與 `pagehide` 確定性 `worker.terminate()`，忽略非 `isTrusted` 或異輪 `id` 訊息；3）高信心結果先驗證 `comparison({ ...value, offsetMs })` 交集非空，並先完成 `align(nextValue, 0, signal)` 與 `saveCurrentRecipe(nextValue, signal)` 後才同步寫回 `#offset`、重設 `#scrub` 為 `0` 並建立同 take 一鍵還原（若對齊或保存途中失敗／被停止，輸入、`#scrub` 與持久化配方均保持原值，不改動 v1/v2 JSON 備份結構或 `#209` 雲端格式）；4）七類拒絕或途中取消零狀態污染；5）納入 `scripts/web-assets.ts` 白名單與全 App 覆蓋率清單（`platform-plan.ts` 85／Linux 83 案）。排除主執行緒 `decodeAudioData`（大檔 OOM）、`blob:` Worker（違反 `worker-src 'self'` CSP）與新增獨立儲存欄位。本輪驗證涵蓋合成雙片對齊、`#scrub` 重設、一鍵還原、套用階段取消保全、封包缺口／抖動／重疊單元回歸、0.5×／0.75× 練習時間重疊門檻、靜音自拍拒絕、異曲拒絕與途中取消；真實手機實拍影片、實體 iPhone／Safari 與物理 Worker 資源退出仍未驗證。
 
+**#259 舞會準備方向（2026-11-04）**：白話是先練一個下次舞會想用的動作，再到舞會試著用出來。使用者已確認先探索這個方向，並提出還在滑手機時需要練習提醒、開工具後需要一步一步準備換裝；外出練習也需要先選地點。在住處或其他練習地點先準備，與舞會上用招各有作用。產品目標、兩種協助與匿名線索見[自主練習提案](docs/PRACTICE_SESSIONS.md)，用語見[詞彙表](GLOSSARY.md)。
+
+接續訪談 Q1–Q23 已確認（更新至 2026-11-05）：使用者完成整體核對，明確要求新聊天開始第一個可操作版本，接手入口見[首版實作交接](docs/PRACTICE_SESSIONS.md#首版實作交接2026-11-05)。由舞者自己約下一次開始準備的時間，首次用 iPhone「提醒事項」手動設定一則文字與日期／時間，理由例如「週五想要練出這個 shine」。沒空可延後、改期或這次不練，沒回應不再催。先選住處、準備外出或已到練習地點，沿已確認清單一次做一件事，可略過並保留進度；常用地點名稱存本機，返回可續接或重選情境，新一次練習重新確認準備。第一版同裝置免 Dance Stamp 帳號。安排提醒前先挑好起步 8 拍，完整目標片段仍保留；準備好後可先看或跟跳，慢速跟跳一次就算有開始，可停止或繼續。熟練目標是不用一直看示範、跟所選影片原速音樂跳完整段一次，由本人判斷；收尾確認「我有跟跳」，可選「比上次順／差不多／還卡住」及自願心得，也能略過自評。首次交付已選可操作的準備、起步與回饋流程，接既有播放能力；首測手機由本人指定為 iPhone 17e。
+
+技術與取捨：人工提醒是已選的首次試用途徑，網站排程／Push 留待後續評估；同裝置本機延續不新增必要登入或跨裝置同步。既有 #209 雲端封套未包含新提醒與準備進度，文案中的週五不視為重複排程。自評不新增 AI 評分，不從播放或準備點擊推定有跟跳，8 拍由本人選擇且不覆寫完整目標；小起步與原速熟練目標分開，不強制原候選三輪觀察。首次觀察已選收到提醒、實際跟跳及卡點，完整歷史比較仍是後續候選。本人因 Google Calendar 可能太複雜，已選先用 iPhone「提醒事項」試一次，尚未建立排程或操作日曆帳號；Q23 已完成理解核對並授權新聊天實作。通知能力、已選提醒方式與行為研究查證放在同一提案，送達與成效仍須實測；手機型號是本人提供，不當成真機驗收。原七天兩回實驗未執行，不能直接證明舞會準備有效，也不能以舞會用招代計居家回合。本輪交接只補文件，產品實作由新聊天接續，不改 P0 或發布門檻。
+
 **#10 既有影片音軌自動對拍純 DSP 核心（2026-12-26，WP-2）**：白話說，這套工具像先把老師影片和自己練習片的「鼓點節奏」畫成兩條起伏曲線，再左右滑動找出鼓點最重合的位置，幫舞者建議從第幾毫秒對齊起點；如果現場只有重複等距節拍器、人聲太吵蓋過音樂或選錯速度比例，它會誠實拒絕猜測，保留原本手動起點不亂改。本輪只完成純數學運算核心與合成 Salsa 測試基準，尚未接上畫面按鈕或抽音 Worker。
 
 技術上，[audio-sync-dsp.js](web/audio-sync-dsp.js) 不依賴外部套件，串流執行：1）3.4kHz 二階 Butterworth 抗混疊低通與線性抽取至 8kHz 單聲道；2）256-pt 零填充置中 STFT（精確 5ms／200Hz 浮點步長 `Math.round(f * hopSamples)`，避免 44.1kHz 等非整除取樣率四捨五入累積漂移，並以置中視窗消除非置中半窗在 0.5× 慢速重採樣放大成 +23ms 的系統偏差）、語音母音帶（350–1400Hz 權重 0.65）雙幀正差分對數頻譜通量（SuperFlux）與 1.5s 滑動 RMS 白化，抵抗教室殘響與近距離口頭數拍；3）先在原物理頻率抽取 Onset，再依使用者確認的固定速度 `r ∈ {0.5, 0.75, 1}` 線性重採樣 200Hz 包絡，同時相容瀏覽器保調（`preservesPitch = true`）與自然變調慢放；4）單次 64K 雙實數原地複數 FFT 搭配平方前綴和 $O(1)$ 重疊正規化 NCC、經驗貝氏重疊收縮（`L_prior = 400`）與拋物線亞幀插值，並以 `ρ_max >= 0.38`、`PSR >= 6.5`、`η >= 1.22` 守門。排除整檔 `arrayBuffer + decodeAudioData`（iOS Safari 大檔 OOM 風險）、波形互相關（跨房相位失效）、PCM 階段重採樣（保調模式錯位）、盲猜速度比例及低信心靜默覆寫。納入 `scripts/web-assets.ts` 白名單；本機 `scripts/benchmark-audio-sync.ts` 與 `tests/unit/audioSyncDsp.test.ts` 實測合成 Salsa 18/18 正例最大誤差 10ms（P95 10ms，含殘響＋人聲數拍＋+6dB 噪音與 0.5×/0.75× 雙模式）、44.1kHz 30 秒 18,760ms 偏移誤差 <=10ms、7/7 負例 0% 假陽性（含等距節拍器觸發 `ambiguous-periodic-peaks`）、`60s × 120s` 誤差 4ms、P50 256.15ms／P95 324.03ms、總 TypedArray 配置 `8,017,460 bytes`（7.65 MiB < 8 MiB）。Worker 抽音、UI 預填與真實舞片／真機皆未驗證。
+
+**長對話上下文門檻自動交接續跑邊界（[#291](https://github.com/sunpochin/dance-stamp/issues/291)，Refs [#246](https://github.com/sunpochin/dance-stamp/issues/246)，2026-12-26）**：像小幫手一本筆記本寫滿、換下一本空白筆記本時，只要老闆交代的同一件事還沒做完，翻開新本子就直接往下做，不必站在空房間等老闆再喊一次「繼續」；但一遇到合併進 `main`、刪除或正式發布這種要大人簽名的關卡，仍會乖乖停下來請示。
+
+技術決策：在根憲法 [AGENTS.md](AGENTS.md) 第 1 節與 [工作流程](docs/agents/workflow.md#跨聊天交接) 明確區分「未經授權的跨聊天平行派工（禁止）」與「同一已授權任務因上下文達門檻之單線自動續跑（允許，如本機交接工具啟用自動續跑時採 `--automatic --mode continue`）」。排除三個替代方案：（1）維持原條文僅靠本機全域規則覆蓋——跨工具協作或單讀 repo 憲法的 Agent 仍可能因字面歧義退回 `--mode idle` 空等；（2）無條件一律自動續跑——會侵蝕根憲法對合併至 `main`、破壞性命令、發布與連續修正失敗的人工核准閘門；（3）把特定本機外掛或個人目錄寫成專案必備依賴——違反本 repo「新 clone 僅需 Bun、不依賴外部本機設定」的自足原則。本機交接錨點僅作跨會話喚醒快取，正式進度與決策真相仍隨 Git 與 PR 保存。
+
+**P0-A Safari／iPhone MOV 音訊相容與 EdgiOS 辨識修正（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：像把「一路播到結束」的簡寫看懂，也認得 iPhone 錄影檔的標準封面與 iOS 上的 Edge 瀏覽器。以前有些影片的剪輯表寫 0 代表「播到最後」，程式卻誤以為是 0 秒而默默輸出完全沒聲音的影片；iPhone 原生 `.mov` 因封面多了一小塊格式資訊被拒收；iOS Edge 因為名字帶 `Edg` 被誤判成電腦版 Edge 而沒走 Safari 防漏音路線。修正後這些真實手機影片與 iOS 瀏覽器都能正常解出聲音，同時繼續擋下加密、外部連結與超規格檔案。
+
+技術決策：在 [local-audio.js](web/local-audio.js) 實作三項最小修補並於 [localAudio.test.ts](tests/unit/localAudio.test.ts) 補齊單元回歸：（1）依 ISO/IEC 14496-12 §8.6.6，當 `elst` 非空項目之 `segment_duration === 0` 時將 `audioEnd` 設為 `Infinity`（由 `Math.min(audioEnd, times[n])` 夾住尾端），避免靜默截斷成全靜音；（2）`aacConfig` 接受 `mp4a` Sample Entry `version === 1`（44 bytes header，支援直屬 `esds` 或 QuickTime `wave` 容器內 `esds`，若有 `frma` 必須等於 `'mp4a'`），`dref` 除自包含 `url ` 外亦接受嚴格 4 bytes 且旗標為 `1` 的自包含 `alis`，其餘 `version >= 2`、非 `mp4a` `frma`、加密與外部參照一律維持拒絕；（3）`safariAudio()` 改以 `!/Chrome|Chromium|Edg(?!iOS)|OPR|Android/` 納入 iOS WebKit 的 `EdgiOS`，維持桌面 `Edg/` 與 Android `EdgA` 排除。排除引入完整通用 demuxer 或放寬非自包含／非 AAC-LC 護欄；真機 iPhone `.mov` 與原生 iOS EdgiOS 實測仍標記未驗證。
 
 **共用 ReviewLatch PR CLI 同步與設定（2026-12-26）**：像替所有專案裝上同一把安全門鎖，再各自填一張小卡片設定規則；現在在 Dance Stamp 直接執行 `bun run pr:status`、`pr:threads`、`pr:merge` 與 `agy:review-post`，底層全部共用上游 `sunpochin/reviewlatch`（固定版隨 `vendor/reviewlatch/` 入庫，新 clone 免外部依賴）。
 
@@ -19,7 +33,11 @@
 
 **零月費 AI-Native 三波隔離驗證（[#275](https://github.com/sunpochin/dance-stamp/issues/275)：[#272](https://github.com/sunpochin/dance-stamp/issues/272)／[#273](https://github.com/sunpochin/dance-stamp/issues/273)／[#274](https://github.com/sunpochin/dance-stamp/issues/274)）**：先在不改動 `web/` 產品碼與 `package.json` 的隔離實驗室完成三波合成與無頭 Chrome 159 基準。白話說，第一波用 33 點骨架數學反解 `drawLayer` 算出「一樣高的疊影」（縮放誤差 `0.00%`、投影誤差 `0.01%`）、抓出最值得重看的 3 個動作差異且不打分數，沒聲音時 `1.19 ms` 就能對時；第二波實測本機 Chrome 159 的 `LanguageModel` 與 `document.modelContext` 在預設無頭環境尚未就緒，同步證實 **Tier 0 確定性筆記 `0.8 ms` 即產出通過接地與評分守衛的小抄**與 5 工具深度隔離保全；第三波通過 8 拍精準切片（開跳誤差 `0 ms`）、時間不變手勢 `0/10` 誤觸、每段 `941 B` 的以舞找舞檢索及第 1 vs 5 回延遲改善對照。
 
-技術設計、實測數據、Chrome 探針限制與執行命令見 [三波驗證證據](docs/evidence/ai-native-wave-validations.md) 與 [隔離實驗說明](scripts/qa/ai-native/README.md)；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
+技術設計、實測數據、Chrome 探針限制與執行命令原置於 `docs/evidence/ai-native-wave-validations.md` 與 `scripts/qa/ai-native/README.md`（已於 [#281](https://github.com/sunpochin/dance-stamp/issues/281) V1 封存於 Git 歷史 commit `633d270`）；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
+
+**AI-Native MVE-1 音訊自動對時與 MVE-2 骨架／解碼基準（#269）**：先用隔離開發實驗驗證兩個提效槓桿，不改動 `web/` 產品碼。白話說，MVE-1 讓電腦在 25 毫秒內比對兩片聲音自動找起點與速度；MVE-2 把跳轉抓圖換成連續解碼並改用 33 點人體骨架，60 秒分析從 32.96 秒降到 6.33 秒（快 5.21×），10 秒離線裁切匯出只要 0.85 秒（快 11.71×）。
+
+技術設計、實測數字、工具入口與真實舞片 Kill 條件見 [MVE 基準證據](docs/evidence/ai-native-mve-benchmarks.md) 與 [執行說明](scripts/qa/ai-mve/README.md)；目前僅通過合成基準，待本機實拍驗證後才決定是否接入產品。
 
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
@@ -30,7 +48,6 @@
 同日使用者已要求新聊天開始實作，接手入口見[repo 內交接](docs/CLOUD_SYNC_SHARING.md#10-實作交接2026-11-02)。規劃、決策與驗證摘要須隨 Git 保存的原則已納入根憲法，具體寫法見[交接流程](docs/agents/workflow.md#跨聊天交接)；聊天只提供導航，避免換聊天後失去進度或另生衝突規格。
 
 技術決策：靜態 Web 先用 GIS OAuth token model／後續 Dropbox PKCE 直接連接個人空間，區分身分登入、檔案授權與同步；首版不建自有帳號後端。先以選定資料、不可覆寫快照及明確衝突選擇完成手動接續，再評估前景自動同步。分享只對獨立成品副本建立供應商唯讀連結，匿名觀看先用供應商頁面。排除整庫默默上傳、單檔最後寫入覆蓋、公開私人同步根目錄及將分享頁假當媒體 CDN。權限、資料封套、失敗保全、成本與驗收只在上述文件維護；既有本機交換格式維持相容，新增雲端 runtime 與未驗證界線見該文件第 11 節。
-
 
 ## Safari錄影供聲的輸出時計模型與冷啟播對齊（2026-11-04）
 
@@ -67,6 +84,10 @@
 同一4be／a3 snapshot另完成四個原生直接引擎coded首案，原v5全部通過：1×三秒、0.5×非零A／正偏移／雙鏡像六秒、0.75×負偏移共同裁頭3.6秒與1×一分鐘；最大AV差分別20／20／6.667／20ms，原配方／內容量化與hold照實，沒有套用舊prototype0ms。一分鐘1,800格／60秒的真ready上界75,731ms達這一固定合成案原v5目標，不能代完整App保存／原生下載／cold-start G7。全部為local POST品質檔，未覆蓋300秒峰值、一般格式／rotation／VFR、follow／overlay、真機人耳或完整取消資料矩陣；原App首輪失敗與尚未最終commit／merge的狀態不由品質表抹掉。四案seal、實檔SHA與原量尺表沿用上方同一份證據。
 
 新版main另有一次原UI產品首案，來源tree51e278／buildd956／main0a6d99（完整hash見同證據），十個後端模組與原4be逐byte相同。原兩支不同素材唯一輸出63,809B／90格，四檔原生救援與原validateBackup完整筆記相符；私人保存仍unknown、native=null／不讀DB。站點關閉後首檔可見自然到片尾，JS ended/error/drops與人耳未知。四coded案保留原4be來源，不能移記成新版main矩陣。進度程式改只用input／encoding≤.99與finalizing滿格；首案只觀察終態1，不稱整段單調量測。修改測試scope後另輪三個選定Chromium情境3PASS（真能力拒絕恢復、準備Stop／晚真Blob不接納／retry、冷context capture gain分類），原首輪1PASS／2FAIL不改標；完整App矩陣／CI另驗；後續一個原生Chrome defaultContext完整owner案已PASS（setup Stop／真trusted hidden→visible取消／晚真Blob不接納與retry），只選Safari UA分支、非Safari裝置／預設首頁。20項seal、5Worker terminate呼叫返回與物理退出限制見同一證據；port受限PermissionError未證拒連，不混Safari actual61。正常check781／0／4669及原受限七失敗分開記，尚未最終commit／merge，不新增產品驗收通過宣告。
+
+**P1-B 雲端多段練習譜系隔離與本機暫存容錯（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像幫同一支老師影片的不同次練習各放一本獨立筆記本，以前只記老師影片編號，錄第二段時會蓋掉第一段的雲端版本紀錄；另外如果瀏覽器暫存裡有一筆文字不小心壞掉，整個雲端清單就會打不開。現在每次練習各自記錄自己的版本樹，遇到壞掉的暫存紀錄也會安全跳過不崩潰。
+
+技術決策：在 [cloud-practice-ui.js](web/cloud-practice-ui.js) 抽出 `practiceBindingKey(account, rootId, videoId, takeId)`、`readPracticeBinding` 與 `parseStoredJson`；寫入綁定鍵改為納入 `takeId`（`dance-stamp-cloud-binding:${account}:${rootId}:${videoId}:${takeId}`），避免同一 `videoId` 的多個練習段（`take`）互相覆寫 `dataset`/`parent`/`mapping` 譜系；讀取時保留舊版 `videoId` 單鍵相容回退，但僅在舊 `mapping.takes` 值明確包含同一 `takeId` 時才沿用，防止新 take 誤掛舊譜系。同步於 [cloud-practice-ui.js](web/cloud-practice-ui.js) 與 [cloud-share-ui.js](web/cloud-share-ui.js) 將全部裸 `JSON.parse(localStorage.getItem(...))` 改為 `parseStoredJson`（對齊 `cloud-ui.js` 既有容錯）。明確保留 [google-drive.js](web/google-drive.js)／[cloud-sharing.js](web/cloud-sharing.js) 上傳後分塊讀回校驗（`download` + `chunkHashes`），不改為僅信任伺服器回傳 `sha256Checksum`。回歸測試補於 [cloudUiStorage.test.ts](tests/unit/cloudUiStorage.test.ts)；真實 Google Drive OAuth 與跨裝置實測仍標記未驗證。
 
 #11／#229 的共用影格 renderer（2026-11-03）：像把排照片的規則留在同一張桌子上，現在的影片畫面仍照原樣排成左右或疊影；未來的解碼照片可用同一張桌子，不必重寫鏡像、人物裁切與文字。此輪只抽取畫圖程式，沒有接入 WebCodecs／Worker，沒有修好 Safari 聲畫失步，也未改預覽／匯出的時間、PCM、Recorder、取消、保存與原品質護欄。
 
@@ -235,6 +256,10 @@ Safari WebM 缺 format.duration 時，沿既有 v5 方法使用最後視訊 PTS 
 共用 `drawFollow` 從同一追蹤路徑裁切後鏡像，`followSize` 依初始選框比例取偶數尺寸，長邊最多 1280，避免刻意放大低解析原片。獨立解碼核對尺寸與片長後，UI 才一起交換新路徑和新 Blob URL。WASM 推論完成就先終止 Worker，製作影片不需同時保留模型記憶體。結果用兩個原生 video 顯示同一份成品 Blob，直接取得各自的播放／暫停／seek 與鍵盤操作；播放其中一個會暫停其他結果與原片，停止鍵也涵蓋結果播放器。來源與既有 VS bytes 不受影響。
 
 選擇先製作真正成品再顯示，讓預覽與下載完全相同，代價是每次首次分析後多一段約等於片長的製作時間。排除再做一套 canvas 播放控制與時鐘（增加理解與同步負擔）、CSS 翻整個 video（會翻轉原生控制文字）、把單側影片存成 VS（資料語意錯誤）及自動上傳。兩個結果播放器與生成器都屬同源靜態白名單，無新套件。原生 Safari、真人、實體手機、長片品質與完整 G1–G7 仍需另驗；本次短合成證據不代表上述已通過。
+
+**P0-B 人物跟隨 60 秒前置檢查、30fps 節拍與起音雙重對齊（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：現在影片比較最多可以選到 5 分鐘，但單側人物跟隨一次最多做 60 秒；以前如果選超過 60 秒按下「框選人物」，程式會先花好幾分鐘跑完整段 AI 找人，最後一刻匯出時才告訴你太長。現在一按框選與開始分析就會立刻提醒先縮短到 60 秒內，不再白等；同時單側跟隨製片也換上跟主畫面一樣的 30fps 節拍器，並且在影片開始動與錄影器啟動完成後再次校準起音時間，避免錄影器啟動稍慢時造成聲音落後或誤判不同步。
+
+技術決策：在 [follow.js](web/follow.js) 抽出共用常數 `MAX_FOLLOW_MS = 60_000`、`validateFollowRange(start, end)`（沿用 `<= 60_001` ms 浮點容差與既有提示訊息）及 `followAudioSchedule(soundTime, videoTime, trackStart, durationSec)`；[follow-ui.js](web/follow-ui.js) 於開啟框選前及確認啟動 Worker 的 `try` 內雙重執行 `validateFollowRange`，於載入影片與 8 Hz WASM 推論前快速失敗並在 modal 內顯示提示；[follow-export.js](web/follow-export.js) 改用 [timeline.js](web/timeline.js) 之 `advanceCaptureBudget`（`lastCapture = began - 1000 / 30`）消除 `rVFC + rAF` 1ms 容差重複擷取與相位漂移，並於 `await mediaAction(video, 'playing', ...)` 完成後先做 `record()` 前快速失敗預檢、再於 `record(stream)` 返回後緊鄰 `bufferSource.start(...)` 重新以最新 `sound.currentTime`／`video.currentTime` 取樣 `followAudioSchedule`（非 Safari 分支亦於 `record()` 前後重核起播位移 `<= 100ms`），消除等待 `playing` 期間錄入前導靜音及 `record()` 同步阻塞造成 `scheduleAt` 過期／遮蔽 100ms 護欄的風險，保留既有 100ms 聲畫護欄與 60 秒上限不放寬。回歸測試補於 [follow.test.ts](tests/unit/follow.test.ts)；真機與原生 Safari 單側長片製片仍標記未驗證。
 
 ## 1. 架構結論
 
@@ -473,6 +498,10 @@ FFmpeg.wasm 官方也指出與原生效能差距、多執行緒資源需求及�
 
 #249 的 [AWM 漂移指引與固定 Spec Kit Lean 試用](docs/evidence/issue-249-spec-kit-lean.md)只調整 AWM 路徑的錯誤提示：回上游修正，再用升版 PR 採用已審版本；其他來源沿原適配規則。保留全部指紋與失敗護欄，未改固定副本、lock 或入口；局部工具試用沒有成為產品必要依賴。
 
+**V1 非產品孤兒檔無損清理驗證（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把教室旁邊沒人用的舊紙箱和實驗道具搬回歷史檔案館，同時把操作手冊裡還會用到的對照量尺留在原位；練舞教室本身（`web/`）跟所有安全門鎖（AI harness）一根螺絲都沒動，做出來的網頁檔案跟原本一模一樣大、連指紋都完全相同。
+
+技術決策：為後續 Phase 0a（模型移出 Git）＋ Phase 1（瀏覽器測試表驅動整併）＋ Phase 2（`web/` 宣告式 UI 重構）做低風險前導驗證，在不碰 `web/`、AI harness 與 `package-web.ts` 33 份授權證據的前提下，以 `git rm` 移除 43 份零產品／零 CI／零 harness 相依的檔案（隔離 R&D 原型 `scripts/qa/ai-native/` 9 檔＋3 支單元測試＋1 份證據檔、23 支未被 `run-app.ts` 或活躍工具配對呼叫的 `tests/browser/` 單次探針、5 支無引用頂層 `scripts/` 檔，以及已結束的單一分支工作流 `keyboard-linux-controls.yml` 與其腳本；保留 `metronome-startup.ts`、`prepare-phone-preview.py`、`dev-reload.ts`、`make-beat-fixtures.ts`，並依獨立審查保留與現行活躍工具／手冊配對的 `launch-native-browser.ts`、`capture-background.js`、`check-media-analyzer.py`、`compare-follow-benchmarks.ts`、`make-storage-fixtures.ts` 與 `storage-size.js`，同時於 [MEDIA_PROBE.md](docs/MEDIA_PROBE.md) 標註封存提交）。取捨：被移除的隔離實驗與單次診斷腳本仍完整保存於 Git 歷史（commit `633d270`，可以 `git show 633d270:<path>` 單檔查閱或還原），未動主線產品與 AI harness；經 `bun run check`、`bun run package:web` 與 `bun run check:package` 驗證，`dist/web` 建置指紋維持位元級一致。
+
 - [AI 協作憲法](AGENTS.md)：唯一規則來源；工具入口保持薄轉接。
 - [開發工作流程](docs/agents/workflow.md)：issue → 獨立分支 → 本機檢查／真機證據 → PR；AI 開票的標題標示實際開票廠商與模型 → 明確核准後發布。
 - [Harness 說明](docs/ai/HARNESS.md)：本 repo 自足的工具、方法、使用與相依邊界。
@@ -508,6 +537,14 @@ Service Worker 只快取已知靜態資源，cache 版本來自建置內容 SHA-
 `bun run typecheck` 檢查所有 Web JavaScript 的資料契約、DOM 對照與媒體型別，Service Worker 用獨立 WebWorker lib。啟用 strict 的空值及型別檢查；動態 callback 參數仍容許漸進式 JSDoc（noImplicitAny=false），沒有略過整份檔案。`bun run lint` 使用 Biome recommended、warning 也失敗；唯一局部說明是本機影片無自動字幕，以及 hidden 必須蓋過 display。
 
 CI 已由主分支啟用，本次加 frozen lockfile／ignore-scripts 安裝，再執行同一 `bun run check`。建置產物帶根授權與第三方 notices，伺服器只提供白名單資源，不需金鑰、登入或伺服器 API。這是工程骨架驗收，不表示 #3 的實體媒體 gates 已通過；使用者先做桌面 Web 的決定保留。
+
+**V3（Phase 1 試點）瀏覽器測試共用輔助與表驅動整併（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把原本 6 位同學各自抄了整套工具箱的檢查表，改成先放一套共用工具盒（`helpers.js`），再合併成兩本清晰的總檢查冊（`backup-suite.js`、`comparison-resilience.js`）；實際用 Chrome 跑完全部 7 個情境，測到的程式碼覆蓋率一丁點都沒少，反而更好維護。
+
+技術決策：將 6 支活躍瀏覽器回歸檔（`backup-{conflicts,recovery,keyboard}.js` 與 `comparison-{recovery,save-failure,capture-fallback}.js`，共 386 極端塞行／39,482 bytes）重構為共用 ESM 輔助模組 `tests/browser/helpers.js`（80 行）＋兩支模式化套件 `tests/browser/backup-suite.js`（198 行）與 `tests/browser/comparison-resilience.js`（143 行，三檔共 37,994 bytes，檔案數 6→3），並於 `tests/app-coverage/run-app.ts` 改以原生 `import()` 取代 `(0, eval)` 轉接。取捨：單看 6 檔試點時，因不再將多句硬塞同一行且納入可複用至其餘 70+ 支測試的 `helpers.js`，展開行數為 421 vs 386（但體積已減 1,488 bytes，檔案數減半）；後續推廣至剩餘瀏覽器腳本即可攤平 `helpers.js` 並達成大幅減行。實機 Chrome 覆蓋率量測（`existing-comparison` + 6 試點情境）確認行數 67.91%（2288/3369）、函式 60.75%（692/1139）不變，分支覆蓋率由 57.08% 略升至 57.13%，總耗時由 35,229ms 降至 34,048ms；`web/` 與 AI harness 皆 0 變動，並同步更新 [MEDIA_PROBE.md](docs/MEDIA_PROBE.md) 手動驗證命令改為 `prepare-fixtures.ts` + `run-app.ts`（含備份產生的前置執行順序）。
+
+**V4（Phase 1 第二波）儲存／練習／離線／錄影瀏覽器測試收斂（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把分散在 13 張小紙條上的「存檔、循環練習、斷網離線、合成錄影」檢查步驟，放回同一個共用工具盒（`helpers.js`）裡並整理成 4 本主題手冊（`storage-suite.js`、`practice-suite.js`、`offline-suite.js`、`capture-suite.js`）；實機用 Chrome 跑完這 15 個情境和前一波 7 個情境共 22 個測試，覆蓋率一丁點都沒有少，以後要改共用等待或下載雜湊檢查只需改一處。
+
+技術決策：沿用 V3 的原生 ESM `import()` 模式，將 13 支 `run-app.ts` 活躍瀏覽器回歸檔（`storage{,-boundaries,-startup-failure}.js`、`practice-{range-change,fallback,natural-end,native-errors}.js`、`offline-{storage,cache-failure,multi-tab}.js`、`capture{,-success,-integrity}.js`，共 1,194 行／115,633 bytes）整併為 4 支模式化套件（共 1,194 行／109,850 bytes），並於 `tests/browser/helpers.js`（80→127 行，+2,341 bytes）抽離 `waitControlsEnabled`、`waitOfflineReady`、`openPanel`、`readMediaDigestSnapshot`、`verifyFileDigest`、`saveAndVerifyDownload` 及 `withIdbPutFault` 的 `abort` 模式（淨結果：檔案 13→4）。`tests/app-coverage/run-app.ts` 改以單一宣告式 `esmSuites` 對照表統一分派全部 21 條已整併情境，移除 `practiceError` 與 22 行 `capture-integrity` 特例 `eval` 邏輯。取捨與邊界：保留 `storage-version-change.js`（CI 的 `verify-storage-version-downloads.ts` 直接比對其檔案 SHA-256）、保留 6 支文件化獨立 `playwright-cli` 腳本（`capture-{comparison,matrix,navigation}.js`、`offline-update.js`、`practice{,-background}.js`），且不觸碰 PR #282 已標記裁剪的孤兒檔以免跨 PR 衝突。實機 Chrome 覆蓋率量測（15 個第二波情境）：行數 74.14%（2498/3369）不變、函式 64.70%（737/1139）不變、分支 62.14%→62.16%（2311→2312/3719），0 page errors；重跑 V3 7 情境亦全數通過且維持行數 67.91%／函式 60.75%／分支 57.13%。`web/` 與 AI harness 皆 0 變動，並同步更新 [MEDIA_PROBE.md](docs/MEDIA_PROBE.md) 與 `tests/unit/offlineCache.test.ts` 參照。
 
 ## 12. #5 短交易、缺片與安全恢復
 
@@ -621,6 +658,10 @@ PR #84 的獨立續審另重現新 QA runner 的兩個收尾缺陷：launch 已�
 
 2026-10-31（#103）：連按「重新檢查」時，以最後一輪的離線結論為準；像先後問兩次門是否鎖好，遲來的舊答案不能蓋掉較新的檢查。啟動、worker 事件與手動重查共用 `refresh` 的遞增序號，在容量前置、原生回覆及錯誤後核對當前輪次。舊通道仍照原五秒期限清理，不序列化而阻擋新檢查，不另設版號或更改 worker／快取／資料格式；建置仍依內容產生新指紋。修正前的誤報、真正 MessageChannel 逾時、原生 SW 回覆與資料保全證據見 [離線回覆順序](docs/evidence/issue-103-offline-status-order.md)。
 
+**P2 Service Worker 增量雜湊複用與子路徑 scope 相容（[#286](https://github.com/sunpochin/dance-stamp/issues/286)）**：就像搬新家時如果大箱子裡的東西沒變、外箱上的安全封條規則也一樣，核對條碼相符就直接搬過去，不必整箱重買一份。以前只要網站改了一行字，離線更新就會把約 31 MB 的 AI 模型與 WASM 全部重抓一次；現在新版安裝時會先比對舊快取裡相同檔案的 SHA-256 指紋與最新安全標頭，全部相符就直接複用、有改才重抓，同時讓 `sw.js` 本身支援子路徑 scope 映射與快取隔離。
+
+技術決策：在 [sw.js](web/sw.js) 的 `install` 流程新增 `reuseVerified(path, previousCaches, freshPolicyHeaders)`：依新到舊掃描同一 scope 前綴（根目錄維持 `dance-stamp-web-`，非根子路徑使用 `dance-stamp-web:${encodeURIComponent(prefix)}:` 避免同源多部署互相覆寫或於 `activate` 前綴誤刪）之舊快取（單一快取開啟失敗時個別略過，不碰無關快取），**僅針對純二進位大型模型／WASM（`.wasm`、`.tflite`）**，且同時滿足（1）舊快取實際 bytes 通過新版 manifest 的 `SHA-256` 驗證、（2）`.wasm` 具備 `Content-Type: application/wasm`、（3）`POLICY_HEADERS` 安全／快取／跨源隔離政策白名單標頭（`cache-control`、`content-security-policy`、`permissions-policy`、`x-content-type-options`、`cross-origin-*` 等）與本輪首筆新鮮網路回應（`freshPolicyHeaders`，立基於 `pagesHeaders` 全站單一 `/*` 政策規則不變量）完全一致時才複用寫入新快取；排除僅用 6 個 `ENTITY_HEADERS` 黑名單反向比對所有標頭的做法（因 Cloudflare Workers Static Assets／CDN 每次回應皆帶唯一 `cf-ray` 及依資源變動的 `cf-cache-status`、`content-encoding`、`vary`、`accept-ranges`，黑名單會導致正式環境每次更新皆誤判失配而重抓 31 MB）。一旦政策標頭更新或為 HTML／JS／CSS／MD 資源則一律重抓，保留「安裝不自動 `skipWaiting`、任一失敗整批刪除候選快取並保留舊快取」原不變量。另以 `scopePrefix()`、`resolveAsset()`、`manifestPath()` 依 `worker.registration?.scope` 動態對應根目錄或子路徑資源（此 PR 僅使 `web/sw.js` 本身具備子路徑 scope 感知；HTML／`offline.js`／Worker 等前端入口之根路徑引用仍待後續子路徑路由專票一併改為相對基底路徑）。新增獨立單元回歸 [swIncremental.test.ts](tests/unit/swIncremental.test.ts)（保留 `offlineCache.test.ts` 原樣）；真實子路徑靜態站與實體手機離線更新仍標記未驗證。
+
 ### 不需人工版號的自動更新檢查（2026-10-30，#13）
 
 沿用家見路正式 Web 的檢查時機：註冊成功後立即、`visibilitychange`、`pageshow`、`online`，以及前景在線每 15 分鐘呼叫 `registration.update()`。背景／離線略過自動檢查；同一輪尚未完成時不重入，失敗保留目前版本，下次事件或手動按鈕可重試。只在正式 SW 註冊成功後掛排程；本機即時更新模式及不支援 SW 的環境維持原入口。
@@ -691,6 +732,10 @@ UI 退出忙碌後暫停可能換掉影片或寫入的操作，保留當次原�
 後續獨立審查 `f95a256` 的實際包另找到 `dist/web/THIRD_PARTY_NOTICES.md` 的五處斷鏈：根文件原樣複製到新位置，但來源測試刻意排除 dist，官方 checker 也只驗完整性。建置現在只為授權 Markdown 副本補回包根目錄的相對路徑，根授權與離線附帶文件保留；版本、SW manifest 與輸出共用同一份轉換後 bytes，不能修好連結卻讓離線校驗期待舊原文。seal／verify 共用 owner 直接檢查傳入包內全部 Markdown bytes 的既有 inline 連結，不讀 repo 推測產物；白名單、語法與主機路由不擴大。原八處固定連網來源仍保留，操作／恢復指南與 119 個本機連結可離線找到目標；新增來源與限制見同一 #15 證據。本次僅授權副本及衍生 cache／manifest 改 bytes，媒體、儲存及 UI 原始碼未改。
 
 2026-11-02（#15，託管 QA 收據）：`scripts/response-receipts.ts` 在任何非同步讀取前建立唯一收據與 pending，重複 URL 分開保存 body；headers／body 各項完成即保存、寫檔錯誤逐筆留下，不讓掛住的另一項連帶丟失已知訊號；drain 以總期限收完期間新到的工作，任何錯誤都拋出 AggregateError。逾時先固定失敗收據，遲到回覆不得補寫或改標；只在頁面／context 仍活著時收尾，不要求產品延後釋放 Worker。排除只把 browser.close 往後移、覆蓋單一 responseError、只 await 一次 pending 快照或吞掉已關閉錯誤。新固定預覽整輪仍 failed：未找到人物分支結束 Worker 後，最後模型 body 無法讀取；所有 70 個回應已有終態收據、原函式與兩份離站下載各自通過。直接 HTTP 原始 bytes 與 CDP 文字 body 分開比較，不重編碼下載或改產品／CSP 來補綠。原輪缺逐筆識別，唯一根因仍不能回填；來源、工具探測失敗及限制見 [#15 收據續驗](docs/evidence/issue-15-web-package.md#2026-11-02-託管操作的逐筆回應收據)。
+
+**V2（Phase 0a）將人物分析模型移出 Git 並於建置期依 SHA-256 快取（[#281](https://github.com/sunpochin/dance-stamp/issues/281)）**：像把 4.5 MB 重的大音響搬出倉庫，改在需要組裝教室時才從官方原廠拿同一型號、對過序號再放進工具箱，做好的教室成品（`dist/web` 與離線下載包）照樣 100% 附帶音響、完全不用連網就能用，但倉庫本身立刻瘦了 34,351 行。
+
+技術決策：將 `vendor/mediapipe/efficientdet-lite0.tflite`（4.50 MB、34,351 行）移出 Git，維持 `vendor/mediapipe/LICENSE` 與第三方授權不變；`scripts/web-assets.ts` 新增 `visionModelUrl` 與 `ensureVisionModel(root)`，將模型落地至 `.gitignore` 已忽略的 `.cache/mediapipe/efficientdet-lite0.tflite`。`ensureVisionModel` 在寫入磁碟前先驗證 `binaryAssetHashes['person-model.tflite']`（SHA-256 `0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb`）再以含 `randomUUID()` 之唯一暫存檔原子換名，命中快取即 0 網路請求，並在 `build-web.ts`、`run-app.ts`、`verify-vs-save-tail.ts`、`dev-reload.ts`、`run-mve2-benchmark.ts` 與 `releasePackage.test.ts`（`beforeAll` 顯式設定 `35_000` ms 逾時以涵蓋冷啟動 30 秒下載上限）統一呼叫。取捨：把 4.5 MB 二進位抽離 Git 可降低 clone 與行數噪訊約 41%，代價是全新環境首次建置／測試需可存取官方 GCS URL（離線環境只需預置 `.cache/mediapipe/efficientdet-lite0.tflite`）；產出的 `dist/web` 指紋維持位元級一致。
 
 ## 22. #3 首輪成檔量測與手機測試入口
 
