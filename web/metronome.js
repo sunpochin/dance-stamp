@@ -99,8 +99,12 @@ document.addEventListener('keydown', event => {
   if (action.type === 'toggle') toggle.click();
   else if (action.type === 'tap') tap();
   else if (action.type === 'adjustBpm') {
-    // 停止狀態下也更新狀態文字，讓鍵盤與螢幕閱讀器使用者都能立即收到新速度回饋。
+    // 觸頂（300）或觸底（20）速度未變時不可重呼叫 setTempo，否則播放中會無故 stop/start 重設拍點相位。
     const nextBpm = Math.max(20, Math.min(300, Math.round((bpm + action.delta) * 10) / 10));
+    if (nextBpm === bpm) {
+      if (!running && !starting) say('play-status', `目前速度：${bpm} BPM。`);
+      return;
+    }
     if (setTempo(nextBpm) && !running && !starting) say('play-status', `目前速度：${bpm} BPM。`);
   }
 });

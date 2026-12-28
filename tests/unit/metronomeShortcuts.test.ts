@@ -44,8 +44,11 @@ test('焦點在 input、select、textarea、contentEditable、連結或媒體元
   expect(resolveMetronomeShortcut({ key: 'ArrowUp', target: { tagName: 'BUTTON' } })).toEqual({ type: 'adjustBpm', delta: 1 });
 });
 
-test('組合修飾鍵、長按重複或無關按鍵皆安全忽略', () => {
+test('組合修飾鍵、IME 組字中、長按重複或無關按鍵皆安全忽略', () => {
   const body = { tagName: 'BODY' };
+  expect(resolveMetronomeShortcut({ code: 'Space', key: ' ', isComposing: true, target: body })).toBeNull();
+  expect(resolveMetronomeShortcut({ key: 'ArrowDown', isComposing: true, target: body })).toBeNull();
+  expect(resolveMetronomeShortcut({ key: 't', keyCode: 229, target: body })).toBeNull();
   expect(resolveMetronomeShortcut({ code: 'Space', key: ' ', repeat: true, target: body })).toBeNull();
   expect(resolveMetronomeShortcut({ key: 't', ctrlKey: true, target: body })).toBeNull();
   expect(resolveMetronomeShortcut({ key: 't', metaKey: true, target: body })).toBeNull();

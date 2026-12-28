@@ -12,6 +12,8 @@ const IGNORED_TAGS = new Set(['INPUT', 'SELECT', 'TEXTAREA', 'A', 'VIDEO', 'AUDI
  * @typedef {{
  *   code?: string,
  *   key?: string,
+ *   keyCode?: number,
+ *   isComposing?: boolean,
  *   repeat?: boolean,
  *   ctrlKey?: boolean,
  *   metaKey?: boolean,
@@ -39,12 +41,13 @@ function isIgnoredShortcutTarget(target) {
 }
 
 /**
- * 將 keydown 事件映射為純節拍器操作；焦點在輸入元件、含系統修飾鍵或長按重複時回傳 null。
+ * 將 keydown 事件映射為純節拍器操作；焦點在輸入元件、中文輸入法組字中、含系統修飾鍵或長按重複時回傳 null。
  * @param {ShortcutKeyEvent | null | undefined} event
  * @returns {MetronomeShortcutAction | null}
  */
 export function resolveMetronomeShortcut(event) {
-  if (!event || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return null;
+  // 中文等 IME 組字期間（isComposing 或傳統 keyCode 229）空白鍵與上下鍵屬於選字操作，不可攔截為節拍器指令。
+  if (!event || event.isComposing || event.keyCode === 229 || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return null;
   if (isIgnoredShortcutTarget(event.target)) return null;
 
   const targetTag = event.target && typeof event.target === 'object' && 'tagName' in event.target && typeof event.target.tagName === 'string'
