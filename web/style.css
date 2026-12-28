@@ -117,3 +117,12 @@ body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recov
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment-settings { display: none !important; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 自動爬坡區塊沿用練習卡色票，進度與倒數使用等寬數字避免跳動。 */
+.ramp-panel { margin: 16px 0; padding: 14px; border: 1px solid #455258; border-radius: 10px; background: #1b272c; }
+.ramp-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ramp-header h3 { margin: 0; font-size: 1rem; color: #b9f2c8; }
+.ramp-header .check-label { margin: 0; flex-direction: row; align-items: center; }
+.ramp-header .check-label input { width: 24px; min-height: 24px; }
+.ramp-progress-box { margin: 12px 0; padding: 12px; border: 1px solid #455258; border-radius: 8px; background: #141c20; }
+.ramp-status { margin: 0 0 6px; color: #f4f2ee; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ramp-countdown { margin: 4px 0 8px; color: #b9f2c8; font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
