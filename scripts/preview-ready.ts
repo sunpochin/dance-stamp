@@ -41,11 +41,17 @@ function parseArgs(argv: string[]): CliOptions {
   return { serve, json, printDeployCmd, port }
 }
 
-function safeBranchAlias(): string {
-  const result = Bun.spawnSync(['git', 'branch', '--show-current'], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
-  const raw = result.exitCode === 0 ? result.stdout.toString().trim() : ''
-  // 限制長度並移除尾端連字號，避免超出 Cloudflare DNS 子網域標籤上限。
-  const slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36).replace(/^-+|-+$/g, '')
+export function safeBranchAlias(rawOverride?: string): string {
+  const raw = rawOverride !== undefined
+    ? rawOverride.trim()
+    : (() => {
+        const result = Bun.spawnSync(['git', 'branch', '--show-current'], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
+        return result.exitCode === 0 ? result.stdout.toString().trim() : ''
+      })()
+  // Cloudflare Workers --preview-alias 必須以小寫英文字母開頭，且限制長度避免超出 DNS 子網域標籤上限。
+  const normalized = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  const prefixed = /^[0-9]/.test(normalized) ? `pr-${normalized}` : normalized
+  const slug = prefixed.slice(0, 36).replace(/^-+|-+$/g, '')
   return slug || 'preview-check'
 }
 
@@ -92,7 +98,9 @@ async function main(): Promise<void> {
   process.exitCode = await server.exited
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : '預覽檢核發生未知錯誤。')
-  process.exitCode = 1
-})
+if (import.meta.main) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : '預覽檢核發生未知錯誤。')
+    process.exitCode = 1
+  })
+}

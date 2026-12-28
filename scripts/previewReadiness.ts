@@ -27,6 +27,21 @@ const ALLOWED_USER_LINK_ORIGINS = [
 const VENDOR_SCRIPT_FILES = new Set(['vision-bundle.js', 'vision-wasm.js', 'vision-simd.js'])
 const MEDIAPIPE_DORMANT_LOG_URL = 'https://odml.pa.googleapis.com/v1/log'
 const MEDIAPIPE_DORMANT_LOG_ORIGIN = 'https://odml.pa.googleapis.com'
+// Emscripten runtime 註解內既有的標準規格／issue 參考來源；不允許任何可通過 connect-src 的執行期端點。
+const EMSCRIPTEN_COMMENT_ORIGINS = new Set([
+  'https://github.com',
+  'http://kripken.github.io',
+  'https://developer.mozilla.org',
+  'http://unicode.org',
+  'http://en.wikipedia.org',
+  'https://www.ietf.org',
+  'https://tools.ietf.org',
+  'http://pubs.opengroup.org',
+  'http://server.com:4324',
+  'https://webkit.org',
+  'https://bugzil.la',
+  'https://www.khronos.org',
+])
 
 const TRACKING_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: 'google-analytics', pattern: /google-analytics\.com|googletagmanager\.com|\bgtag\s*\(/i },
@@ -120,17 +135,74 @@ export function parseCsp(csp: string): Map<string, string[]> {
   return directives
 }
 
-function cspAllowsHost(sources: string[], origin: string): boolean {
-  const host = new URL(origin).host
-  for (const source of sources) {
-    if (source === '*' || source === 'https:' || source === 'http:') return true
-    if (source === origin || source.startsWith(`${origin}/`)) return true
-    if (source.startsWith('https://*.')) {
-      const suffix = source.slice('https://*.'.length).split('/')[0]
-      if (host.endsWith(`.${suffix}`)) return true
+export function cspAllowsHost(sources: string[], origin: string): boolean {
+  const parsed = new URL(origin)
+  const host = parsed.host.toLowerCase()
+  const scheme = parsed.protocol.toLowerCase()
+  for (const rawSource of sources) {
+    const source = rawSource.trim()
+    if (!source || source === "'none'" || source.startsWith("'")) continue
+    if (source === '*' || source.toLowerCase() === scheme) return true
+    if (/^[a-z][a-z\d+.-]*:$/i.test(source)) continue
+    if (/^https?:\/\//i.test(source) || /^wss?:\/\//i.test(source)) {
+      const withoutScheme = source.replace(/^[a-z]+:\/\//i, '')
+      const hostPattern = withoutScheme.split('/')[0].toLowerCase()
+      if (hostPattern.startsWith('*.')) {
+        const suffix = hostPattern.slice(2)
+        if (suffix && host.endsWith(`.${suffix}`)) return true
+      } else if (host === hostPattern) {
+        return true
+      }
+      continue
+    }
+    // W3C CSP Level 2/3 允許省略 scheme 的 host-source（如 *.googleapis.com 或 tracker.example.net）；必須納入判定避免漏放行。
+    const hostPattern = source.split('/')[0].toLowerCase()
+    if (hostPattern.startsWith('*.')) {
+      const suffix = hostPattern.slice(2)
+      if (suffix && host.endsWith(`.${suffix}`)) return true
+    } else if (host === hostPattern) {
+      return true
     }
   }
   return false
+}
+
+function validateDirectiveTokens(
+  directiveName: string,
+  tokens: string[] | undefined,
+  options: {
+    requiredSelf?: boolean
+    allowedKeywords: ReadonlySet<string>
+    allowOptInHttps: boolean
+  },
+  errors: string[],
+): void {
+  if (!tokens || tokens.length === 0) {
+    errors.push(`CSP 必須明確宣告 ${directiveName}，不可省略並退回 default-src`)
+    return
+  }
+  if (options.requiredSelf && !tokens.includes("'self'")) {
+    errors.push(`CSP ${directiveName} 必須包含 'self'`)
+  }
+  if (tokens.includes("'none'") && tokens.length > 1) {
+    errors.push(`CSP ${directiveName} 含 'none' 時不可混用其他來源`)
+  }
+  for (const token of tokens) {
+    if (options.allowedKeywords.has(token)) continue
+    if (!options.allowOptInHttps) {
+      errors.push(`CSP ${directiveName} 不可放寬 ${token}`)
+      continue
+    }
+    // 僅接受明確 https:// 且不含萬用字元 * 的核准來源，全面拒絕無 scheme 主機、ws:/wss:、blob: 與寬鬆萬用字元。
+    if (!token.startsWith('https://') || token.includes('*')) {
+      errors.push(`CSP ${directiveName} 不可放寬或包含未核准來源：${token}`)
+      continue
+    }
+    const origin = originOf(token)
+    if (!origin || !ALLOWED_OPT_IN_ORIGINS.some(allowed => allowed === origin)) {
+      errors.push(`CSP ${directiveName} 包含未核准外部來源：${token}`)
+    }
+  }
 }
 
 export function auditCspAndHeaders(headersContent: string, expectedHeaders = pagesHeaders): {
@@ -158,33 +230,50 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
   }
   const csp = headers['content-security-policy'] ?? ''
   const directives = parseCsp(csp)
-  const defaultSrc = directives.get('default-src') ?? []
-  const scriptSrc = directives.get('script-src') ?? []
-  const connectSrc = directives.get('connect-src') ?? []
-  const workerSrc = directives.get('worker-src') ?? []
-  const mediaSrc = directives.get('media-src') ?? []
-  if (!defaultSrc.includes("'self'") || defaultSrc.includes('*')) errors.push("CSP default-src 必須限定 'self' 且不可含萬用字元 *")
-  if (!scriptSrc.includes("'self'")) errors.push("CSP script-src 必須包含 'self'")
-  for (const forbidden of ["'unsafe-inline'", "'unsafe-eval'", '*', 'https:', 'http:', 'data:']) {
-    if (scriptSrc.includes(forbidden)) errors.push(`CSP script-src 不可放寬 ${forbidden}`)
+  const defaultSrc = directives.get('default-src')
+  const scriptSrc = directives.get('script-src')
+  const styleSrc = directives.get('style-src')
+  const imgSrc = directives.get('img-src')
+  const connectSrc = directives.get('connect-src')
+  const frameSrc = directives.get('frame-src')
+  const workerSrc = directives.get('worker-src')
+  const mediaSrc = directives.get('media-src')
+  // 所有關鍵 CSP 指引皆採白名單預設拒絕（fail-closed），防止省略 connect-src 或以無 scheme 主機繞過檢查。
+  if (!defaultSrc || defaultSrc.length !== 1 || defaultSrc[0] !== "'self'") {
+    errors.push("CSP default-src 必須嚴格限定為單一 'self'")
   }
-  for (const source of scriptSrc) {
-    if (source.startsWith('http://') || source.startsWith('https://')) {
-      const origin = originOf(source)
-      if (!origin || !ALLOWED_OPT_IN_ORIGINS.some(allowed => allowed === origin)) {
-        errors.push(`CSP script-src 包含未核准外部來源：${source}`)
-      }
-    }
+  validateDirectiveTokens('script-src', scriptSrc, {
+    requiredSelf: true,
+    allowedKeywords: new Set(["'self'", "'wasm-unsafe-eval'"]),
+    allowOptInHttps: true,
+  }, errors)
+  validateDirectiveTokens('style-src', styleSrc, {
+    requiredSelf: true,
+    allowedKeywords: new Set(["'self'"]),
+    allowOptInHttps: true,
+  }, errors)
+  validateDirectiveTokens('img-src', imgSrc, {
+    requiredSelf: true,
+    allowedKeywords: new Set(["'self'", 'data:', 'blob:']),
+    allowOptInHttps: false,
+  }, errors)
+  validateDirectiveTokens('media-src', mediaSrc, {
+    requiredSelf: true,
+    allowedKeywords: new Set(["'self'", 'blob:']),
+    allowOptInHttps: false,
+  }, errors)
+  if (mediaSrc && !mediaSrc.includes('blob:')) {
+    errors.push("CSP media-src 必須限定 'self' blob:")
   }
-  for (const source of connectSrc) {
-    if (source === '*' || source === 'https:' || source === 'http:') errors.push(`CSP connect-src 不可放寬 ${source}`)
-    else if (source.startsWith('http://') || source.startsWith('https://')) {
-      const origin = originOf(source)
-      if (!origin || !ALLOWED_OPT_IN_ORIGINS.some(allowed => allowed === origin)) {
-        errors.push(`CSP connect-src 包含未核准外部來源：${source}`)
-      }
-    }
-  }
+  validateDirectiveTokens('connect-src', connectSrc, {
+    requiredSelf: true,
+    allowedKeywords: new Set(["'self'"]),
+    allowOptInHttps: true,
+  }, errors)
+  validateDirectiveTokens('frame-src', frameSrc, {
+    allowedKeywords: new Set(["'none'", "'self'"]),
+    allowOptInHttps: true,
+  }, errors)
   for (const [name, expectedToken] of [
     ['object-src', "'none'"],
     ['base-uri', "'none'"],
@@ -194,8 +283,8 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
     const tokens = directives.get(name) ?? []
     if (tokens.length !== 1 || tokens[0] !== expectedToken) errors.push(`CSP ${name} 必須嚴格為 ${expectedToken}`)
   }
-  if (workerSrc.length !== 1 || workerSrc[0] !== "'self'") errors.push("CSP worker-src 必須嚴格為 'self'")
-  if (!mediaSrc.includes("'self'") || !mediaSrc.includes('blob:') || mediaSrc.includes('*')) errors.push("CSP media-src 必須限定 'self' blob:")
+  if (!workerSrc || workerSrc.length !== 1 || workerSrc[0] !== "'self'") errors.push("CSP worker-src 必須嚴格為 'self'")
+  const effectiveConnectSrc = connectSrc ?? defaultSrc ?? []
   if (headers['x-content-type-options'] !== 'nosniff') errors.push('缺少 X-Content-Type-Options: nosniff')
   if (headers['cache-control'] !== 'no-store') errors.push('預覽政策要求 Cache-Control: no-store 以避免快取與 SW 政策漂移')
   if (headers['permissions-policy'] !== 'camera=(self), microphone=(), geolocation=()') {
@@ -207,7 +296,17 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
   if (!rules.some(rule => rule.path.endsWith('.tflite') && rule.headers['content-type'])) {
     warnings.push('person-model.tflite 未於 _headers 明定 Content-Type（#15 實測託管站回應缺 Content-Type；若加分路徑規則須同步檢核 web/sw.js）')
   }
-  return { errors, warnings, connectSrc }
+  return { errors, warnings, connectSrc: effectiveConnectSrc }
+}
+
+function extractHttpUrls(content: string): string[] {
+  const urls: string[] = []
+  for (const match of content.matchAll(/https?:\/\/[^\s'"`<>)]+/g)) {
+    // 移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col，確保 URL 解析出真實 origin。
+    const cleaned = match[0].replace(/[.,;]+$/, '').replace(/^(https?:\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+    urls.push(cleaned)
+  }
+  return urls
 }
 
 export function auditExternalUrls(
@@ -250,18 +349,43 @@ export function auditExternalUrls(
         errors.push(`${file}: <a> 包含未核准外部連結：${href}`)
       }
     }
+    // 額外掃描整份 HTML 所有 http(s) 字串，防堵未加引號屬性、inline style url() 或 srcset 夾帶外部請求。
+    for (const url of extractHttpUrls(content)) {
+      const origin = originOf(url)
+      if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
+        errors.push(`${file}: 包含未核准外部網址：${url}`)
+      }
+    }
     if (!/<link\b[^>]*\brel\s*=\s*["']manifest["']/i.test(content) && file === 'index.html') {
       warnings.push('index.html 尚未附 Web App Manifest（<link rel="manifest">），iPhone／Android 加入主畫面模式將缺少獨立圖示與顯示設定')
     }
     return { errors, warnings }
   }
   if (VENDOR_SCRIPT_FILES.has(file)) {
-    if (file === 'vision-bundle.js' && content.includes(MEDIAPIPE_DORMANT_LOG_URL)) {
-      // MediaPipe 套件內建未使用 log 端點字串，確認 CSP connect-src 主動阻擋而非放寬。
-      if (cspAllowsHost(connectSrc, MEDIAPIPE_DORMANT_LOG_ORIGIN)) {
-        errors.push(`${file}: CSP connect-src 誤放行 MediaPipe 內建記錄端點 ${MEDIAPIPE_DORMANT_LOG_ORIGIN}`)
-      } else {
-        warnings.push(`${file}: 含 MediaPipe 內建停用記錄端點字串，已確認遭 CSP connect-src 阻擋`)
+    // 逐筆掃描第三方 vendor bundle 內全部 URL，而非整檔跳過，防止升級套件時夾帶被 connect-src 放行的端點。
+    const urls = extractHttpUrls(content)
+    if (file === 'vision-bundle.js') {
+      let sawDormantLog = false
+      for (const url of urls) {
+        if (url === MEDIAPIPE_DORMANT_LOG_URL) {
+          sawDormantLog = true
+        } else {
+          errors.push(`${file}: 第三方套件出現未預期的外部網址：${url}`)
+        }
+      }
+      if (sawDormantLog) {
+        if (cspAllowsHost(connectSrc, MEDIAPIPE_DORMANT_LOG_ORIGIN)) {
+          errors.push(`${file}: CSP connect-src 誤放行 MediaPipe 內建記錄端點 ${MEDIAPIPE_DORMANT_LOG_ORIGIN}`)
+        } else {
+          warnings.push(`${file}: 含 MediaPipe 內建停用記錄端點字串，已確認遭 CSP connect-src 阻擋`)
+        }
+      }
+    } else {
+      for (const url of urls) {
+        const origin = originOf(url)
+        if (!origin || !EMSCRIPTEN_COMMENT_ORIGINS.has(origin) || cspAllowsHost(connectSrc, origin)) {
+          errors.push(`${file}: WASM loader 出現未核准或可連線的外部網址：${url}`)
+        }
       }
     }
     return { errors, warnings }

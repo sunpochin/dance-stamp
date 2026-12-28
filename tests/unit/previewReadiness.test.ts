@@ -9,8 +9,10 @@ import {
   auditExternalUrls,
   auditPreviewDist,
   auditWranglerConfig,
+  cspAllowsHost,
   formatPreviewReport,
 } from '../../scripts/previewReadiness'
+import { safeBranchAlias } from '../../scripts/preview-ready'
 import { binaryAssetHashes, notices, pagesHeaders, webFiles } from '../../scripts/web-assets'
 
 const repoRoot = resolve(import.meta.dir, '../..')
@@ -133,6 +135,32 @@ test('CSP 與 _headers 檢核拒絕放寬 script-src、未知 connect-src、分�
 
   const missingNosniff = pagesHeaders.replace('  X-Content-Type-Options: nosniff\n', '')
   expect(auditCspAndHeaders(missingNosniff).errors.some(err => err.includes('nosniff'))).toBe(true)
+
+  // 無 scheme 主機、萬用字元、ws:/wss:、blob: script、省略 connect-src 與放寬 default-src/img-src 皆須預設拒絕。
+  const schemelessScript = pagesHeaders.replace("script-src 'self'", "script-src 'self' static.cloudflareinsights.com")
+  expect(auditCspAndHeaders(schemelessScript).errors.some(err => err.includes('static.cloudflareinsights.com'))).toBe(true)
+
+  const blobScript = pagesHeaders.replace("script-src 'self'", "script-src 'self' blob:")
+  expect(auditCspAndHeaders(blobScript).errors.some(err => err.includes('blob:'))).toBe(true)
+
+  const wildcardConnect = pagesHeaders.replace('https://www.googleapis.com', 'https://*.googleapis.com')
+  expect(auditCspAndHeaders(wildcardConnect).errors.some(err => err.includes('https://*.googleapis.com'))).toBe(true)
+
+  const wssConnect = pagesHeaders.replace("connect-src 'self'", "connect-src 'self' wss://tracker.example.net")
+  expect(auditCspAndHeaders(wssConnect).errors.some(err => err.includes('wss://tracker.example.net'))).toBe(true)
+
+  const omittedConnect = pagesHeaders.replace(/connect-src [^;]+;\s*/, '')
+  expect(auditCspAndHeaders(omittedConnect).errors.some(err => err.includes('明確宣告 connect-src'))).toBe(true)
+
+  const widenedDefault = pagesHeaders.replace("default-src 'self'", "default-src 'self' https:")
+  expect(auditCspAndHeaders(widenedDefault).errors.some(err => err.includes('default-src'))).toBe(true)
+
+  const widenedImg = pagesHeaders.replace("img-src 'self' data:", "img-src 'self' data: https://pixel.example.net")
+  expect(auditCspAndHeaders(widenedImg).errors.some(err => err.includes('img-src'))).toBe(true)
+
+  expect(cspAllowsHost(['odml.pa.googleapis.com'], 'https://odml.pa.googleapis.com')).toBe(true)
+  expect(cspAllowsHost(['*.googleapis.com'], 'https://odml.pa.googleapis.com')).toBe(true)
+  expect(cspAllowsHost(["'self'", 'https://www.googleapis.com'], 'https://odml.pa.googleapis.com')).toBe(false)
 })
 
 test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄端點放寬都會失敗', () => {
@@ -151,6 +179,18 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   const blockedOdml = auditExternalUrls('vision-bundle.js', '"https://odml.pa.googleapis.com/v1/log"', ["'self'", 'https://www.googleapis.com'])
   expect(blockedOdml.errors).toEqual([])
   expect(blockedOdml.warnings.some(warn => warn.includes('遭 CSP connect-src 阻擋'))).toBe(true)
+
+  const schemelessOdml = auditExternalUrls('vision-bundle.js', '"https://odml.pa.googleapis.com/v1/log"', ["'self'", '*.googleapis.com'])
+  expect(schemelessOdml.errors.some(err => err.includes('誤放行'))).toBe(true)
+
+  const unexpectedVendorUrl = auditExternalUrls('vision-bundle.js', '"https://www.googleapis.com/upload/v1/track"', ["'self'", 'https://www.googleapis.com'])
+  expect(unexpectedVendorUrl.errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+
+  const unexpectedWasmUrl = auditExternalUrls('vision-wasm.js', 'fetch("https://www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com'])
+  expect(unexpectedWasmUrl.errors.some(err => err.includes('WASM loader 出現未核准或可連線的外部網址'))).toBe(true)
+
+  const htmlInlineCssUrl = auditExternalUrls('index.html', '<div style="background:url(https://tracker.example.net/p.png)"></div>', ["'self'"])
+  expect(htmlInlineCssUrl.errors.some(err => err.includes('未核准外部網址'))).toBe(true)
 
   const scratch = makeScratchDist()
   try {
@@ -206,4 +246,8 @@ test('CLI 支援 --check --json 與 --print-deploy-cmd，且拒絕未知或正�
     expect(rejected.exitCode).toBe(1)
     expect(rejected.stderr.toString()).toContain('不執行正式部署')
   }
+
+  expect(safeBranchAlias('259-preparation-v1')).toBe('pr-259-preparation-v1')
+  expect(safeBranchAlias('chore/preview-deploy-readiness')).toBe('chore-preview-deploy-readiness')
+  expect(safeBranchAlias('---')).toBe('preview-check')
 })
