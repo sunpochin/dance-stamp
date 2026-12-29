@@ -58,11 +58,10 @@ export function webNotice(file: string, source: string) {
 export const webPaths = new Map([...webFiles, ...notices].map(file => [file === 'index.html' ? '/' : `/${file}`, file]))
 export const webHeaders = {
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-  // 防點擊劫持、減少 Referrer 外洩，並採 same-origin-allow-popups + credentialless 在不破壞 Google 登入彈窗的前提下補齊站點隔離。
+  // 以 same-origin-allow-popups 與 same-origin CORP 隔離跨源 opener 及資源，同時保留 #209 Google Identity Services OAuth 彈窗／iframe（frame-src https://accounts.google.com/gsi/）與 Safari 相容性；不設 COEP，因搭配 same-origin-allow-popups 仍無法取得 crossOriginIsolated，反而會阻擋未宣告 COEP 的跨源 iframe。
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
-  'Cross-Origin-Embedder-Policy': 'credentialless',
   'Cross-Origin-Resource-Policy': 'same-origin',
   // 逐一列出選用雲端所需來源；本機功能不主動載入 Google，也不放寬任意 CDN、eval 或影片來源。
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com; frame-src https://accounts.google.com/gsi/; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",

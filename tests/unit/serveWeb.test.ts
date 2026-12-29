@@ -25,22 +25,36 @@ test('獨立包的 HTTP 白名單保留正常回應；啟動後的檔案／父�
       try { await fetch(url); ready = true; break } catch { await Bun.sleep(10) }
     }
     expect(ready).toBe(true)
+    // DAST 掃描器會探測 /robots.txt、/sitemap.xml 與禁用方法；404 必須與 dist/web/_headers 一樣帶齊安全標頭且不含 COEP。
+    const expectNotFoundHeaders = (response: Response) => {
+      expect(response.status).toBe(404)
+      expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
+      expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
+      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+      expect(response.headers.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin')
+      expect(response.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin-allow-popups')
+      expect(response.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin')
+      expect(response.headers.get('Content-Security-Policy')).toBe(webHeaders['Content-Security-Policy'])
+      expect(response.headers.get('Permissions-Policy')).toBe(webHeaders['Permissions-Policy'])
+      expect(response.headers.get('Cross-Origin-Embedder-Policy')).toBeNull()
+    }
+    expect('Cross-Origin-Embedder-Policy' in webHeaders).toBe(false)
     for (const [path, file] of webPaths) {
       const response = await fetch(url + path)
       expect(response.status).toBe(200)
       expect(await response.text()).toBe(`synthetic public ${file}`)
       for (const [header, value] of Object.entries(webHeaders)) expect(response.headers.get(header)).toBe(value)
+      expect(response.headers.get('Cross-Origin-Embedder-Policy')).toBeNull()
     }
     const head = await fetch(url + '/main.js', { method: 'HEAD' })
     expect(head.status).toBe(200); expect(await head.text()).toBe('')
-    // 正常主機與下載包不能意外提供本機開發控制；404 回應亦須帶基礎防嗅探與不快取標頭。
-    for (const path of ['/sentinel.txt', '/.git/config', '/release.json', '/_headers', '/test-reference.mp4', '/__dev/revision', '/__dev/reload.js']) {
+    // 正常主機與下載包不能意外提供本機開發控制；404 回應亦須帶齊全站安全標頭且不含 COEP。
+    for (const path of ['/robots.txt', '/sitemap.xml', '/sentinel.txt', '/.git/config', '/release.json', '/_headers', '/test-reference.mp4', '/__dev/revision', '/__dev/reload.js']) {
       const response = await fetch(url + path)
-      expect(response.status).toBe(404)
-      expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
-      expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expectNotFoundHeaders(response)
     }
-    for (const method of ['POST', 'PUT', 'DELETE']) expect((await fetch(url, { method })).status).toBe(404)
+    for (const method of ['POST', 'PUT', 'DELETE']) expectNotFoundHeaders(await fetch(url, { method }))
     const file = join(root, 'dist/web/main.js')
     // 啟動後才換連結，防止只在啟動時驗一次而留下後續讀檔缺口。
     for (const kind of ['symlink', 'dangling', 'hardlink', 'directory']) {
@@ -52,7 +66,7 @@ test('獨立包的 HTTP 白名單保留正常回應；啟動後的檔案／父�
       for (const method of ['GET', 'HEAD']) {
         const response = await fetch(url + '/main.js', { method })
         expect(await response.text()).not.toContain(privateBytes)
-        expect(response.status).toBe(404)
+        expectNotFoundHeaders(response)
       }
       expect(readFileSync(sentinel, 'utf8')).toBe(privateBytes)
       rmSync(file, { recursive: true }); writeFileSync(file, 'synthetic restored')
@@ -62,7 +76,7 @@ test('獨立包的 HTTP 白名單保留正常回應；啟動後的檔案／父�
     for (const directory of ['dist/web', 'dist', '']) {
       const path = join(root, directory), saved = join(fixture, 'saved')
       renameSync(path, saved); symlinkSync(saved, path)
-      expect((await fetch(url + '/main.js')).status).toBe(404)
+      expectNotFoundHeaders(await fetch(url + '/main.js'))
       rmSync(path); renameSync(saved, path)
     }
   } finally {

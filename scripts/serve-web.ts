@@ -20,7 +20,8 @@ const live = watching ? await (await import('./dev-web')).watchWeb(base) : undef
 const paths = new Map(webPaths)
 if (live) paths.set('/__dev/reload.js', '../../scripts/dev-reload.js')
 if (process.env.DANCE_STAMP_TEST_MEDIA === '1') paths.set('/test-reference.mp4', '../../output/media-feasibility/reference.mp4')
-const notFoundHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+// 404 回應（如 DAST 探測的 /robots.txt、/sitemap.xml、禁用方法或異常連結）亦套用完整安全標頭，與靜態站 dist/web/_headers 的 /* 政策一致。
+const notFoundHeaders = { ...webHeaders, 'Content-Type': 'text/plain; charset=utf-8' }
 const server = Bun.serve({
   hostname, port,
   tls: cert && key ? { cert: Bun.file(cert), key: Bun.file(key) } : undefined,
@@ -28,7 +29,7 @@ const server = Bun.serve({
     const pathname = new URL(request.url).pathname
     if (live && pathname === '/__dev/revision' && request.method === 'GET') return Response.json(live.state(), { headers: webHeaders })
     const file = paths.get(pathname)
-    // 明確白名單且只允許讀取，不能用此伺服器上傳影片或讀到 .env／Git；404 回應亦附基礎防嗅探標頭。
+    // 明確白名單且只允許讀取，不能用此伺服器上傳影片或讀到 .env／Git；404 回應亦帶齊全站安全標頭。
     if (!file || !['GET', 'HEAD'].includes(request.method)) return new Response('Not found', { status: 404, headers: notFoundHeaders })
     const target = resolve(root, file)
     try {
