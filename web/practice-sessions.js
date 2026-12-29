@@ -15,7 +15,8 @@ export function sessionHistory(data, segmentId) {
 }
 /** @param {import('./types').Library} data */
 export function practiceSuggestion(data) {
-  const choice = [...data.practiceChoices].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id.localeCompare(a.id))[0];
+  // 同時間戳時優先採用本機資料集自己的明確選擇，避免外庫較快時鐘或衝突副本卡住操作。
+  const choice = [...data.practiceChoices].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || Number(b.id === data.sourceLibraryId) - Number(a.id === data.sourceLibraryId) || b.id.localeCompare(a.id))[0];
   if (choice?.mode === 'skip') return { reason: '已略過建議，可自由選段。' };
   if (choice?.segmentId) return { segment: data.segments.find(s => s.id === choice.segmentId), reason: '你選的下次片段。' };
   const latest = new Map();
@@ -32,7 +33,10 @@ export function savePracticeSession(data, session) {
 /** @param {import('./types').Library} data @param {string | undefined} segmentId @param {boolean} [skip] */
 export function chooseNextPractice(data, segmentId, skip = false) {
   const previous = data.practiceChoices.find(c => c.id === data.sourceLibraryId);
+  const maxExistingMs = Math.max(0, ...data.practiceChoices.filter(c => c.id !== data.sourceLibraryId).map(c => Date.parse(c.updatedAt) || 0));
   data.practiceChoices = data.practiceChoices.filter(c => c.id !== data.sourceLibraryId);
   if (!segmentId && !skip) return;
-  data.practiceChoices.push({ id: data.sourceLibraryId, mode: skip ? 'skip' : 'selected', ...(segmentId ? { segmentId } : {}), updatedAt: new Date().toISOString(), revision: (previous?.revision || 0) + 1 });
+  // 保留他庫紀錄，但本機明確選擇須單調晚於現存未來時鐘（達上限時由 practiceSuggestion 優先本機 ID）。
+  const nextMs = Math.min(Math.max(Date.now(), maxExistingMs + 1), 8_640_000_000_000_000);
+  data.practiceChoices.push({ id: data.sourceLibraryId, mode: skip ? 'skip' : 'selected', ...(segmentId ? { segmentId } : {}), updatedAt: new Date(nextMs).toISOString(), revision: (previous?.revision || 0) + 1 });
 }

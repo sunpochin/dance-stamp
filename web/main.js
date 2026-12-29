@@ -6,7 +6,7 @@ import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
-import { sourceCrop } from './follow.js';
+import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
 import { createCloudUI } from './cloud-ui.js';
 import { createPracticeSessionsUI } from './practice-sessions-ui.js';
@@ -400,62 +400,22 @@ function resetAdjustedSide(repaint = true) {
   }
   if (repaint && !adjustedSide.hidden) drawAdjustedSide(recipe());
 }
-/** @param {import('./types').OverlayPresentation['reference']} layer */
-function drawVideoLayer(targetContext, video, width, height, mirror, layer, alpha = 1, anchor = 0.5) {
-  if (video.readyState < 2) return;
-  // 所有試看先使用同一人物裁切，再做各框自己的縮放與鏡像，避免新框退回未跟隨的原畫面。
-  const crop = sourceCrop(video, following.track(video === reference ? 'reference' : 'self'));
-  const rect = contain(crop.width, crop.height, width, height);
-  targetContext.save();
-  // 平移在鏡像／縮放之外，向右仍是向右；失敗也還原，避免下一幀累加變換。
-  try {
-    targetContext.globalAlpha = alpha;
-    targetContext.translate((width - rect.width) * anchor + rect.width / 2 + layer.x * width, height / 2 + layer.y * height);
-    targetContext.scale(layer.scale * (mirror ? -1 : 1), layer.scale);
-    targetContext.drawImage(video, crop.x, crop.y, crop.width, crop.height, -rect.width / 2, -rect.height / 2, rect.width, rect.height);
-  } finally { targetContext.restore(); }
+function comparisonSources() {
+  return {
+    reference: { frame: videoFrame(reference), track: following.track('reference') },
+    self: { frame: videoFrame(self), track: following.track('self') },
+  };
 }
 function drawOverlay(value, target = overlay, targetContext = overlayContext, presentation = overlayPresentation()) {
-  const width = target.width, height = target.height;
-  targetContext.fillStyle = '#080c0e'; targetContext.fillRect(0, 0, width, height);
-  // ponytail: 重用兩個已解碼的 video，不新增播放器或時鐘，疊影才能跟共同時間線一起停與走。
-  // 自己當底圖、老師最後半透明覆蓋，避免不透明自拍把老師完全擋住。
-  for (const [video, mirror, alpha, layer] of [
-    [self, value.selfMirror, 1, presentation.self],
-    [reference, value.referenceMirror, presentation.opacity, presentation.reference],
-  ]) {
-    drawVideoLayer(targetContext, video, width, height, mirror, layer, alpha);
-  }
+  renderOverlay(targetContext, target.width, target.height, comparisonSources(), value, presentation);
 }
 function drawAdjustedSide(value) {
   if (adjustedSide.hidden) return;
-  const target = adjustedSideContext, values = adjustedSideFields.map(([input]) => Number($(input).value) / 100);
-  // 未調整側沿用原並排像素，避免直式／鏡像另畫的原生色彩捨入，也省去重複影片繪圖。
-  target.drawImage(canvas, 0, 0);
-  // 共用已解碼的兩片與疊影變換；各裁在自己的半框，不能把老師拖到右邊蓋住自己。
-  for (const [video, x, mirror, index] of [[reference, 0, value.referenceMirror, 0], [self, 640, value.selfMirror, 3]]) {
-    const [scale, dx, dy] = values.slice(index, index + 3);
-    if (scale === 1 && dx === 0 && dy === 0) continue;
-    target.save();
-    try {
-      target.beginPath(); target.rect(x, 48, 640, 672); target.clip(); target.translate(x, 48);
-      target.fillStyle = '#080c0e'; target.fillRect(0, 0, 640, 672);
-      drawVideoLayer(target, video, 640, 672, mirror, { scale, x: dx, y: dy }, 1, x === 0 ? 1 : 0);
-    } finally { target.restore(); }
-  }
+  const values = adjustedSideFields.map(([input]) => Number($(input).value) / 100);
+  renderAdjustedSide(adjustedSideContext, canvas, comparisonSources(), value, values);
 }
 function draw(value, withOverlay = true) {
-  context.fillStyle = '#080c0e'; context.fillRect(0, 0, 1280, 720);
-  for (const [video, x, mirror, label] of [[reference, 0, value.referenceMirror, '示範'], [self, 640, value.selfMirror, '我']]) {
-    if (video.readyState < 2) continue;
-    const crop = sourceCrop(video, following.track(video === reference ? 'reference' : 'self'));
-    const rect = contain(crop.width, crop.height, 640, 672);
-    // 全身等比保留，留白移到外側；只翻影片本身，鏡像後仍須貼著共同中線。
-    const imageX = x === 0 ? 640 - rect.width : 0;
-    context.save(); context.translate(x + imageX + (mirror ? rect.width : 0), 48); context.scale(mirror ? -1 : 1, 1);
-    context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, rect.y, rect.width, rect.height); context.restore();
-    context.fillStyle = '#e8f2ed'; context.font = '24px sans-serif'; context.fillText(label, x + 22, 33);
-  }
+  drawSideBySide(context, comparisonSources(), value);
   // 合成時只畫輸出來源，額外試看框不增加編碼期間的繪圖負擔。
   if (withOverlay) { drawOverlay(value); drawAdjustedSide(value); }
 }
@@ -1238,6 +1198,8 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
     clearDeletedPlayer('reference', ['reference', 'reference-download']); $('reference-download').hidden = true;
     currentVideoId = null; pendingLinkId = null; referenceDurationMs = 0; currentReferenceFile = null; $('confirm-link').hidden = true;
     clearMarkerEditor(); $('video-title').value = '';
+    // 刪除當前影片後清掉未開始的練習選段，避免殘留已刪影片與標記 ID。
+    sessions.sourceChanged();
   }
   if ((activeTakeId && !state.data.takes.some(t => t.id === activeTakeId)) || (pendingTakeId && !state.data.takes.some(t => t.id === pendingTakeId))) {
     clearDeletedPlayer('self', ['self', 'take-download']); $('take-download').hidden = true;
@@ -1533,8 +1495,11 @@ $('confirm-take').addEventListener('click', () => operation(async signal => {
 async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
+  const switched = id !== currentVideoId;
   releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null;
   $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
+  // 從影片清單換片時同步重置尚未開始的練習選段；若是由自主練習跨片開練（nextVideoId 相同）則保留目標片段。
+  if (switched) sessions.sourceChanged(id);
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
   referenceDurationMs = 0; currentReferenceFile = null;
@@ -1840,8 +1805,17 @@ function practiceRange() {
 async function finishSessionObservation(a) {
   stopPractice();
   // 停回 A 也持有可取消 owner；退出後的遲到 seek 不能跟下一個工作搶播放器。
-  const controller = new AbortController(); practiceController = controller; practiceStarting = true;
-  try { await rewindPractice(a, controller.signal); }
+  const controller = new AbortController(); practiceController = controller; practiceStarting = true; updateStopControl();
+  try {
+    await rewindPractice(a, controller.signal);
+    if (practiceController === controller) sessions.rewound();
+  }
+  catch (caught) {
+    if (practiceController !== controller) return;
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    // 回捲失敗不可靜默吞錯並宣稱已停回 A；明確提示使用者實際狀態。
+    if (error.name !== 'AbortError') status(`三輪觀察已完成，但無法自動停回 A：${error.message}`);
+  }
   finally { if (practiceController === controller) { practiceController = null; practiceStarting = false; updateStopControl(); } }
 }
 async function startSessionLoop() {
@@ -1928,10 +1902,18 @@ reference.addEventListener('pause', () => {
 reference.addEventListener('ended', async () => {
   const owner = practiceController;
   if (looping && !active && owner) {
-    const { a } = practiceRange();
-    if (sessions.boundary()) { await finishSessionObservation(a).catch(() => {}); return; }
-    try { await playLoopFromA(owner); }
-    catch { if (owner === practiceController) stopPractice(); }
+    try {
+      // practiceRange() 須納入 try，避免欄位異常時漏接 rejection 且未停止循環狀態。
+      const { a } = practiceRange();
+      if (sessions.boundary()) { await finishSessionObservation(a); return; }
+      await playLoopFromA(owner);
+    } catch (caught) {
+      if (owner === practiceController) {
+        const error = caught instanceof Error ? caught : new Error(String(caught));
+        stopPractice();
+        if (error.name !== 'AbortError') status(error.message);
+      }
+    }
   }
 });
 // ended 只保留上方可取消的循環 owner；重複掛舊 handler 會在停止後重新播放。

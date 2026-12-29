@@ -250,8 +250,9 @@ function recipeSettingsByTake(recipes) {
 }
 function rewriteBackupRow(row, table, ids) {
   const next = { ...row, id: ids[table].get(row.id) || row.id };
-  // markerId 只保留來源憑據，不是外鍵；刪除或匯入 Marker 不改動片段快照。
+  // markerId 只保留來源憑據，不是強制外鍵；不觸發 forks，但同次匯入有新 ID 時同步改寫以免誤報標記已刪。
   for (const [field, parent] of Object.entries(backupRelations[table])) if (row[field] !== undefined) next[field] = ids[parent].get(row[field]) || row[field];
+  if (table === 'segments' && row.markerId !== undefined && ids.markers.has(row.markerId)) next.markerId = ids.markers.get(row.markerId);
   return next;
 }
 async function backupUUID(value, signal) {

@@ -90,3 +90,38 @@ test('第 1／5 回各連自己的 take，刪錄影保留回合、刪整份筆�
   expect(snapshot.sessions).toEqual([]); expect(snapshot.segments).toEqual([]); expect(snapshot.practiceChoices).toEqual([])
   expect(() => validateBackup({ ...shared, sessions: data.sessions, segments: data.segments })).toThrow('私人')
 })
+test('外庫未來時鐘與衝突副本不擋住本機下次選擇，且重寫 segments.markerId', async () => {
+  const source = sample(), seg1 = source.segments[0]
+  const seg2 = practiceSegment(source, { id: crypto.randomUUID(), videoId: seg1.videoId, title: '另一段', startMs: 30000, endMs: 36000 })
+  source.segments.push(seg2)
+  source.practiceChoices.push({ id: source.sourceLibraryId, mode: 'selected', segmentId: seg1.id, updatedAt: '2099-01-01T00:00:00.000Z', revision: 1 })
+  // 外庫匯入應同時重寫 markerId 與 segments.markerId，避免新匯入即誤報標記已修改或刪除。
+  const imported = await planBackupImport(newLibrary(), source)
+  expect(imported.data.segments.find(s => s.startMs === 18000)?.markerId).toBe(imported.data.markers[0].id)
+  // 若本地只有空庫，匯入不會改寫 sourceLibraryId；模擬另一非空庫匯入以測試未來時鐘覆寫。
+  const nonEmpty = newLibrary()
+  nonEmpty.videos.push({ id: crypto.randomUUID(), title: '本機既有', durationMs: 5000, revision: 1 })
+  const foreign = await planBackupImport(nonEmpty, source)
+  const importedSeg1 = foreign.data.segments.find(s => s.startMs === 18000)!
+  const importedSeg2 = foreign.data.segments.find(s => s.startMs === 30000)!
+  expect(importedSeg1.markerId).toBe(foreign.data.markers[0].id)
+  expect(practiceSuggestion(foreign.data).segment?.id).toBe(importedSeg1.id)
+  chooseNextPractice(foreign.data, importedSeg2.id)
+  expect(practiceSuggestion(foreign.data).segment?.id).toBe(importedSeg2.id)
+  chooseNextPractice(foreign.data, undefined, true)
+  expect(practiceSuggestion(foreign.data).segment).toBeUndefined()
+  expect(practiceSuggestion(foreign.data).reason).toContain('略過')
+  // 同源衝突：本機改動影片標題觸發影片、標記與片段一起複製，副本片段的 markerId 須指向新複製的標記。
+  const conflictLocal = structuredClone(source)
+  conflictLocal.videos[0].title = '本機改名影片'
+  const conflict = await planBackupImport(conflictLocal, source)
+  const copiedMarker = conflict.data.markers.find(m => m.id !== source.markers[0].id)!
+  const copiedSeg = conflict.data.segments.find(s => s.id !== seg1.id && s.startMs === 18000)!
+  expect(copiedSeg).toBeDefined()
+  expect(copiedSeg.markerId).toBe(copiedMarker.id)
+  // 已達最大日期上限時，本機 sourceLibraryId 選擇仍應在同時間戳下優先勝出。
+  foreign.data.practiceChoices = [{ id: crypto.randomUUID(), mode: 'selected', segmentId: importedSeg1.id, updatedAt: new Date(8_640_000_000_000_000).toISOString(), revision: 1 }]
+  chooseNextPractice(foreign.data, importedSeg2.id)
+  expect(practiceSuggestion(foreign.data).segment?.id).toBe(importedSeg2.id)
+})
+

@@ -9,7 +9,7 @@ export function createPracticeSessionsUI(api) {
   const select = id => /** @type {HTMLSelectElement} */ (node(id));
   const controls = /** @type {HTMLFieldSetElement} */ (node('sessions-controls'));
   const video = /** @type {HTMLVideoElement} */ (node('session-video'));
-  /** @type {{ segment: import('./types').PracticeSegment, id: string, startedAt: string, phase: string, rounds: number, takeId?: string } | undefined} */
+  /** @type {{ segment: import('./types').PracticeSegment, id: string, startedAt: string, phase: string, rounds: number, rewound?: boolean, takeId?: string } | undefined} */
   let draft;
   let selectedId = '', selectionVideoId, markerId, armed = false, replayUrl, replayOwner, recording = false;
 
@@ -128,7 +128,7 @@ export function createPracticeSessionsUI(api) {
     node('session-exit').hidden = !draft;
     node('session-review-form').hidden = draft?.phase !== 'review';
     node('session-recording').hidden = draft?.phase !== 'follow';
-    const stage = !draft ? '只觀察不會增加跟跳回合數。' : draft.phase === 'review' ? '3/3 回顧 · 有跟跳才勾選，可略過自評與錄影。' : draft.phase === 'follow' ? '2/3 跟跳 · 可調速、暫停；跳完後進入回顧。' : `1/3 觀察 · 已完整看 ${draft.rounds}/3 輪。${draft.phase === 'observed' ? '已停回 A，可開始跟跳或再看。' : '暫停或跳轉的半輪不計。'}`;
+    const stage = !draft ? '只觀察不會增加跟跳回合數。' : draft.phase === 'review' ? '3/3 回顧 · 有跟跳才勾選，可略過自評與錄影。' : draft.phase === 'follow' ? '2/3 跟跳 · 可調速、暫停；跳完後進入回顧。' : `1/3 觀察 · 已完整看 ${draft.rounds}/3 輪。${draft.phase === 'observed' ? draft.rewound ? '已停回 A，可開始跟跳或再看。' : '已看滿 3 輪，正在停回 A。' : '暫停或跳轉的半輪不計。'}`;
     node('session-stage').textContent = stage;
     let captureError = '';
     try { if (draft) captureDuration({ ...draft.segment, rate: rate() }); } catch (error) { captureError = error instanceof Error ? error.message : String(error); }
@@ -183,7 +183,8 @@ export function createPracticeSessionsUI(api) {
     input('session-title').value = marker?.title || '今天想練的片段'; input('session-a').value = String((marker?.startMs || 0) / 1000); input('session-b').value = marker ? marker.endMs === undefined ? '' : String(marker.endMs / 1000) : api.duration() ? String(api.duration() / 1000) : '';
     render();
   });
-  for (const id of ['session-title', 'session-a', 'session-b']) input(id).addEventListener('input', () => { selectedId = ''; renderHistory(); });
+  // 手動修改 A/B 後不再沿用舊標記 ID，以免新範圍誤報「來源標記已修改或刪除」。
+  for (const id of ['session-title', 'session-a', 'session-b']) input(id).addEventListener('input', () => { selectedId = ''; if (id !== 'session-title') markerId = undefined; renderHistory(); });
   select('session-rate').addEventListener('change', () => { if (draft) api.settings(); render(); });
   input('session-mirror').addEventListener('change', () => api.settings());
   window.addEventListener('pagehide', stopReplay);
@@ -196,9 +197,12 @@ export function createPracticeSessionsUI(api) {
       // 片尾的影格通知與 ended 可同時送達；一輪只消耗一次，回 A 成功才重新計輪。
       armed = false;
       draft.rounds++;
-      if (draft.rounds >= 3) { draft.phase = 'observed'; armed = false; render(); return true; }
+      if (draft.rounds >= 3) { draft.phase = 'observed'; draft.rewound = false; armed = false; render(); return true; }
       render(); return false;
     },
-    sourceChanged: () => { if (!draft) { selectedId = ''; selectionVideoId = undefined; markerId = undefined; input('session-a').value = ''; input('session-b').value = ''; select('session-source').value = ''; } },
+    // 回捲成功才標示「已停回 A」，避免回捲失敗時文字與實際播放器位置不符。
+    rewound: () => { if (draft?.phase === 'observed') { draft.rewound = true; render(); } },
+    // 跨影片開練會由 openVideoNotes(id) 載入目標片；只在不同於已選段所屬影片時才重置表單。
+    sourceChanged: nextVideoId => { if (!draft && (!nextVideoId || selectionVideoId !== nextVideoId)) { selectedId = ''; selectionVideoId = undefined; markerId = undefined; input('session-a').value = ''; input('session-b').value = ''; select('session-source').value = ''; } },
   };
 }

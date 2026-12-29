@@ -94,3 +94,21 @@ Safari、手機、真實相機、真人七天自願試用未驗證。獨立審�
 提交 `0c3d147a6129299c478ab82b4689d68922c3574e` 的 [CI #41621030367](https://github.com/sunpochin/dance-stamp/actions/runs/41621030367) 已成功完成：harness、完整 app-coverage、Linux install/restart 均通過；PR 上的 coverage-badges 依工作流條件跳過。這是該提交的自動化收據，不是獨立批准、真機或七天真人結果。後續若只有匿名交接文件變更，仍由新提交執行規定檢查；舊 CI 不改標為新提交的結果。
 
 2026-11-03 另只讀核對 PR 所提供的公開預覽入口：首頁、`main.js`、`library.js`、`sw.js`、兩個 `practice-sessions` 模組及 `style.css` 均回應 HTTP 200，七份 bytes 與本機受測靜態 `55ebd5b0b384f991` 相同。這只證明該次關鍵資源供應一致，不代替託管站完整瀏覽器流程或真人使用。七天試用請固定同一入口與瀏覽器；換入口前先備份，以免把不同來源的本機筆記混算或誤認為遺失。
+
+### 2026-12-30 同步 `origin/main` 與審查修補紀錄
+
+白話：把這份練習功能更新到最新版主線（保留後來確認的舞會準備方向），並修掉幾個容易讓人找不到下載連結、被外庫舊紀錄蓋掉設定，或誤報標記已刪的小陷阱；再用自動測試和假影片把流程重跑一遍。
+
+- **衝突解決**：同步 `origin/main`（`25f5bb2`）；`scripts/web-assets.ts` 同時保留 `practice-sessions*.js` 與主線新增之 `audio-sync-dsp.js`／`comparison-renderer.js`；移除主線 V1 已清理之 `tests/browser/integrated-workflow.js`；`TECHNICAL.md`、`docs/PRACTICE_SESSIONS.md`、`docs/PRODUCT_PLAN.md`、`docs/ROADMAP.md` 皆保留 2026-11-05 Q1–Q23 舞會準備方向並並列標註 PR #262（2026-11-03）為不取代該方向之工程候選。
+- **獨立審查修補（零實作歷史同廠商 Gemini 三輪唯讀複審，非跨廠商或 Codex bot 批准）**：
+  1. `web/style.css`：於 `body[data-comparison-only]` 的 `#save-result` 顯示條件納入 `#partial-download:not([hidden])`，確保單片自主練習選錄失敗／中斷時救援原片下載連結可達。
+  2. `web/practice-sessions.js`：`chooseNextPractice` 以單調時間戳（上限 clamp 至 `Date` 最大值）更新本機明確選擇，且 `practiceSuggestion` 於同時間戳優先採用本機 `sourceLibraryId`，避免外庫較快時鐘或衝突副本覆蓋本機操作。
+  3. `web/library.js`：`rewriteBackupRow` 於外庫匯入／同源衝突複製時，若 `ids.markers` 有映射則同步重寫 `segments.markerId`（維持非強制外鍵、不觸發 `forks` 傳播）。
+  4. `web/main.js` 與 `web/practice-sessions-ui.js`：`ended` 內將 `practiceRange()` 移入 `try/catch`；`finishSessionObservation` 補 `updateStopControl()`、明確回報回捲失敗，並新增 `draft.rewound`／`sessions.rewound()` 於回捲完成後才顯示「已停回 A」。
+  5. `web/main.js` 與 `web/practice-sessions-ui.js`：刪除當前影片與 `openVideoNotes(id)` 換片時重置未開始選段（傳入 `id` 以保留跨影片開練的目標選段與缺片提示）；手動改寫 A/B 時清除舊 `markerId`。
+- **本機驗證（建置靜態版本 `066eec933b39847c`）**：
+  - `bun run check`：793 pass / 0 fail，型別、lint（22 既有 info）、公開掃描與建置通過。
+  - `bun --no-env-file scripts/verify-practice-sessions.ts`：Chrome `159.0.8154.113` 全案通過（0 page errors、0 對外 HTTP 請求）。
+  - `tests/unit/practiceSessions.test.ts` 新增未來時鐘、日期上限、外庫與同源衝突 `segments.markerId` 重寫回歸測試。
+- **未驗證與待決閘門**：跨廠商審查（本輪 `agy` Claude/GPT 週額度 0%、本機 `claude` OAuth 過期、本機 `codex` 達上限）、`reviewlatch.json` 鎖定之 `chatgpt-codex-connector[bot]` 新 `HEAD` 審查、Safari、實體手機、真實相機與真人七天試用均未完成；合併前須補齊外部 bot 審查與人工核准。
+
