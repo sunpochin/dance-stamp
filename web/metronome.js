@@ -49,14 +49,20 @@ function drawDots() {
   say('beat-dots-legend', accentMode === 'on1' ? 'Salsa On1 八拍燈號（休止拍 4 與 8）' : accentMode === 'on2' ? 'Salsa On2 八拍燈號（休止拍 4 與 8）' : `${count} 拍視覺燈號`);
   element('beat-dots').replaceChildren(...Array.from({ length: count }, (_, index) => {
     const meta = salsaBeatMeta(index + 1, accentMode, count);
-    const dot = document.createElement('span');
-    dot.textContent = meta.label;
+    // 以語意清單項目搭配 sr-only 讀屏文字取代在通用 span 上掛 aria-label。
+    const dot = document.createElement('li');
+    const visible = document.createElement('span');
+    visible.setAttribute('aria-hidden', 'true');
+    visible.textContent = meta.label;
+    const spoken = document.createElement('span');
+    spoken.className = 'sr-only';
+    spoken.textContent = meta.ariaLabel;
     dot.dataset.beat = String(meta.beat);
     dot.dataset.role = meta.role;
     dot.dataset.rest = String(meta.isRest);
     dot.dataset.accent = String(meta.isAccent);
-    dot.setAttribute('aria-label', meta.ariaLabel);
     if (meta.isRest) dot.classList.add('rest');
+    dot.append(visible, spoken);
     return dot;
   }));
 }
@@ -76,12 +82,18 @@ function drawClaveGrid() {
     const upbeat = slot % 2 === 1;
     const label = upbeat ? '&' : String(beatNum);
     const isHit = hits.has(slot);
-    const cell = document.createElement('span');
-    cell.textContent = isHit ? `${label}●` : (beatNum === 4 || beatNum === 8) && !upbeat ? `(${beatNum})` : label;
+    const isRestSlot = accentMode !== 'standard' && (beatNum === 4 || beatNum === 8) && !upbeat;
+    const cell = document.createElement('li');
+    const visible = document.createElement('span');
+    visible.setAttribute('aria-hidden', 'true');
+    visible.textContent = isHit ? `${label}●` : isRestSlot ? `(${beatNum})` : label;
+    const spoken = document.createElement('span');
+    spoken.className = 'sr-only';
+    spoken.textContent = `第 ${beatNum} 拍${upbeat ? '後半拍' : '正拍'}${isRestSlot ? '（休止拍）' : ''}${isHit ? '（Clave 擊打）' : ''}`;
     cell.dataset.slot = String(slot);
     cell.dataset.hit = String(isHit);
-    cell.setAttribute('aria-label', `第 ${beatNum} 拍${upbeat ? '後半拍' : '正拍'}${isHit ? '（Clave 擊打）' : ''}`);
     if (isHit) cell.classList.add('hit');
+    cell.append(visible, spoken);
     return cell;
   }));
 }

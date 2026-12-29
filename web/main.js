@@ -1003,8 +1003,12 @@ for (const id of /** @type {const} */ (['beat-save', 'beat-clear'])) $(id).addEv
   }
   // 只提交 metadata；quota、取消或另一分頁衝突時，舊設定與表單草稿都還在。
   await saveData(data => { const row = data.videos.find(v => v.id === video.id); if (grid) row.beatGrid = grid; else delete row.beatGrid; row.revision++; }, undefined, signal);
-  if (!grid) stopBeatGuide({ close: !$('beat-guide').checked });
-  resetBeatEditor(); status(grid ? '拍點已保存，影片與比較配方不變。' : '已移除拍點，仍可使用秒數與秒倒數。');
+  if (!grid) {
+    resetBeatEditor();
+    status('已移除拍點，仍可使用秒數與秒倒數。');
+    return;
+  }
+  resetBeatEditor(); status('拍點已保存，影片與比較配方不變。');
 }));
 // UI 入口明確傳自己的 signal；不能借用 active，否則停止會連帶取消錄影保全或別次比較佇列。
 async function saveData(change, mediaChange, signal) {
@@ -1711,6 +1715,11 @@ function beatGuideGrid() {
 }
 function refreshBeatGuideStatus(message) {
   if (message) { $('beat-guide-status').textContent = message; return; }
+  // 儲存狀態未確認時控制項已被鎖定，狀態列須如實提示暫停並保持 VM 抽測相容。
+  if (typeof storageUnconfirmed === 'function' && storageUnconfirmed()) {
+    $('beat-guide-status').textContent = '儲存狀態尚未確認，已暫停微弱拍點引導並鎖定控制。';
+    return;
+  }
   if (!$('beat-guide').checked) {
     $('beat-guide-status').textContent = '預設關閉。依已保存的 BPM 與第一拍於練習播放時發出輕量拍點（不混入錄影與匯出音軌）。';
     return;
@@ -1720,11 +1729,17 @@ function refreshBeatGuideStatus(message) {
     $('beat-guide-status').textContent = '尚未設定 BPM 與第一拍，保存後播放即可聽見微弱拍點。';
     return;
   }
-  $('beat-guide-status').textContent = active
-    ? '錄影／匯出期間暫停微弱拍點引導，不混入成品音軌。'
-    : reference.paused
-      ? `已開啟微弱拍點引導（${grid.bpm} BPM）；播放老師影片後將依第一拍發聲。`
-      : `微弱拍點引導播放中（${grid.bpm} BPM，${reference.playbackRate}×，僅監聽不錄製）。`;
+  if (active) {
+    $('beat-guide-status').textContent = '錄影／匯出期間暫停微弱拍點引導，不混入成品音軌。';
+    return;
+  }
+  if (reference.paused) {
+    $('beat-guide-status').textContent = `已開啟微弱拍點引導（${grid.bpm} BPM，On1）；播放老師影片後將依第一拍發聲。`;
+    return;
+  }
+  $('beat-guide-status').textContent = beatGuideTimer && beatGuideAudio?.state === 'running'
+    ? `微弱拍點引導播放中（${grid.bpm} BPM，${reference.playbackRate}×，On1，僅監聽不錄製）。`
+    : `微弱拍點引導尚未啟動（${grid.bpm} BPM，On1）；請再次播放影片重試。`;
 }
 function clearBeatGuideQueue() {
   clearInterval(beatGuideTimer); beatGuideTimer = 0;
@@ -1732,7 +1747,8 @@ function clearBeatGuideQueue() {
   beatGuideStops.clear();
   beatGuideLastIndex = -1;
 }
-function stopBeatGuide({ close = true } = {}) {
+/** @param {{ close?: boolean, message?: string }} [options] */
+function stopBeatGuide({ close = true, message } = {}) {
   beatGuideToken++;
   clearBeatGuideQueue();
   if (close && beatGuideAudio) {
@@ -1743,12 +1759,18 @@ function stopBeatGuide({ close = true } = {}) {
   } else if (!close && beatGuideAudio) {
     beatGuideAudio.suspend().catch(() => {});
   }
-  refreshBeatGuideStatus();
+  refreshBeatGuideStatus(message);
 }
 function scheduleBeatGuideTick(ctx) {
   const grid = beatGuideGrid();
   if (!grid || !$('beat-guide').checked || active || reference.paused || document.hidden || ctx.state !== 'running') {
-    stopBeatGuide({ close: !$('beat-guide').checked }); return;
+    // 影片仍在播放但音訊系統中斷時給明確訊息，避免 stopBeatGuide() 後誤顯示「播放中」。
+    const interrupted = grid && $('beat-guide').checked && !active && !reference.paused && !document.hidden && ctx.state !== 'running';
+    stopBeatGuide({
+      close: !$('beat-guide').checked,
+      message: interrupted ? '微弱拍點引導已中斷（音訊暫停），請重新播放影片重試。' : undefined,
+    });
+    return false;
   }
   const rate = reference.playbackRate || 1;
   const sourceMs = reference.currentTime * 1000;
@@ -1763,24 +1785,27 @@ function scheduleBeatGuideTick(ctx) {
     window.setTimeout(() => beatGuideStops.delete(stopHit), cleanupMs);
     beatGuideLastIndex = next.index;
   }
+  return true;
 }
 function resetBeatGuideSchedule() {
   clearBeatGuideQueue();
   if (!$('beat-guide').checked || active || reference.paused || document.hidden) { refreshBeatGuideStatus(); return; }
   if (beatGuideAudio?.state !== 'running') { void startBeatGuide(); return; }
   const ctx = beatGuideAudio;
-  scheduleBeatGuideTick(ctx);
-  beatGuideTimer = window.setInterval(() => scheduleBeatGuideTick(ctx), 25);
+  // 若首輪 tick 已觸發自停，不要再掛上多餘的 interval。
+  if (!scheduleBeatGuideTick(ctx)) return;
+  beatGuideTimer = window.setInterval(() => { scheduleBeatGuideTick(ctx); }, 25);
   refreshBeatGuideStatus();
 }
 function warmBeatGuideAudio() {
   try {
     if (!beatGuideAudio || beatGuideAudio.state === 'closed') beatGuideAudio = new AudioContext();
     const ctx = beatGuideAudio;
-    // 趁使用者勾選手勢同步解鎖同一個 AudioContext；影片暫停期間只 suspend 不 close，避免後續播放或 A-B 循環第二輪在 WebKit 被靜音。
+    // 趁使用者勾選手勢同步解鎖同一個 AudioContext；立即掛上 catch，避免早退路徑觸發未捕捉的 rejection。
     const resuming = ctx.resume();
+    resuming.catch(() => {});
     if (!active && !reference.paused && beatGuideGrid() && !document.hidden) {
-      void startBeatGuide();
+      void startBeatGuide(ctx, resuming);
       return;
     }
     clearBeatGuideQueue();
@@ -1795,7 +1820,8 @@ function warmBeatGuideAudio() {
     refreshBeatGuideStatus('無法啟動微弱拍點引導，請確認瀏覽器允許聲音後重試。');
   }
 }
-async function startBeatGuide() {
+/** @param {AudioContext} [preparedCtx] @param {Promise<void>} [preparedResume] */
+async function startBeatGuide(preparedCtx, preparedResume) {
   if (!$('beat-guide').checked) {
     stopBeatGuide({ close: true }); return;
   }
@@ -1805,13 +1831,14 @@ async function startBeatGuide() {
   const token = ++beatGuideToken;
   try {
     if (!beatGuideAudio || beatGuideAudio.state === 'closed') beatGuideAudio = new AudioContext();
-    const ctx = beatGuideAudio;
-    await ctx.resume();
+    const ctx = preparedCtx && beatGuideAudio === preparedCtx && preparedCtx.state !== 'closed' ? preparedCtx : beatGuideAudio;
+    // 沿用暖機手勢建立的 resume Promise，避免重複呼叫 ctx.resume()。
+    await (preparedCtx === ctx && preparedResume ? preparedResume : ctx.resume());
     if (token !== beatGuideToken || !$('beat-guide').checked || active || !beatGuideGrid() || reference.paused || document.hidden || beatGuideAudio !== ctx) return;
     if (ctx.state !== 'running') { refreshBeatGuideStatus('音訊尚未啟動，請再次播放影片重試。'); return; }
     clearBeatGuideQueue();
-    scheduleBeatGuideTick(ctx);
-    beatGuideTimer = window.setInterval(() => scheduleBeatGuideTick(ctx), 25);
+    if (!scheduleBeatGuideTick(ctx)) return;
+    beatGuideTimer = window.setInterval(() => { scheduleBeatGuideTick(ctx); }, 25);
     refreshBeatGuideStatus();
   } catch {
     if (token === beatGuideToken) {

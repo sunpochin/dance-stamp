@@ -1,6 +1,7 @@
 /* 檔案用途：驗證 Son Clave 時間表、On1／On2 燈號語意、微弱拍點引導與可及性屬性。所在層：純邏輯與靜態介面回歸。主要關聯：web/beats.js、web/metronome.html、web/metronome.js、web/index.html、#19、#303。 */
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 import {
   SON_CLAVE_SLOTS,
   beatGuideNextEvent,
@@ -185,6 +186,19 @@ test('微弱拍點引導排程對齊第一拍、播放速度且不重複觸發',
   const afterRest = beatGuideNextEvent(grid, 2800, 1, 2, 'on1')
   expect(afterRest?.index).toBe(4)
   expect(afterRest?.beat).toBe(5)
+
+  // 邊界：剛好落在第一拍、剛好 15ms 內、同拍已排過、以及第一拍前已排過第 0 拍。
+  const exactStart = beatGuideNextEvent(grid, 1250, 1, -1, 'on1')
+  expect(exactStart?.index).toBe(0)
+  expect(exactStart?.delaySeconds).toBe(0)
+  const exact15ms = beatGuideNextEvent(grid, 2765, 1, 2, 'on1')
+  expect(exact15ms?.index).toBe(3)
+  expect(exact15ms?.delaySeconds).toBe(0)
+  const alreadyScheduledInWindow = beatGuideNextEvent(grid, 2760, 1, 3, 'on1')
+  expect(alreadyScheduledInWindow?.index).toBe(4)
+  const beforeWithLast = beatGuideNextEvent(grid, 1000, 1, 0, 'on1')
+  expect(beforeWithLast?.index).toBe(1)
+  expect(beforeWithLast?.delaySeconds).toBeCloseTo(0.75, 6)
 })
 
 test('Clave 合成音與微弱引導音只接監聽端且可重複安全釋放', () => {
@@ -216,9 +230,9 @@ test('節拍器與主練習畫面的新增控制具備可及性屬性且預設�
   const metronomeHtml = readFileSync(new URL('../../web/metronome.html', import.meta.url), 'utf8')
   const indexHtml = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8')
 
-  expect(metronomeHtml).toContain('<fieldset class="indicator-group"><legend id="beat-dots-legend" class="sr-only">八拍視覺燈號</legend><div id="beat-dots" class="beat-dots"></div></fieldset>')
+  expect(metronomeHtml).toContain('<fieldset class="indicator-group"><legend id="beat-dots-legend" class="sr-only">八拍視覺燈號</legend><ol id="beat-dots" class="beat-dots"></ol></fieldset>')
   expect(metronomeHtml).not.toContain('id="beat-dots" class="beat-dots" aria-hidden="true"')
-  expect(metronomeHtml).toContain('<fieldset id="clave-panel" class="indicator-group" hidden><legend id="clave-panel-legend" class="sr-only">Son Clave 兩小節八分音符槽位</legend>')
+  expect(metronomeHtml).toContain('<fieldset id="clave-panel" class="indicator-group" hidden><legend id="clave-panel-legend" class="sr-only">Son Clave 兩小節八分音符槽位</legend><ol id="clave-grid" class="clave-grid"></ol></fieldset>')
   expect(metronomeHtml).toContain('<fieldset class="control-group"><legend id="accent-label" class="group-label">重拍模式（On1／On2）</legend>')
   expect(metronomeHtml).toContain('data-accent-mode="on1" aria-pressed="false"')
   expect(metronomeHtml).toContain('data-accent-mode="on2" aria-pressed="false"')
@@ -232,10 +246,162 @@ test('節拍器與主練習畫面的新增控制具備可及性屬性且預設�
   expect(indexHtml).not.toMatch(/id="beat-guide"[^>]*checked/)
   expect(indexHtml).toContain('id="beat-guide-status" class="hint" role="status"')
 
-  // 驗證 main.js 的拍點引導生命週期：勾選手勢暖機不誤關 AudioContext、暫停只 suspend、操作結束後自動刷新狀態列。
+  const metronomeJs = readFileSync(new URL('../../web/metronome.js', import.meta.url), 'utf8')
+  expect(metronomeJs).toContain("document.createElement('li')")
+  expect(metronomeJs).not.toContain("setAttribute('aria-label'")
+})
+
+test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未確認狀態下皆維持一致', async () => {
   const mainJs = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
-  expect(mainJs).toContain("$('beat-guide').disabled = !currentVideoId || !!active")
-  expect(mainJs).toContain('if ($(\'beat-guide\').checked) warmBeatGuideAudio()')
-  expect(mainJs).toContain('stopBeatGuide({ close: !$(\'beat-guide\').checked })')
-  expect(mainJs).toContain('else if (!active) refreshBeatGuideStatus()')
+  const startMarker = 'function beatGuideGrid() {'
+  const endMarker = 'function stopPractice() {'
+  const start = mainJs.indexOf(startMarker)
+  const end = mainJs.indexOf(endMarker)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  const snippet = mainJs.slice(start, end)
+
+  const createHarness = (opts: { rejectResume?: boolean, initialState?: AudioContextState } = {}) => {
+    const elements: Record<string, { checked: boolean, textContent: string }> = {
+      'beat-guide': { checked: true, textContent: '' },
+      'beat-guide-status': { checked: false, textContent: '' },
+    }
+    const created: {
+      state: AudioContextState
+      currentTime: number
+      resumeCalls: number
+      suspendCalls: number
+      closeCalls: number
+      resume: () => Promise<void>
+      suspend: () => Promise<void>
+      close: () => Promise<void>
+    }[] = []
+    let intervalCount = 0
+    let clearedIntervals = 0
+    let unconfirmed = false
+    let hasGrid = true
+    const reference = { paused: false, playbackRate: 1, currentTime: 0 }
+    class FakeAudioContext {
+      state: AudioContextState = opts.initialState ?? 'suspended'
+      currentTime = 0
+      resumeCalls = 0
+      suspendCalls = 0
+      closeCalls = 0
+      constructor() {
+        created.push(this)
+      }
+      resume() {
+        this.resumeCalls++
+        if (opts.rejectResume) return Promise.reject(new Error('autoplay blocked'))
+        this.state = 'running'
+        return Promise.resolve()
+      }
+      suspend() {
+        this.suspendCalls++
+        this.state = 'suspended'
+        return Promise.resolve()
+      }
+      close() {
+        this.closeCalls++
+        this.state = 'closed'
+        return Promise.resolve()
+      }
+    }
+    const context = {
+      state: true,
+      referenceDurationMs: 10_000,
+      active: null,
+      document: { hidden: false },
+      reference,
+      beatGuideAudio: undefined,
+      beatGuideTimer: 0,
+      beatGuideLastIndex: -1,
+      beatGuideToken: 0,
+      beatGuideStops: new Set<() => void>(),
+      currentVideo: () => (hasGrid ? { beatGrid: { bpm: 120, firstBeatMs: 0, countInBeats: 4 } } : undefined),
+      storageUnconfirmed: () => unconfirmed,
+      $: (id: string) => elements[id],
+      beatGuideNextEvent,
+      scheduleGuideBeat: () => () => {},
+      clearInterval: () => { clearedIntervals++ },
+      window: {
+        setInterval: () => { intervalCount++; return intervalCount },
+        setTimeout: () => 0,
+      },
+      AudioContext: FakeAudioContext,
+    }
+    vm.createContext(context)
+    vm.runInContext(
+      `${snippet}\nglobalThis.api = { warmBeatGuideAudio, startBeatGuide, scheduleBeatGuideTick, stopBeatGuide, refreshBeatGuideStatus, resetBeatGuideSchedule };`,
+      context,
+    )
+    const getApi = (): {
+      warmBeatGuideAudio: () => void
+      startBeatGuide: () => Promise<void>
+      scheduleBeatGuideTick: (ctx: unknown) => boolean
+      stopBeatGuide: (opts?: { close?: boolean, message?: string }) => void
+      refreshBeatGuideStatus: (message?: string) => void
+      resetBeatGuideSchedule: () => void
+    } => vm.runInContext('globalThis.api', context)
+    return {
+      api: getApi(),
+      elements,
+      created,
+      reference,
+      getIntervals: () => intervalCount,
+      getCleared: () => clearedIntervals,
+      setUnconfirmed: (value: boolean) => { unconfirmed = value },
+      setHasGrid: (value: boolean) => { hasGrid = value },
+    }
+  }
+
+  // 播放中勾選但 resume() 拒絕時，不可重複呼叫 resume() 或產生未捕捉的 rejection。
+  const rejections: unknown[] = []
+  const onReject = (reason: unknown) => { rejections.push(reason) }
+  process.on('unhandledRejection', onReject)
+  try {
+    const failing = createHarness({ rejectResume: true })
+    failing.api.warmBeatGuideAudio()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(failing.created).toHaveLength(1)
+    expect(failing.created[0].resumeCalls).toBe(1)
+    expect(failing.created[0].closeCalls).toBe(1)
+    expect(rejections).toHaveLength(0)
+    expect(failing.elements['beat-guide-status'].textContent).toContain('無法啟動微弱拍點引導')
+  } finally {
+    process.off('unhandledRejection', onReject)
+  }
+
+  // 暫停時勾選只 suspend 保留解鎖上下文，不呼叫 close()。
+  const paused = createHarness()
+  paused.reference.paused = true
+  paused.api.warmBeatGuideAudio()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(paused.created).toHaveLength(1)
+  expect(paused.created[0].suspendCalls).toBe(1)
+  expect(paused.created[0].closeCalls).toBe(0)
+
+  // 播放中若音訊狀態離開 running，tick 須自停、不誤顯「播放中」，且 resetBeatGuideSchedule 在首輪自停時不掛 interval。
+  const interrupted = createHarness({ initialState: 'suspended' })
+  interrupted.api.warmBeatGuideAudio()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  expect(interrupted.elements['beat-guide-status'].textContent).toContain('播放中')
+  interrupted.created[0].state = 'suspended'
+  expect(interrupted.api.scheduleBeatGuideTick(interrupted.created[0])).toBe(false)
+  expect(interrupted.elements['beat-guide-status'].textContent).toContain('已中斷')
+  expect(interrupted.elements['beat-guide-status'].textContent).not.toContain('播放中')
+
+  // 首輪 tick 在 running 狀態下因缺 grid 而自停時，resetBeatGuideSchedule 不可掛上多餘 interval。
+  const selfStop = createHarness({ initialState: 'running' })
+  selfStop.api.warmBeatGuideAudio()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const intervalsBeforeSelfStop = selfStop.getIntervals()
+  selfStop.setUnconfirmed(true)
+  selfStop.api.refreshBeatGuideStatus()
+  expect(selfStop.elements['beat-guide-status'].textContent).toContain('儲存狀態尚未確認')
+  selfStop.setUnconfirmed(false)
+  selfStop.setHasGrid(false)
+  selfStop.api.resetBeatGuideSchedule()
+  expect(selfStop.getIntervals()).toBe(intervalsBeforeSelfStop)
+  expect(selfStop.elements['beat-guide-status'].textContent).toContain('尚未設定 BPM')
 })

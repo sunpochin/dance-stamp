@@ -149,7 +149,7 @@ export function beatGuideNextEvent(grid, sourceMs, rate, lastIndex = -1, style =
   if (sourceMs >= grid.firstBeatMs) {
     const currentIndex = Math.floor((sourceMs - grid.firstBeatMs) * grid.bpm / 60_000 + 1e-9);
     const currentStartMs = grid.firstBeatMs + currentIndex * beatMs;
-    // 剛起播或剛好落在拍點前 15ms 內且未排過該拍時補播當拍，避免第一聲總是漏掉。
+    // 剛起播或剛越過拍點起點 15ms 內且尚未排過該拍時補播當拍，避免第一聲總是漏掉。
     if (currentIndex > lastIndex && sourceMs - currentStartMs <= 15) nextIndex = currentIndex;
     else nextIndex = Math.max(currentIndex + 1, lastIndex + 1);
   } else if (lastIndex >= 0) {
