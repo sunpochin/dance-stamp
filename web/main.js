@@ -1108,6 +1108,11 @@ async function refreshMediaInventory() {
       if (row.availability === 'session') li.append(button('保存瀏覽器副本', async signal => {
         const blob = await getAvailableMedia(row.asset.id); if (!blob) throw new Error('原片已不在，請重新連結。');
         if (blob.size > 200 * 1024 * 1024) throw new Error('副本初期限 200 MiB；仍可另存影片檔。');
+        if (demoActive) {
+          // 範例媒體不寫入 IndexedDB；誠實提示僅留記憶體預覽，避免誤報「已保存副本」。
+          status('內建範例僅留於本次預覽，不會保存至瀏覽器資料庫；可按「另存影片檔」下載試看。');
+          return;
+        }
         await saveData(data => {
           const asset = data.assets.find(a => a.id === row.asset.id); if (!asset) throw new Error('媒體描述已失聯。');
           Object.assign(asset, { byteLength: blob.size, mimeType: linkedMime(asset.mimeType, blob), state: 'ready', storageKind: 'indexeddb' });
@@ -1996,6 +2001,10 @@ async function exitDemoMode(message) {
   stopPractice();
   releaseCamera();
   clearMarkerEditor();
+  // 清除範例時同步重設動作表單草稿，避免殘留 moveDirty / moveEditingId 卡住離開後的真實動作編輯或再次試用範例。
+  moveEditingId = null;
+  moveDirty = false;
+  $('move-form').reset();
   // 只清除範例自己的 session 媒體與物件網址，絕不觸碰或刪除 IndexedDB 的任何資料。
   for (const id of [...sessionMedia.keys()]) if (isDemoId(id)) sessionMedia.delete(id);
   clearDeletedPlayer('reference', ['reference', 'reference-download']);
@@ -2059,29 +2068,32 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
   const demo = await synthesizeDemoPair({ signal });
   signal.throwIfAborted();
 
-  // 保留舊示範網址，若右片解碼失敗或中途取消則還原，不讓畫面停在半切換狀態。
+  // 暫時移出舊示範網址，避免 loadCandidate 在左片成功時提前 revoke，導致右片失敗或取消時無法還原舊示範播放。
   const prevRefUrl = urls.get('reference');
   const prevRefTime = reference.currentTime;
-  const refDuration = await loadCandidate(demo.referenceFile, reference, 'reference', signal);
+  const prevRefRate = reference.playbackRate;
+  urls.delete('reference');
+  let refDuration;
   let selfDuration;
   try {
+    refDuration = await loadCandidate(demo.referenceFile, reference, 'reference', signal);
     selfDuration = await loadCandidate(demo.selfFile, self, 'self', signal);
     signal.throwIfAborted();
   } catch (error) {
+    const demoRefUrl = urls.get('reference');
+    if (demoRefUrl && demoRefUrl !== prevRefUrl) URL.revokeObjectURL(demoRefUrl);
     if (prevRefUrl) {
-      await load(reference, prevRefUrl).then(dur => seek(reference, Math.min(prevRefTime, dur / 1000))).catch(() => {});
-      const demoRefUrl = urls.get('reference');
-      if (demoRefUrl && demoRefUrl !== prevRefUrl) URL.revokeObjectURL(demoRefUrl);
       urls.set('reference', prevRefUrl);
+      await load(reference, prevRefUrl).then(dur => seek(reference, Math.min(prevRefTime, dur / 1000))).catch(() => {});
+      reference.playbackRate = prevRefRate;
     } else {
-      const demoRefUrl = urls.get('reference');
-      if (demoRefUrl) URL.revokeObjectURL(demoRefUrl);
       urls.delete('reference');
       reference.removeAttribute('src');
       reference.load();
     }
     throw error;
   }
+  if (prevRefUrl) URL.revokeObjectURL(prevRefUrl);
 
   const demoLibrary = buildDemoLibrary({
     referenceByteLength: demo.referenceFile.size,

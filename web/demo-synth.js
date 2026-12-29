@@ -1,6 +1,6 @@
 /* 檔案用途：瀏覽器端零上傳合成 Salsa 雙片範例（幾何舞者畫面＋WebAudio 鼓點＋WebM 封裝）與不覆蓋護欄。所在層：媒體與範例資料。主要關聯：main.js、library.js、recorder.js。 */
 import { validateBackup } from './library.js';
-import { record } from './recorder.js';
+import { mediaAction, record } from './recorder.js';
 
 // 固定命名空間 UUID 讓清除護欄能精確辨識範例紀錄，絕不誤刪使用者的私人筆記或媒體。
 export const DEMO_IDS = Object.freeze({
@@ -982,21 +982,34 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
   source.connect(destination);
   for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
 
+  const controller = new AbortController();
+  const activeSignal = controller.signal;
+  const forwardAbort = () => controller.abort(signal?.reason ?? new DOMException('已取消合成', 'AbortError'));
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  if (signal?.aborted) forwardAbort();
+
   let rafId = 0;
   let recorderStopped = false;
   /** @type {ReturnType<typeof record> | undefined} */
   let recorder;
   try {
-    if (audioCtx.state === 'suspended') await audioCtx.resume();
-    signal?.throwIfAborted();
+    activeSignal.throwIfAborted();
+    // resume 可能在缺少手勢或背景時無限掛起；沿用有期限與可取消的 mediaAction，確保按停止能進入 finally 釋放資源。
+    if (audioCtx.state !== 'running') {
+      await mediaAction(audioCtx, 'statechange', () => {
+        audioCtx.resume().catch(error => controller.abort(error));
+      }, activeSignal);
+    }
+    if (audioCtx.state !== 'running') throw new Error('音訊尚未啟動，請再按一次重試。');
+    activeSignal.throwIfAborted();
     recorder = record(stream);
     const startMs = performance.now();
     source.start();
     await new Promise((resolve, reject) => {
-      const abort = () => reject(signal?.reason ?? new DOMException('已取消合成', 'AbortError'));
-      signal?.addEventListener('abort', abort, { once: true });
+      const abort = () => reject(activeSignal.reason ?? new DOMException('已取消合成', 'AbortError'));
+      activeSignal.addEventListener('abort', abort, { once: true });
       // 監聽註冊後立即補檢 pre-aborted 狀態，避免呼叫前已取消的 signal 漏觸發而持續錄完全程。
-      if (signal?.aborted) {
+      if (activeSignal.aborted) {
         abort();
         return;
       }
@@ -1004,7 +1017,7 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
         const elapsed = performance.now() - startMs;
         drawDemoFrame(ctx, width, height, Math.min(durationMs, elapsed) / 1000, variant, bpm);
         if (elapsed >= durationMs) {
-          signal?.removeEventListener('abort', abort);
+          activeSignal.removeEventListener('abort', abort);
           resolve(undefined);
           return;
         }
@@ -1017,6 +1030,7 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
     const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
     return new File([blob], `dance-stamp-demo-${variant}.${ext}`, { type: blob.type || 'video/webm' });
   } finally {
+    signal?.removeEventListener('abort', forwardAbort);
     cancelAnimationFrame(rafId);
     // 中途取消時必須先收掉 MediaRecorder 再關閉音軌與 AudioContext，避免殘留未結束的原生編碼監聽。
     if (recorder && !recorderStopped) await recorder.stop().catch(() => {});
@@ -1038,35 +1052,52 @@ export async function synthesizeDemoPair(options = {}) {
   const useWebCodecs = await webCodecsVp8OpusSupported();
   options.signal?.throwIfAborted();
 
-  if (useWebCodecs) {
+  // 任一片失敗時立即中止另一片，避免 Promise.all 拒絕後兄弟錄影器與 AudioContext 仍在背景佔用資源。
+  const pairController = new AbortController();
+  const pairSignal = pairController.signal;
+  const forwardPairAbort = () => pairController.abort(options.signal?.reason ?? new DOMException('已取消合成', 'AbortError'));
+  options.signal?.addEventListener('abort', forwardPairAbort, { once: true });
+  if (options.signal?.aborted) forwardPairAbort();
+
+  /** @template T @param {Promise<T>} job */
+  const abortSiblingOnError = job => job.catch(error => {
+    pairController.abort(error);
+    throw error;
+  });
+
+  try {
+    if (useWebCodecs) {
+      const [referenceFile, selfFile] = await Promise.all([
+        abortSiblingOnError(synthesizeClipWebCodecs('reference', DEMO_SPEC.referenceDurationMs, pairSignal)),
+        abortSiblingOnError(synthesizeClipWebCodecs('practice', DEMO_SPEC.selfDurationMs, pairSignal)),
+      ]);
+      return {
+        referenceFile,
+        selfFile,
+        referenceDurationMs: DEMO_SPEC.referenceDurationMs,
+        selfDurationMs: DEMO_SPEC.selfDurationMs,
+        offsetMs: DEMO_SPEC.practiceOffsetMs,
+        engine: /** @type {const} */ ('webcodecs-webm'),
+        elapsedMs: Math.round(performance.now() - startedAt),
+      };
+    }
+
+    const refMs = Math.round((DEMO_SPEC.fallbackBeats * 60_000) / DEMO_SPEC.bpm);
+    const selfMs = refMs + DEMO_SPEC.practiceOffsetMs + DEMO_SPEC.practiceTailMs;
     const [referenceFile, selfFile] = await Promise.all([
-      synthesizeClipWebCodecs('reference', DEMO_SPEC.referenceDurationMs, options.signal),
-      synthesizeClipWebCodecs('practice', DEMO_SPEC.selfDurationMs, options.signal),
+      abortSiblingOnError(synthesizeClipMediaRecorder('reference', refMs, pairSignal)),
+      abortSiblingOnError(synthesizeClipMediaRecorder('practice', selfMs, pairSignal)),
     ]);
     return {
       referenceFile,
       selfFile,
-      referenceDurationMs: DEMO_SPEC.referenceDurationMs,
-      selfDurationMs: DEMO_SPEC.selfDurationMs,
+      referenceDurationMs: refMs,
+      selfDurationMs: selfMs,
       offsetMs: DEMO_SPEC.practiceOffsetMs,
-      engine: /** @type {const} */ ('webcodecs-webm'),
+      engine: /** @type {const} */ ('mediarecorder'),
       elapsedMs: Math.round(performance.now() - startedAt),
     };
+  } finally {
+    options.signal?.removeEventListener('abort', forwardPairAbort);
   }
-
-  const refMs = Math.round((DEMO_SPEC.fallbackBeats * 60_000) / DEMO_SPEC.bpm);
-  const selfMs = refMs + DEMO_SPEC.practiceOffsetMs + DEMO_SPEC.practiceTailMs;
-  const [referenceFile, selfFile] = await Promise.all([
-    synthesizeClipMediaRecorder('reference', refMs, options.signal),
-    synthesizeClipMediaRecorder('practice', selfMs, options.signal),
-  ]);
-  return {
-    referenceFile,
-    selfFile,
-    referenceDurationMs: refMs,
-    selfDurationMs: selfMs,
-    offsetMs: DEMO_SPEC.practiceOffsetMs,
-    engine: /** @type {const} */ ('mediarecorder'),
-    elapsedMs: Math.round(performance.now() - startedAt),
-  };
 }
