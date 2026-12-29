@@ -20,6 +20,7 @@ const live = watching ? await (await import('./dev-web')).watchWeb(base) : undef
 const paths = new Map(webPaths)
 if (live) paths.set('/__dev/reload.js', '../../scripts/dev-reload.js')
 if (process.env.DANCE_STAMP_TEST_MEDIA === '1') paths.set('/test-reference.mp4', '../../output/media-feasibility/reference.mp4')
+const notFoundHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 const server = Bun.serve({
   hostname, port,
   tls: cert && key ? { cert: Bun.file(cert), key: Bun.file(key) } : undefined,
@@ -27,8 +28,8 @@ const server = Bun.serve({
     const pathname = new URL(request.url).pathname
     if (live && pathname === '/__dev/revision' && request.method === 'GET') return Response.json(live.state(), { headers: webHeaders })
     const file = paths.get(pathname)
-    // 明確白名單且只允許讀取，不能用此伺服器上傳影片或讀到 .env／Git。
-    if (!file || !['GET', 'HEAD'].includes(request.method)) return new Response('Not found', { status: 404 })
+    // 明確白名單且只允許讀取，不能用此伺服器上傳影片或讀到 .env／Git；404 回應亦附基礎防嗅探標頭。
+    if (!file || !['GET', 'HEAD'].includes(request.method)) return new Response('Not found', { status: 404, headers: notFoundHeaders })
     const target = resolve(root, file)
     try {
       // 網址白名單不能阻止檔案／父目錄被接到包外；每次讀取前都查，啟動後誤換連結也拒絕。
@@ -36,9 +37,9 @@ const server = Bun.serve({
       for (const part of ['', ...relative(base, target).split(sep)]) {
         path = resolve(path, part)
         const stat = lstatSync(path)
-        if (path === target ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()) return new Response('Not found', { status: 404 })
+        if (path === target ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory()) return new Response('Not found', { status: 404, headers: notFoundHeaders })
       }
-    } catch { return new Response('Not found', { status: 404 }) }
+    } catch { return new Response('Not found', { status: 404, headers: notFoundHeaders }) }
     let body: string | ReturnType<typeof Bun.file> | null = request.method === 'HEAD' ? null : Bun.file(target)
     if (live && body && file === 'index.html') body = live.html(await Bun.file(target).text())
     if (live && body && file === 'sw.js') body = live.serviceWorker
