@@ -3,6 +3,9 @@ import { validateMarkerRange, MAX_COMPARISON_MS } from './timeline.js';
 import { validateBeatGrid } from './beats.js';
 import { validatePreparation } from './preparation.js';
 export const tables = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves', 'preparations']);
+export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+// 舊版 v1／v2 沒有 preparations 鍵；升版補上空表外殼固定多出 18 bytes，僅空準備表 v3 完整備份排除此外殼以保留既有 10 MiB 舊資料。
+export const EMPTY_PREPARATIONS_ENVELOPE_BYTES = ',"preparations":[]'.length;
 /** @returns {import('./types').Library} */
 export function newLibrary() {
   return { format: 'dance-stamp', schemaVersion: 3, kind: 'backup', exportedAt: new Date().toISOString(), sourceLibraryId: crypto.randomUUID(), videos: [], assets: [], markers: [], takes: [], recipes: [], exports: [], moves: [], preparations: [] };
@@ -107,15 +110,22 @@ export function validateBackup(input) {
   for (const p of input.preparations) out.preparations.push(validatePreparation(p, maps.videos.get(p.videoId)?.durationMs));
   check(input.kind !== 'share' || out.preparations.length === 0, '分享不能包含私人準備與心得。');
   // 白名單重新建立物件，絕不把路徑、object URL 或任意外部欄位帶進資料庫。
-  // 容量屬於可攜內容；讀回補上的媒體狀態不能擋住合法筆記與救援。外部原檔仍由 parseBackup 先檢查 bytes。
-  check(new Blob([JSON.stringify(out)]).size <= 10 * 1024 * 1024, '筆記資料超過 10 MiB，請先保存備份。');
+  // 容量屬於可攜內容；讀回補上的媒體狀態不能擋住合法筆記與救援。僅空準備表的 v3 完整備份排除新增 18 bytes 外殼。
+  const emptyPrepEnvelope = out.kind === 'backup' && out.schemaVersion === 3 && out.preparations.length === 0 ? EMPTY_PREPARATIONS_ENVELOPE_BYTES : 0;
+  check(new Blob([JSON.stringify(out)]).size <= MAX_BACKUP_BYTES + emptyPrepEnvelope, '筆記資料超過 10 MiB，請先保存備份。');
   return out;
 }
 export function parseBackup(source) {
-  check(new Blob([source]).size <= 10 * 1024 * 1024, '備份超過 10 MiB。');
+  const rawBytes = new Blob([source]).size;
+  check(rawBytes <= MAX_BACKUP_BYTES + EMPTY_PREPARATIONS_ENVELOPE_BYTES, '備份超過 10 MiB。');
   let input;
-  try { input = JSON.parse(source); } catch { throw new Error('備份不是有效 JSON。'); }
-  return validateBackup(input);
+  try { input = JSON.parse(source); } catch { throw new Error(rawBytes > MAX_BACKUP_BYTES ? '備份超過 10 MiB。' : '備份不是有效 JSON。'); }
+  const out = validateBackup(input);
+  // 超過 10 MiB 的原檔僅放行無多餘空白的空準備表 v3 完整備份；超限舊檔或空白灌水仍拒絕。
+  if (rawBytes > MAX_BACKUP_BYTES) {
+    check(input.kind === 'backup' && input.schemaVersion === 3 && Array.isArray(input.preparations) && input.preparations.length === 0 && rawBytes === new Blob([JSON.stringify(out)]).size, '備份超過 10 MiB。');
+  }
+  return out;
 }
 /** @param {import('./types').Library} data */
 export function migrateLibrary(data) {

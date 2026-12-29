@@ -1,7 +1,7 @@
 /* 檔案用途：串起 M0 選片、相機、校正與單一 VS 成檔。所在層：獨立 Web 原型。主要關聯：timeline.js、recorder.js、MEDIA_PROBE.md。 */
 import { comparison, positions, contain, validateMarkerRange, captureDuration, MAX_COMPARISON_MS, advanceCaptureBudget } from './timeline.js';
 import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record, extension, cameraError } from './recorder.js';
-import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory } from './library.js';
+import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory, MAX_BACKUP_BYTES, EMPTY_PREPARATIONS_ENVELOPE_BYTES } from './library.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
@@ -102,14 +102,19 @@ const preparation = createPreparationUI({
     catch (error) { if (controller === practiceController) stopPractice(); throw error; }
   },
 });
-document.getElementById('open-preparation')?.addEventListener('click', () => {
-  if (active || storageUnconfirmed() || camera || selfDurationMs) { status('請先完成目前比較／相機工作，再選單支示範練舞。'); return; }
-  const open = !document.body.hasAttribute('data-preparation-mode');
-  stopPractice(); document.body.toggleAttribute('data-preparation-mode', open);
+function setPreparationMode(open) {
+  document.body.toggleAttribute('data-preparation-mode', open);
   /** @type {HTMLElement} */ (document.getElementById('preparation-panel')).hidden = !open;
   /** @type {HTMLElement} */ (document.getElementById('open-preparation')).setAttribute('aria-pressed', String(open));
-  preparation.render();
-  if (open) focusControl(document.getElementById('preparation-title'));
+  if (open) { preparation.render(); focusControl(document.getElementById('preparation-title')); }
+}
+document.getElementById('open-preparation')?.addEventListener('click', () => {
+  const open = !document.body.hasAttribute('data-preparation-mode');
+  // 僅進入單片準備模式時擋下雙片／相機；離開模式須放行（忙線或保存未確認除外），避免卡在隱藏右卡的畫面。
+  if (active || storageUnconfirmed() || (open && (camera || selfDurationMs))) {
+    status(open ? '請先完成目前比較／相機工作，再選單支示範練舞。' : '請先完成目前操作或確認保存狀態，再離開準備模式。'); return;
+  }
+  stopPractice(); setPreparationMode(open);
 });
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
@@ -1437,6 +1442,8 @@ async function openTakeUnlocked(take, signal) {
       selfDurationMs = 0; activeTakeId = null; takeBlob = null;
       self.removeAttribute('src'); self.load();
       pendingTakeId = take.id;
+      // 缺片提示會引導使用者操作右側「選擇練習影片」；必須先退出單片隱藏模式，否則右卡仍看不見。
+      if (document.body.hasAttribute('data-preparation-mode')) setPreparationMode(false);
       status('自拍原片缺少或暫存片段不完整；原有筆記與錄影片段都保留。請用右邊「選擇練習影片」載入另存原片，預覽後確認連結。'); return;
     }
   }
@@ -1454,6 +1461,8 @@ async function openTakeUnlocked(take, signal) {
   // 原片讀回成功才一起切換配方與下載；壞檔或取消不得把另一段設定寫進舊 take。
   download('take-download', blob, 'dance-self'); existingMode = true;
   selfDurationMs = durationMs; takeBlob = blob; activeTakeId = take.id;
+  // 從準備模式直接開啟已存比較／練習時，同步離開單片隱藏模式以顯示右側播放器，保留未存準備草稿。
+  if (document.body.hasAttribute('data-preparation-mode')) setPreparationMode(false);
   pendingTakeId = null; $('confirm-take').hidden = true;
   $('start').value = String(take.referenceStartMs / 1000); $('end').value = String(take.referenceEndMs / 1000); $('rate').value = String(take.rate);
   $('offset').value = String(row.offsetMs / 1000); $('reference-mirror').checked = row.referenceMirror; $('self-mirror').checked = row.selfMirror;
@@ -1654,7 +1663,7 @@ $('share-cancel').addEventListener('click', closeShareDialog);
 $('share-dialog').addEventListener('cancel', e => { e.preventDefault(); closeShareDialog(); });
 $('restore').addEventListener('change', () => operation(async signal => {
   const file = $('restore').files?.[0]; $('restore').value = ''; if (!file) return;
-  if (file.size > 10 * 1024 * 1024) throw new Error('備份超過 10 MiB。');
+  if (file.size > MAX_BACKUP_BYTES + EMPTY_PREPARATIONS_ENVELOPE_BYTES) throw new Error('備份超過 10 MiB。');
   releaseCamera();
   const revision = state.revision, incoming = parseBackup(await file.text());
   const plan = await planBackupImport(state.data, incoming, signal); signal.throwIfAborted();

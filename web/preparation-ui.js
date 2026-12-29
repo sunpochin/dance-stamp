@@ -71,8 +71,14 @@ export function createPreparationUI(deps) {
       const plan = { id: crypto.randomUUID(), videoId, title: input('preparation-name').value.trim(), reason: input('preparation-reason').value.trim(), targetStartMs: ms('target-start'), targetEndMs: ms('target-end'), starterStartMs: ms('starter-start'), starterEndMs: ms('starter-end'), ...deps.settings(), context: '', place: '', step: 0, phase: 'planned', revision: 1, createdAt: new Date().toISOString() };
       if (plan.targetEndMs > deps.duration()) throw new Error('完整目標超出實際原片，請修改選段或重新連結。');
       await deps.save(data => data.preparations.push(plan), signal);
-      selectedId = plan.id; formDirty = false; formVideoId = undefined; /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = false;
-      message('目標與起步 8 拍已分別保存。可手動約一次提醒，或現在開始準備。');
+      formDirty = false; formVideoId = undefined; /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = false;
+      // 若上一筆尚有未保存回饋，先保留目前選取，避免儲存新目標時無預警清掉回饋草稿。
+      if (feedbackDirty) {
+        message('新目標已保存；目前這筆還有未保存的回饋，因此沒有切換。請先保存或清除回饋，再切到新目標。');
+      } else {
+        selectedId = plan.id;
+        message('目標與起步 8 拍已分別保存。可手動約一次提醒，或現在開始準備。');
+      }
     });
   });
   async function update(change, signal) {

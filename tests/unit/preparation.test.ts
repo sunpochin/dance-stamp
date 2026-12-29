@@ -1,6 +1,6 @@
 /* 檔案用途：驗證本人選段、準備與回報的保存及信任邊界。所在層：純資料回歸。主要關聯：preparation.js、library.js、DATA_FORMAT.md。 */
 import { expect, test } from 'bun:test'
-import { newLibrary, validateBackup, migrateLibrary, planBackupImport, planDeletion, createShare } from '../../web/library.js'
+import { newLibrary, validateBackup, parseBackup, migrateLibrary, planBackupImport, planDeletion, createShare } from '../../web/library.js'
 import { preparationSteps, nextPreparation } from '../../web/preparation.js'
 import { selectedPractice } from '../../web/cloud-snapshot.js'
 function sample() {
@@ -74,4 +74,42 @@ test('筆記分享與選定雲端快照排除私人準備；移除副本保留�
   expect(planDeletion(data, 'copy', ref).data.preparations).toEqual(data.preparations)
   expect(planDeletion(data, 'take', takeId).data.preparations).toEqual(data.preparations)
   expect(planDeletion(data, 'video', videoId).data.preparations).toEqual([])
+})
+test('既有 10 MiB 舊版 v1／v2 無 preparations 備份升級後仍可驗證、重匯，且拒絕超限與空白灌水', () => {
+  const limit = 10 * 1024 * 1024
+  for (const version of [1, 2]) {
+    const legacy: any = newLibrary(), videoId = crypto.randomUUID()
+    legacy.schemaVersion = version; delete legacy.preparations
+    legacy.videos.push({ id: videoId, title: '舊版上限影片', durationMs: 60000, revision: 1 })
+    legacy.markers = Array.from({ length: 530 }, () => ({ id: crypto.randomUUID(), videoId, startMs: 0, title: '標記', note: '', revision: 1 }))
+    let remaining = limit - new Blob([JSON.stringify(legacy)]).size
+    for (const marker of legacy.markers) {
+      const count = Math.min(Math.floor(remaining / 7), 6666)
+      marker.note = '舞💃'.repeat(count); remaining -= count * 7
+      const ascii = Math.min(remaining, 20_000 - marker.note.length)
+      marker.note += 'x'.repeat(ascii); remaining -= ascii
+    }
+    expect(remaining).toBe(0)
+    const legacyJson = JSON.stringify(legacy)
+    expect(new Blob([legacyJson]).size).toBe(limit)
+    const migrated = parseBackup(legacyJson)
+    expect(migrated.schemaVersion).toBe(3); expect(migrated.preparations).toEqual([])
+    expect(validateBackup(migrated)).toEqual(migrated)
+    const reexported = JSON.stringify(migrated)
+    expect(new Blob([reexported]).size).toBe(limit + 18)
+    expect(parseBackup(reexported)).toEqual(migrated)
+    // 超過上限的舊檔、加空白的 v3 檔（含 limit+1..18 區間）、以及含準備項目的 >10 MiB 檔均須拒絕。
+    expect(() => parseBackup(legacyJson + ' ')).toThrow('10 MiB')
+    expect(() => parseBackup(reexported + ' ')).toThrow('10 MiB')
+    // 24 碼 ISO 日期縮短為 10 碼日期（-14 bytes）再補 12 個空白，精準落在 limit+1..limit+18 區間以命中空白拒絕分支。
+    const paddedV3 = JSON.stringify({ ...migrated, exportedAt: '2026-11-05' }) + ' '.repeat(12)
+    expect(new Blob([paddedV3]).size).toBe(limit + 16)
+    expect(() => parseBackup(paddedV3)).toThrow('10 MiB')
+    const oversizedLegacy = structuredClone(legacy); oversizedLegacy.markers.at(-1).note += 'x'
+    expect(() => validateBackup(oversizedLegacy)).toThrow('10 MiB')
+    const withPrep = structuredClone(migrated)
+    withPrep.preparations.push({ id: crypto.randomUUID(), videoId, title: '超限準備', reason: '', targetStartMs: 0, targetEndMs: 1000, starterStartMs: 0, starterEndMs: 1000, rate: 1, mirror: false, context: '', place: '', step: 0, phase: 'planned', revision: 1, createdAt: '2026-11-05T00:00:00.000Z' })
+    expect(() => validateBackup(withPrep)).toThrow('10 MiB')
+    expect(() => parseBackup(JSON.stringify(withPrep))).toThrow('10 MiB')
+  }
 })
