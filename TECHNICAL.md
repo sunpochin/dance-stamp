@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**跨模型互相審查與合入規則同步（2026-12-29）**：白話說，為了讓遠端雲端電腦跟本機 Mac 有一樣的「互相挑錯」好習慣，我們把原本只存在於某些本機設定的規則正式搬進 [AGENTS.md](AGENTS.md) 第 6 節：寫程式的 AI 不能自己蓋通過章，一定先找不同模型（例如 Codex 或 Gemini `pro` ↔ `flash`）檢查並修完所有問題，再依人類授權決定停在 PR 或排隊合入 `main`。
+
+技術決策：同步 `sunpochin/clavepad` 已驗證落地的 `AGENTS.md` §6（獨立跨模型審查、零未解 P0/P1/P2 findings、預設停在可審查 PR 與明確授權時之循序 rebase／重測／rebased SHA 覆核／squash 合入），並於 [審查方法](docs/agents/review.md) 建立單一引用。排除依賴本機全域設定的做法，確保新 clone 與遠端 VM 行為一致；純規則與文件變更，僅需 `bun run check` 與 `git diff --check`，不觸及產品程式與真機驗證。
+
 **外部貢獻入口與英文門面（[#293](https://github.com/sunpochin/dance-stamp/issues/293)、[#294](https://github.com/sunpochin/dance-stamp/issues/294)–[#297](https://github.com/sunpochin/dance-stamp/issues/297)，2026-12-28）**：白話說，原本首頁只有中文、沒有告訴新手從哪裡改起，就像把店門牌寫得太深奧，路過想幫忙的工程師不知道該做什麼。現在我們把大門換成大家都能看懂的英文說明，原本完整的中文說明原封不動搬到旁邊放好，再附上 10 分鐘就能跑通測試的手冊、4 個不必真機或私人影片就能動手的小任務，以及防範 AI 亂送垃圾 PR 的規定。
 
 技術決策與取捨：（1）採用英文 [README.md](README.md) 作為 GitHub 預設首頁，並將完整繁體中文入口保存於 [README.zh-TW.md](README.zh-TW.md)（對齊同作者 `reviewlatch` 與 `antigravity-session-radar` 的雙語入口結構），而非維持全中文首頁或刪減中文規格；（2）新增 [CONTRIBUTING.md](CONTRIBUTING.md) 並更新雙語 [PR 範本](.github/PULL_REQUEST_TEMPLATE.md) 與 [Bug 回報範本](.github/ISSUE_TEMPLATE/bug-report.md)，明定 AI 協作揭露、單一議題範圍限制、`bun run check` 本地驗證與合成資料隱私紅線，降低無意義的驅動式（drive-by）AI PR 噪音而不阻擋認真貢獻者；（3）精選 4 個純 JS 邏輯／合成測試新手議題（`web/tempo.js` `#294`、`web/beats.js` `#295`、`web/metronome.js` `#296`、`web/audio-sync-dsp.js` `#297`），排除需 iPhone 真機或個人 OAuth 設定才能驗證的 P0 議題以免誤導外部貢獻者；（4）保留並精確翻譯 **PolyForm Noncommercial 1.0.0** 為 **source-available（非商用原始碼公開）**，排除誤稱為 OSI open source。本輪純屬文件、範本與 GitHub 探索標籤（topics）補強，不變動產品程式、授權或發布門檻，僅驗證 `bun run check` 與 `git diff --check`，真機與媒體流程未觸及亦未重測。
