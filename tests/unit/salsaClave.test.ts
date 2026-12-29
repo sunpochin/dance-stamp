@@ -12,13 +12,13 @@ import {
 } from '../../web/beats.js'
 
 interface SyntheticOscillator {
-  type: string
+  type: OscillatorType
   frequency: { value: number }
   starts: number[]
   stops: (number | undefined)[]
   disconnected: boolean
   target: unknown
-  onended: (() => void) | null
+  onended: ((ev: unknown) => unknown) | null
   connect: (target: unknown) => unknown
   start: (at: number) => void
   stop: (at?: number) => void
@@ -93,8 +93,8 @@ function createSyntheticAudio() {
       return node
     },
   }
-  // 合成測試替身僅實作排程所需子集，統一在此轉為 BaseAudioContext。
-  return { audio: audio as unknown as BaseAudioContext, destination, oscillators, gains }
+  // 透過 GuideAudioContext 最小排程介面直接對齊型別，避免在測試中使用強制型別斷言。
+  return { audio, destination, oscillators, gains }
 }
 
 test('2-3 與 3-2 Son Clave 槽位、拍號標籤與多循環時間表精確一致', () => {
@@ -231,4 +231,11 @@ test('節拍器與主練習畫面的新增控制具備可及性屬性且預設�
   expect(indexHtml).toContain('id="beat-guide" type="checkbox" switch aria-describedby="beat-guide-status"')
   expect(indexHtml).not.toMatch(/id="beat-guide"[^>]*checked/)
   expect(indexHtml).toContain('id="beat-guide-status" class="hint" role="status"')
+
+  // 驗證 main.js 的拍點引導生命週期：勾選手勢暖機不誤關 AudioContext、暫停只 suspend、操作結束後自動刷新狀態列。
+  const mainJs = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  expect(mainJs).toContain("$('beat-guide').disabled = !currentVideoId || !!active")
+  expect(mainJs).toContain('if ($(\'beat-guide\').checked) warmBeatGuideAudio()')
+  expect(mainJs).toContain('stopBeatGuide({ close: !$(\'beat-guide\').checked })')
+  expect(mainJs).toContain('else if (!active) refreshBeatGuideStatus()')
 })

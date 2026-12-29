@@ -188,13 +188,16 @@ function updateControls() {
   // 錄製後固定來源區間與速度，避免調校時悄悄改變自拍的時間意義。
   for (const id of /** @type {const} */ (['start', 'end', 'rate'])) $(id).disabled = !!selfDurationMs && !existingMode;
   $('practice').disabled = !currentVideoId || !!active;
+  $('beat-guide').disabled = !currentVideoId || !!active;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = !!active;
   if (storageUnconfirmed()) {
     // 停止接受可能改寫或換掉當次影片的操作；原生下載連結及救援備份在 fieldset 外，仍可使用。
-    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
+    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
     for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = el.id !== 'backup' || !!active;
     showStorageRecovery();
   }
+  // 相容獨立 VM 抽取 updateControls 的儲存保全單元測試，同時在正式畫面同步更新拍點引導狀態列。
+  if (!active && typeof refreshBeatGuideStatus === 'function') refreshBeatGuideStatus();
   updateOverlayControls(); updateSourceTimelines(); updateStopControl();
 }
 function updateOverlayControls() {
@@ -273,6 +276,7 @@ async function operation(task) {
   reference.controls = false; self.controls = false;
   updateOverlayControls();
   $('practice').disabled = true;
+  $('beat-guide').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
   try {
     await ready; await comparisonSave;
@@ -541,6 +545,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
     }, undefined, signal);
   });
   if (!selected) return;
+  stopBeatGuide({ close: true });
   clearMarkerEditor(); referenceDurationMs = selected.duration; currentReferenceFile = selected.file;
   download('reference-download', selected.file, 'dance-reference'); updateAudioStatus();
   if (pendingLinkId) {
@@ -936,7 +941,7 @@ window.addEventListener('orientationchange', stop);
 document.addEventListener('freeze', () => { stop(); audio?.suspend().catch(() => {}); });
 window.addEventListener('pagehide', e => {
   stop();
-  stopBeatGuide({ close: true });
+  stopBeatGuide({ close: !e.persisted });
   // BFCache 仍保留同一個 video／音訊來源，不能關掉 context 後再替它建立第二個來源節點。
   if (e.persisted) { audio?.suspend().catch(() => {}); return; }
   audio?.close().catch(() => {});
@@ -998,6 +1003,7 @@ for (const id of /** @type {const} */ (['beat-save', 'beat-clear'])) $(id).addEv
   }
   // 只提交 metadata；quota、取消或另一分頁衝突時，舊設定與表單草稿都還在。
   await saveData(data => { const row = data.videos.find(v => v.id === video.id); if (grid) row.beatGrid = grid; else delete row.beatGrid; row.revision++; }, undefined, signal);
+  if (!grid) stopBeatGuide({ close: !$('beat-guide').checked });
   resetBeatEditor(); status(grid ? '拍點已保存，影片與比較配方不變。' : '已移除拍點，仍可使用秒數與秒倒數。');
 }));
 // UI 入口明確傳自己的 signal；不能借用 active，否則停止會連帶取消錄影保全或別次比較佇列。
@@ -1742,7 +1748,7 @@ function stopBeatGuide({ close = true } = {}) {
 function scheduleBeatGuideTick(ctx) {
   const grid = beatGuideGrid();
   if (!grid || !$('beat-guide').checked || active || reference.paused || document.hidden || ctx.state !== 'running') {
-    stopBeatGuide({ close: true }); return;
+    stopBeatGuide({ close: !$('beat-guide').checked }); return;
   }
   const rate = reference.playbackRate || 1;
   const sourceMs = reference.currentTime * 1000;
@@ -1767,9 +1773,34 @@ function resetBeatGuideSchedule() {
   beatGuideTimer = window.setInterval(() => scheduleBeatGuideTick(ctx), 25);
   refreshBeatGuideStatus();
 }
+function warmBeatGuideAudio() {
+  try {
+    if (!beatGuideAudio || beatGuideAudio.state === 'closed') beatGuideAudio = new AudioContext();
+    const ctx = beatGuideAudio;
+    // 趁使用者勾選手勢同步解鎖同一個 AudioContext；影片暫停期間只 suspend 不 close，避免後續播放或 A-B 循環第二輪在 WebKit 被靜音。
+    const resuming = ctx.resume();
+    if (!active && !reference.paused && beatGuideGrid() && !document.hidden) {
+      void startBeatGuide();
+      return;
+    }
+    clearBeatGuideQueue();
+    refreshBeatGuideStatus();
+    resuming.then(() => {
+      if (beatGuideAudio === ctx && (active || reference.paused || !beatGuideGrid() || document.hidden)) {
+        ctx.suspend().catch(() => {});
+      }
+    }).catch(() => {});
+  } catch {
+    stopBeatGuide({ close: true });
+    refreshBeatGuideStatus('無法啟動微弱拍點引導，請確認瀏覽器允許聲音後重試。');
+  }
+}
 async function startBeatGuide() {
-  if (!$('beat-guide').checked || active || !beatGuideGrid() || reference.paused || document.hidden) {
+  if (!$('beat-guide').checked) {
     stopBeatGuide({ close: true }); return;
+  }
+  if (active || !beatGuideGrid() || reference.paused || document.hidden) {
+    stopBeatGuide({ close: false }); return;
   }
   const token = ++beatGuideToken;
   try {
@@ -1791,7 +1822,7 @@ async function startBeatGuide() {
 }
 function stopPractice() {
   looping = false; practiceStarting = false; clearPracticeWatch(); practiceController?.abort(); practiceController = null; practiceSeek = null;
-  stopBeatGuide({ close: true });
+  stopBeatGuide({ close: !$('beat-guide').checked });
   reference.pause(); $('loop').textContent = '開始 A–B 循環'; updateStopControl();
 }
 function applyPracticeSettings() {
@@ -1803,6 +1834,7 @@ function applyPracticeSettings() {
     $('pitch-status').textContent = '已啟用瀏覽器音高保持；實際聽感依瀏覽器而定。';
   } else $('pitch-status').textContent = '此瀏覽器未提供音高保持，變速時聲音可能變調。';
   if (!active && !reference.paused && $('beat-guide').checked) resetBeatGuideSchedule();
+  else if (!active) refreshBeatGuideStatus();
 }
 function drawPractice() {
   renderBeatPosition();
@@ -1868,7 +1900,7 @@ function watchPractice() {
 $('practice-rate').addEventListener('change', () => { if (!active) applyPracticeSettings(); });
 $('practice-mirror').addEventListener('change', () => { $('practice-canvas').hidden = !$('practice-mirror').checked; if (!active) drawPractice(); });
 $('beat-guide').addEventListener('change', () => {
-  if ($('beat-guide').checked) void startBeatGuide();
+  if ($('beat-guide').checked) warmBeatGuideAudio();
   else stopBeatGuide({ close: true });
 });
 reference.addEventListener('seeked', () => { if (!active) { drawPractice(); if (!reference.paused && $('beat-guide').checked) resetBeatGuideSchedule(); } });

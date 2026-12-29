@@ -174,8 +174,14 @@ export function scheduleCountIn(audio, plan, startSeconds) {
   return () => { for (const { oscillator, gain } of nodes) { try { oscillator.stop(); } catch { /* 已結束仍可清理。 */ } oscillator.disconnect(); gain.disconnect(); } };
 }
 /**
+ * @typedef {{ gain: { setValueAtTime: (value: number, at: number) => void, linearRampToValueAtTime: (value: number, at: number) => void }, connect: (target: any) => any, disconnect: () => void }} GuideGainNode
+ * @typedef {{ type: OscillatorType, frequency: { value: number }, onended: ((this: any, ev: any) => any) | null, connect: (target: any) => any, start: (at: number) => void, stop: (at?: number) => void, disconnect: () => void }} GuideOscillatorNode
+ * @typedef {{ destination: any, createOscillator: () => GuideOscillatorNode, createGain: () => GuideGainNode }} GuideAudioContext
+ */
+
+/**
  * 合成單記硬木 Son Clave 敲擊聲（雙振盪器短促衰減），僅接監聽端不進匯出音軌。
- * @param {BaseAudioContext} audio
+ * @param {GuideAudioContext} audio
  * @param {number} at
  * @param {{level?: number, accent?: boolean}} [options]
  */
@@ -218,7 +224,7 @@ export function scheduleClaveHit(audio, at, options = {}) {
 }
 /**
  * 合成主練習畫面專用的微弱拍點引導音，休止拍降音量但不略過，維持拍感連續。
- * @param {BaseAudioContext} audio
+ * @param {GuideAudioContext} audio
  * @param {number} at
  * @param {ReturnType<typeof salsaBeatMeta>} meta
  * @param {number} [level]
