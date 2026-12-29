@@ -4,6 +4,6 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"], "allowJs": true, "checkJs": true,
     "strict": true, "noImplicitAny": false, "noEmit": true, "types": []
   },
-  "include": ["web/**/*.js", "web/**/*.d.ts"],
-  "exclude": ["web/sw.js"]
+  "include": ["web/**/*.js", "web/**/*.ts", "web/**/*.d.ts"],
+  "exclude": ["web/sw.js", "web/sw.ts"]
 }

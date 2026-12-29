@@ -21,6 +21,22 @@ export const binaryAssetHashes: Record<string, string> = {
   'person-model.tflite': '0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb',
 }
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+const webTsTranspiler = new Bun.Transpiler({ loader: 'ts', target: 'browser' })
+// 判斷 web/ 內是否為可執行的 App 原始碼；排除 .d.ts 型別宣告檔，供建置與覆蓋率共用同一口徑。
+export const isAppSourceFile = (name: string) => name.endsWith('.js') || (name.endsWith('.ts') && !name.endsWith('.d.ts'))
+// 單檔去型別轉譯為瀏覽器原生 ESM，維持零 runtime 相依與 1:1 檔案對應。
+export const transpileWebTs = (source: string) => webTsTranspiler.transformSync(source)
+// 建置與輸出白名單仍維持瀏覽器請求的 .js 檔名；來源端透明解析 web/*.ts 或既有 web/*.js。
+export function resolveWebSource(root: string, file: string): { path: string, isTypeScript: boolean } {
+  if (visionAssets[file]) return { path: resolve(root, visionAssets[file]), isTypeScript: false }
+  const jsPath = resolve(root, 'web', file)
+  if (!file.endsWith('.js')) return { path: jsPath, isTypeScript: false }
+  const tsPath = resolve(root, 'web', `${file.slice(0, -3)}.ts`)
+  const hasTs = existsSync(tsPath), hasJs = existsSync(jsPath)
+  // 同名 .ts 與 .js 並存會造成建置與測試載入歧義，直接拒絕避免靜默遮蔽。
+  if (hasTs && hasJs) throw new Error(`web/${file} 與對應的 .ts 檔不可同時存在，請移除重複來源`)
+  return hasTs ? { path: tsPath, isTypeScript: true } : { path: jsPath, isTypeScript: false }
+}
 export async function ensureVisionModel(root: string, fetcher: typeof fetch = fetch): Promise<string> {
   const target = resolve(root, visionAssets['person-model.tflite'])
   const expected = binaryAssetHashes['person-model.tflite']
@@ -44,7 +60,9 @@ export async function ensureVisionModel(root: string, fetcher: typeof fetch = fe
   return target
 }
 export function webAssetBytes(root: string, file: string) {
-  const bytes = readFileSync(visionAssets[file] ? resolve(root, visionAssets[file]) : resolve(root, 'web', file))
+  const resolved = resolveWebSource(root, file)
+  if (resolved.isTypeScript) return new TextEncoder().encode(transpileWebTs(readFileSync(resolved.path, 'utf8')))
+  const bytes = readFileSync(resolved.path)
   // Emscripten 的虛擬家目錄不是使用者路徑；兩處同改為公開範例，保留原公開掃描強度。
   return ['vision-wasm.js', 'vision-simd.js'].includes(file) ? new TextEncoder().encode(bytes.toString().replaceAll(JSON.stringify(['', 'home', 'web_user'].join('/')), '"/home/example"')) : bytes
 }

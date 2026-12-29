@@ -2,13 +2,13 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { webFiles as files, notices, pagesHeaders, webNotice, visionAssets, binaryAssetHashes, webAssetBytes, ensureVisionModel } from './web-assets'
+import { webFiles as files, notices, pagesHeaders, webNotice, visionAssets, binaryAssetHashes, webAssetBytes, ensureVisionModel, resolveWebSource } from './web-assets'
 import { readAllowed } from './package-web'
 const root = resolve(import.meta.dir, '..'), target = resolve(root, 'dist/web')
 // 必須先檢查才寫入；打包後才拒絕，已可能沿輸出連結改到別處的檔案。
 if (lstatSync(resolve(root, 'dist'), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('建置輸出不接受符號連結')
 if (lstatSync(target, { throwIfNoEntry: false })) readAllowed(target, [...files, ...notices, '_headers'], false)
-const result = await Bun.build({ entrypoints: files.filter(f => f.endsWith('.js') && f !== 'sw.js' && !visionAssets[f]).map(f => resolve(root, 'web', f)), target: 'browser', write: false })
+const result = await Bun.build({ entrypoints: files.filter(f => f.endsWith('.js') && f !== 'sw.js' && !visionAssets[f]).map(f => resolveWebSource(root, f).path), target: 'browser', write: false })
 if (!result.success) { console.error(result.logs); process.exit(1) }
 const digest = createHash('sha256')
 // 建置前先確保本機快取已有符合 SHA-256 的模型檔，讓 dist/web 仍完整隨包離線提供。
@@ -30,7 +30,14 @@ const manifest = Object.fromEntries(resources.map(file => [file === 'index.html'
 mkdirSync(target, { recursive: true })
 for (const file of files) {
   const bytes = resourceBytes.get(file)!
-  writeFileSync(resolve(target, file), file === 'sw.js' ? new TextDecoder().decode(bytes).replace('__BUILD__', version).replace('/* __MANIFEST__ */ {}', JSON.stringify(manifest)) : bytes)
+  if (file === 'sw.js') {
+    const swSource = new TextDecoder().decode(bytes)
+    // 若日後將 sw.js 改為 .ts，轉譯器會移除註解；此處強制檢查佔位符，避免靜默產出空 manifest。
+    if (!swSource.includes('__BUILD__') || !swSource.includes('/* __MANIFEST__ */ {}')) throw new Error('sw.js 缺少版本或 manifest 注入佔位符')
+    writeFileSync(resolve(target, file), swSource.replace('__BUILD__', version).replace('/* __MANIFEST__ */ {}', JSON.stringify(manifest)))
+  } else {
+    writeFileSync(resolve(target, file), bytes)
+  }
 }
 // 產物可獨立分發時也要帶授權，不能只在來源 repo 找得到。
 for (const notice of notices) writeFileSync(resolve(target, notice), resourceBytes.get(notice)!)

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium, type BrowserContext, type Page } from 'playwright-core'
-import { appFiles, emptyCoverage, instrument, mergeReceipt, receipt, root, sourceHashes } from './instrument'
+import { appFiles, appSourcePath, emptyCoverage, instrument, mergeReceipt, receipt, root, sourceHashes } from './instrument'
 import { notices, webFiles, webHeaders, webNotice, webAssetBytes, ensureVisionModel } from '../../scripts/web-assets'
 import { fixtureFiles } from './prepare-fixtures'
 import { observeKeyboardProtocol } from './keyboard-protocol'
@@ -144,10 +144,13 @@ try {
   for (const file of [...webFiles, ...notices]) {
     if (file === 'sw.js') continue
     const path = file === 'index.html' ? '/' : `/${file}`
-    resources.set(path, appFiles.includes(`web/${file}`) ? instrument(`web/${file}`).code : notices.includes(file) ? webNotice(file, readFileSync(resolve(root, file), 'utf8')) : webAssetBytes(root, file))
+    const sourcePath = appSourcePath(file)
+    resources.set(path, sourcePath ? instrument(sourcePath).code : notices.includes(file) ? webNotice(file, readFileSync(resolve(root, file), 'utf8')) : webAssetBytes(root, file))
   }
   const manifest = Object.fromEntries([...resources].map(([path, text]) => [path, createHash('sha256').update(text).digest('hex')]))
-  let worker = instrument('web/sw.js').code.replace('__BUILD__', 'coverage-synthetic')
+  const swSourcePath = appSourcePath('sw.js')
+  assert(swSourcePath, '找不到 Service Worker 來源檔')
+  let worker = instrument(swSourcePath).code.replace('__BUILD__', 'coverage-synthetic')
   assert(worker.includes('const files ='), 'SW manifest 注入位置改變，拒絕使用空 manifest 冒充覆蓋率')
   // 只在測試主機補 manifest；雜湊對應真正提供的插樁 bytes，不能讓 SW 每次安裝都假失敗。
   worker = worker.replace('const files =', `Object.assign(manifest, ${JSON.stringify(manifest)});\nconst files =`)
