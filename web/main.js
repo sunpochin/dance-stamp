@@ -1953,6 +1953,8 @@ async function handleRampRoundEnded(controller) {
     if (rampState.phase === 'completed') {
       practiceController = null;
       applyPracticeSettings();
+      // 自然播到片尾結束最後一輪時不會再觸發第二次 pause 事件，需主動掛起音訊環境。
+      if (!active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
       renderRampUI();
       updateStopControl();
       status(`已完成全部 ${rampState.schedule.length} 輪爬坡練習，可按「重新開始」再練一次。`);
@@ -1969,6 +1971,8 @@ async function handleRampRoundEnded(controller) {
       const { a } = practiceRange();
       await rewindPractice(a, controller.signal);
       controller.signal.throwIfAborted();
+      // 純秒數休息不使用拍點提示音，進入倒數前先掛起音訊環境避免背景空轉。
+      if (!active && reference.paused && rampState.restBeatTotal === 0 && audio?.state === 'running') audio.suspend().catch(() => {});
       // 狀態已轉為 resting（不會重複觸發 ROUND_ENDED），進入倒數前釋放旗標以免下一輪播放吃掉暫停事件。
       if (controller === practiceController) rampAdvancing = false;
       status(`休息緩衝後進入第 ${(rampState.nextRoundIndex ?? 0) + 1}/${rampState.schedule.length} 輪 · ${formatRate(rampState.nextRate ?? rampState.currentRate)}`);
@@ -2168,8 +2172,15 @@ for (const video of [reference, self, output]) video.addEventListener('error', (
 reference.addEventListener('play', async () => {
   if (active) return;
   try {
-    // 使用者在爬坡暫停期間直接點原生 video 播放鍵時，恢復或結束爬坡狀態以免控制項永久鎖死。
-    if (rampState?.phase === 'paused') {
+    // 使用者在爬坡暫停或休息倒數期間直接點原生 video 播放鍵時，恢復或取消爬坡以免倒數與手動播放重疊或控制項鎖死。
+    if (rampState?.phase === 'resting') {
+      practiceController?.abort();
+      practiceController = null;
+      practiceSeek = null;
+      stopRampInternal(false);
+      updateStopControl();
+      status('已改由播放器直接播放，爬坡練習已停止。');
+    } else if (rampState?.phase === 'paused') {
       if (rampState.pausedFrom === 'playing') {
         practiceController ??= new AbortController();
         rampState = transitionTempoRamp(rampState, { type: 'RESUME' });
@@ -2177,6 +2188,8 @@ reference.addEventListener('play', async () => {
         updateStopControl();
       } else {
         stopRampInternal(false);
+        updateStopControl();
+        status('已改由播放器直接播放，爬坡練習已停止。');
       }
     }
     if (rampState?.phase === 'playing') applyReferenceRate(rampState.currentRate);
@@ -2188,8 +2201,11 @@ reference.addEventListener('play', async () => {
 });
 reference.addEventListener('pause', () => {
   if (!active && reference.paused && !practiceStarting) {
-    // 輪間倒數或換輪回捲也會呼叫 pause，不可誤判為使用者中止爬坡。
-    if (rampState?.phase === 'resting' || rampAdvancing) return;
+    // 輪間倒數、換輪回捲，或由 pauseRamp() 先轉 paused 後才排隊送達的 pause 事件，不可落入 stopPractice() 誤取消爬坡。
+    if (rampState?.phase === 'resting' || rampState?.phase === 'paused' || rampAdvancing) {
+      if (rampState?.phase === 'paused' && audio?.state === 'running') audio.suspend().catch(() => {});
+      return;
+    }
     if (rampState?.phase === 'playing') {
       // 自然播到片尾時瀏覽器會先派發 pause 再派發 ended，不可提前轉為 paused 而攔截自動換輪。
       if (reference.ended) clearPracticeWatch();
