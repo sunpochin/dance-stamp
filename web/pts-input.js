@@ -50,7 +50,7 @@ export async function auditEdits(blob, signal, bmff) {
           if (!Number.isSafeInteger(delay + duration)) throw Error('影片 edit 時間超出可確認範圍。');
           if (media === -1n) { delay += duration; continue; }
           if (entries.getInt16(rateAt) !== 1 || entries.getInt16(rateAt + 2) !== 0) throw Error('不支援變速 edit list，原片保留。');
-          // ISO/IEC 14496-12 §8.6.6：segment_duration === 0 代表開放結尾（播至音軌／視訊尾端），不能縮成 start === end。
+          // 依 ISO/IEC 14496-12 §8.6.6，非空白項 duration === 0 代表播至媒體結尾；沿 local-audio.js 轉成 Infinity，避免誤當 0 秒使音訊變全靜音或視訊被拒。
           active = true; track.edit = { start: delay, end: duration === 0 ? Infinity : delay + duration };
         }
         if (!active) throw Error('無法確認純空白 edit 的有效內容。');
@@ -66,7 +66,7 @@ export async function auditEdits(blob, signal, bmff) {
   for (const track of tracks) {
     if (!Number.isInteger(track.id) || track.id <= 0 || ids.has(track.id)) throw Error('無法綁定唯一 track ID 到媒體軌。');
     ids.add(track.id);
-    if (track.edit) bounds[track.id] = { start: track.edit.start / movieScale, end: track.edit.end === Infinity ? Infinity : track.edit.end / movieScale };
+    if (track.edit) bounds[track.id] = { start: track.edit.start / movieScale, end: track.edit.end / movieScale };
   }
   return { container: 'bmff', editsChecked: edits, headerReads: reads, trackBounds: bounds };
 }

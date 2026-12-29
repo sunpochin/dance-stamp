@@ -330,6 +330,37 @@ test('有界供聲等待示範首格真正推進後才以來源偏移啟動，�
   })
   expect(guard.check).not.toThrow()
 
+  // 首格送達時若示範已依播放速度前進超過 100ms（含半速 0.051s→102ms 與 0.3s→600ms），須於建節點前拒絕並設定 captureIntegrityError。
+  for (const [atSec, shouldReject] of [[2.05, false], [2.051, true], [2.3, true]] as const) {
+    let checkedNodes = 0, cb: ((now: number, meta: any) => void) | undefined
+    const ref: any = {
+      currentTime: 2, volume: 0.8, ended: false, play: () => Promise.resolve(),
+      requestVideoFrameCallback(fn: any) { cb = fn; return 1 }, cancelVideoFrameCallback() {},
+    }
+    const localInfo: any = {}
+    const run = runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; try { ${startup}; return { captureIntegrityError }; } catch (e) { return { error: e, captureIntegrityError }; } })()`, {
+      performance: { now: () => 12416 }, captureBuffer: { duration: 7.5 }, presentedFrame, reference: ref,
+      audio: {
+        state: 'running', currentTime: 6.0, destination: {},
+        createBufferSource() { checkedNodes++; return { playbackRate: { value: 1 }, buffer: null, connect() { return this }, start() {} } },
+        createGain() { return { gain: { value: 1 }, connect() {} } },
+      },
+      info: localInfo, value: { startMs: 2000, rate: 0.5 }, signal: new AbortController().signal, AbortController, setTimeout, clearTimeout, Error, Math, Promise,
+    })
+    await Promise.resolve()
+    ref.currentTime = atSec; cb!(12416, { mediaTime: atSec })
+    const out = await run
+    if (shouldReject) {
+      expect(out.error?.message).toContain('示範聲音中斷或不同步')
+      expect(out.captureIntegrityError).toBe(out.error)
+      expect(checkedNodes).toBe(0)
+    } else {
+      expect(out.error).toBeUndefined()
+      expect(out.captureIntegrityError).toBeUndefined()
+      expect(checkedNodes).toBe(1)
+    }
+  }
+
   // 畫面完全卡死超過 2000ms 時誠實拒絕，不殘留未 start 的 BufferSource。
   let stalledNodes = 0, timeoutFn: (() => void) | undefined
   const stalledRef: any = {
@@ -345,6 +376,58 @@ test('有界供聲等待示範首格真正推進後才以來源偏移啟動，�
   await Promise.resolve(); timeoutFn!()
   await expect(stalledPending).rejects.toThrow('示範畫面啟動逾時')
   expect(stalledNodes).toBe(0)
+
+  // 有 rAF 時不必等半速下一張 67–133ms 的 rVFC 影格才供聲；時鐘剛推進即解除等待並撤銷尚未觸發的 rVFC，停滯與超限仍拒絕。
+  let rafIdSeq = 0
+  const rafQueue = new Map<number, () => void>(), cancelledRaf: number[] = []
+  let cancelledRvfc = 0
+  const rafRef: any = {
+    currentTime: 2, volume: 0.8, ended: false,
+    play() { return Promise.resolve() },
+    requestVideoFrameCallback() { return 42 },
+    cancelVideoFrameCallback(id: number) { if (id === 42) cancelledRvfc++ },
+  }
+  const rafStarts: number[][] = []
+  const rafInfo: any = {}
+  const rafPending = runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; ${startup}; return { captureAudioAt, info }; })()`, {
+    performance: { now: () => 12300 }, captureBuffer: { duration: 7.5 }, presentedFrame, reference: rafRef,
+    audio: {
+      state: 'running', currentTime: 6.0, destination: {},
+      createBufferSource() { return { playbackRate: { value: 1 }, buffer: null, connect() { return this }, start(...args: number[]) { rafStarts.push(args) } } },
+      createGain() { return { gain: { value: 1 }, connect() { return {} } } },
+    },
+    info: rafInfo, value: { startMs: 2000, rate: 0.5 }, signal: new AbortController().signal,
+    requestAnimationFrame(cb: () => void) { const id = ++rafIdSeq; rafQueue.set(id, cb); return id },
+    cancelAnimationFrame(id: number) { cancelledRaf.push(id); rafQueue.delete(id) },
+    AbortController, setTimeout, clearTimeout, Error, DOMException, Math, Promise,
+  })
+  await Promise.resolve()
+  const firstTick = rafQueue.get(1)!; rafQueue.delete(1); firstTick()
+  expect(rafQueue.size).toBe(1)
+  expect(rafStarts).toHaveLength(0)
+  rafRef.currentTime = 2.005
+  const secondTick = rafQueue.get(2)!; rafQueue.delete(2); secondTick()
+  const rafOut = await rafPending
+  expect(cancelledRvfc).toBe(1)
+  expect(rafStarts).toHaveLength(1)
+  expect(rafStarts[0][1]).toBeCloseTo(0.005, 6)
+  expect(rafOut.info.referenceAtPlayMs).toBe(2005)
+
+  // rAF 模式下若時鐘超過 2000ms 仍停滯，必須取消 rAF 並誠實逾時；若一口氣跳過 >100ms 練習時間仍拒絕建節點。
+  const rafStallQueue = new Map<number, () => void>(), rafStallCancelled: number[] = []
+  let rafTimeoutFn: (() => void) | undefined
+  const rafStallPending = runInNewContext(`(async () => { let captureSource, captureGain, captureAudioAt = NaN, captureIntegrityError; ${startup}; })()`, {
+    performance: { now: () => 1000 }, captureBuffer: { duration: 7.5 }, presentedFrame,
+    reference: { currentTime: 0, volume: 1, ended: false, play: () => Promise.resolve(), requestVideoFrameCallback() { return 7 }, cancelVideoFrameCallback() {} },
+    audio: { ...audio, createBufferSource() { throw new Error('must not create node on timeout') } },
+    info: {}, value: { startMs: 0, rate: 0.5 }, signal: new AbortController().signal,
+    requestAnimationFrame(cb: () => void) { rafStallQueue.set(1, cb); return 1 },
+    cancelAnimationFrame(id: number) { rafStallCancelled.push(id); rafStallQueue.delete(id) },
+    AbortController, setTimeout: (fn: () => void, ms: number) => { if (ms === 2000) rafTimeoutFn = fn; return 99 }, clearTimeout() {}, Error, DOMException, Math, Promise,
+  })
+  await Promise.resolve(); rafTimeoutFn!()
+  await expect(rafStallPending).rejects.toThrow('示範畫面啟動逾時')
+  expect(rafStallCancelled).toEqual([1])
 
   // 無有界供聲（Chrome 或靜音示範）維持直接 play()，不呼叫 presentedFrame。
   let directPlayed = 0

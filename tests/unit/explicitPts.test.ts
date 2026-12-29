@@ -107,8 +107,9 @@ test('edit 審核只取宣告界線，拒絕庫會略過的多段與變速，不
   const signal = new AbortController().signal
   const info = await auditEdits(movie([[500, -1], [2500, 0]]), signal, true)
   expect(info.trackBounds[7]).toEqual({ start: .5, end: 3 })
-  expect((await auditEdits(movie([[500, -1], [0, 0]]), signal, true)).trackBounds[7]).toEqual({ start: .5, end: Infinity })
+  // 非空白 elst duration === 0 為開放結尾（播至媒體末端），再由真實軌道長度收斂，不可誤算成 0 秒全靜音。
   expect((await auditEdits(movie([[0, 0]]), signal, true)).trackBounds[7]).toEqual({ start: 0, end: Infinity })
+  expect((await auditEdits(movie([[500, -1], [0, 0]]), signal, true)).trackBounds[7]).toEqual({ start: .5, end: Infinity })
   await expect(auditEdits(movie([[1000, 0], [1000, 10]]), signal, true)).rejects.toThrow('多段')
   await expect(auditEdits(movie([[1000, 0, 2]]), signal, true)).rejects.toThrow('變速')
   await expect(auditEdits(movie([[1000, -1]]), signal, true)).rejects.toThrow('純空白')
