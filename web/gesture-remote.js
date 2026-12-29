@@ -171,7 +171,8 @@ export function createGestureStateMachine(options = {}) {
   const maxWristSpeedPerSec = requireThreshold(options.maxWristSpeedPerSec ?? GESTURE_REMOTE_DEFAULTS.maxWristSpeedPerSec, 'maxWristSpeedPerSec', false);
   const maxAnchorDrift = requireThreshold(options.maxAnchorDrift ?? GESTURE_REMOTE_DEFAULTS.maxAnchorDrift, 'maxAnchorDrift', false);
   const minVisibility = options.minVisibility ?? GESTURE_REMOTE_DEFAULTS.minVisibility;
-  const minBodySpan = options.minBodySpan ?? GESTURE_REMOTE_DEFAULTS.minBodySpan;
+  // minBodySpan 會作為速度與位移飄移的分母；若為 0 或 NaN，會算出 NaN 導致 > 比較永遠為 false 而繞過防抖。
+  const minBodySpan = requireThreshold(options.minBodySpan ?? GESTURE_REMOTE_DEFAULTS.minBodySpan, 'minBodySpan', false);
   if (!Number.isFinite(minVisibility) || minVisibility < 0 || minVisibility > 1) {
     throw new Error('minVisibility 必須介於 0 與 1 之間。');
   }

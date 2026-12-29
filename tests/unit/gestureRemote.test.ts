@@ -298,6 +298,11 @@ describe('免碰手機手勢遙控純邏輯狀態機', () => {
     expect(() => createGestureStateMachine({ cooldownMs: -1 })).toThrow();
     expect(() => createGestureStateMachine({ maxGapMs: Number.POSITIVE_INFINITY })).toThrow();
     expect(() => createGestureStateMachine({ minVisibility: 1.5 })).toThrow();
+    expect(() => createGestureStateMachine({ minBodySpan: 0 })).toThrow();
+    expect(() => createGestureStateMachine({ minBodySpan: Number.NaN })).toThrow();
+    expect(() => createGestureRemoteController({ inferenceErrorBackoffMs: Number.NaN })).toThrow();
+    expect(() => createGestureRemoteController({ inferenceErrorBackoffMs: -1 })).toThrow();
+    expect(() => createGestureRemoteController({ inferenceErrorBackoffMs: Number.POSITIVE_INFINITY })).toThrow();
   });
 });
 
@@ -486,5 +491,258 @@ describe('手勢遙控相機隱私與資源釋放', () => {
       const code = fs.readFileSync(path.resolve(import.meta.dir, '../..', file), 'utf8');
       expect(code).not.toMatch(/\b(fetch|XMLHttpRequest|WebSocket|sendBeacon)\s*\(/);
     }
+  });
+
+  test('單條 track.stop() 拋錯仍停止剩餘軌道並完整清理狀態', () => {
+    const goodTrack = createMockTrack();
+    const badTrack = createMockTrack();
+    badTrack.stop = () => {
+      badTrack.stopCalls++;
+      throw new Error('track already detached');
+    };
+    const stream = { getTracks: () => [badTrack, goodTrack] };
+    expect(stopMediaStream(stream)).toBe(1);
+    expect(badTrack.stopCalls).toBe(1);
+    expect(goodTrack.stopCalls).toBe(1);
+  });
+
+  test('onAction 失敗或取消時不誤報「已執行」，且非同步遲到結果不覆蓋關閉後狀態', async () => {
+    const lateAction = createDeferred<{ ok: boolean, message?: string }>();
+    let callCount = 0;
+    const states: Array<{ message: string, lastActionLabel: string | null }> = [];
+    const controller = createGestureRemoteController<MockStream>({
+      isSecureContext: true,
+      mediaDevices: { getUserMedia: async () => createMockStream(1) },
+      onAction: () => {
+        callCount++;
+        if (callCount === 1) return { ok: false, message: '請先載入示範影片，再開始播放。' };
+        if (callCount === 2) return lateAction.promise;
+        return { ok: true };
+      },
+      onStateChange: ui => states.push({ message: ui.message, lastActionLabel: ui.lastActionLabel }),
+    });
+
+    await controller.triggerManualAction('toggle_playback');
+    expect(controller.getState().message).toBe('請先載入示範影片，再開始播放。');
+    expect(controller.getState().lastActionLabel).toBeNull();
+
+    // 非同步執行期間關閉控制器，遲到的成功結果不得寫回 lastActionLabel 或蓋掉關閉訊息。
+    expect(await controller.enable()).toBe(true);
+    const pending = controller.triggerManualAction('replay_loop');
+    expect(controller.getState().message).toContain('正在執行');
+    controller.disable('已手動關閉');
+    lateAction.resolve({ ok: true });
+    await pending;
+    expect(controller.getState().message).toBe('已手動關閉');
+    expect(controller.getState().lastActionLabel).toBeNull();
+  });
+
+  test('frame loop 推論失敗具退避節流、live region 不混入浮動百分比，且 onAction 例外不誤報為推論失敗', async () => {
+    let nowMs = 0;
+    let estimateCalls = 0;
+    let shouldFailEstimate = true;
+    const scheduler = createFakeScheduler();
+    const pose = makeStaticPose('raise_right_hand');
+    const controller = createGestureRemoteController<MockStream>({
+      attachPreview: () => {},
+      isSecureContext: true,
+      mediaDevices: { getUserMedia: async () => createMockStream(1) },
+      now: () => nowMs,
+      scheduleFrame: scheduler.schedule,
+      cancelFrame: scheduler.cancel,
+      inferenceErrorBackoffMs: 500,
+      estimateLandmarks: async () => {
+        estimateCalls++;
+        if (shouldFailEstimate) throw new Error('model failed');
+        return pose;
+      },
+      onAction: () => {
+        throw new Error('區間無效');
+      },
+    });
+
+    const flushMicrotasks = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(await controller.enable()).toBe(true);
+    // 第一次失敗後，退避期間內的後續 frame 不得立刻重試推論。
+    scheduler.flushOne();
+    await flushMicrotasks();
+    expect(estimateCalls).toBe(1);
+    expect(controller.getState().message).toContain('本機骨架偵測暫時失敗');
+
+    nowMs = 200;
+    scheduler.flushOne();
+    await flushMicrotasks();
+    expect(estimateCalls).toBe(1);
+
+    // 退避期滿恢復推論；停留期間 message 不含跳動百分比。
+    shouldFailEstimate = false;
+    for (const t of [600, 1000, 1400, 1800, 2100]) {
+      nowMs = t;
+      scheduler.flushOne();
+      await flushMicrotasks();
+      if (t < 2100) {
+        expect(controller.getState().message).not.toMatch(/\d+%/);
+      }
+    }
+    // onAction 拋錯必須回報真實動作錯誤，且下一幀進入冷卻時仍保留該錯誤，不可被覆蓋或誤報為「動作已執行」。
+    expect(controller.getState().message).toBe('區間無效');
+    expect(controller.getState().lastActionLabel).toBeNull();
+    nowMs = 2200;
+    scheduler.flushOne();
+    await flushMicrotasks();
+    expect(controller.getState().message).toBe('區間無效');
+    nowMs = 4700;
+    scheduler.flushOne();
+    await flushMicrotasks();
+    expect(controller.getState().message).toBe('請先放下雙手回到自然姿勢，再試一次手勢。');
+    controller.disable('測試結束');
+  });
+
+  test('舊會話 attachPreview 遲到結算不洗掉新會話預覽，且 aborted 動作會離開執行中提示', async () => {
+    const firstAttach = createDeferred<void>();
+    const firstStream = createMockStream(1);
+    const secondStream = createMockStream(1);
+    let getCount = 0;
+    let attachCount = 0;
+    let currentAttached: MockStream | null = null;
+    const controller = createGestureRemoteController<MockStream>({
+      isSecureContext: true,
+      mediaDevices: {
+        getUserMedia: async () => {
+          getCount++;
+          return getCount === 1 ? firstStream : secondStream;
+        },
+      },
+      attachPreview: next => {
+        currentAttached = next;
+        if (next === firstStream) {
+          attachCount++;
+          return firstAttach.promise;
+        }
+      },
+      onAction: async () => ({ ok: false, aborted: true }),
+    });
+
+    const firstEnable = controller.enable();
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(attachCount).toBe(1);
+    controller.disable('切換會話');
+    expect(await controller.enable()).toBe(true);
+    expect(currentAttached).toBe(secondStream);
+
+    // 舊會話的 attachPreview 此時才 resolve，不可呼叫 attachPreview(null) 清空第二會話的畫面。
+    firstAttach.resolve();
+    expect(await firstEnable).toBe(false);
+    expect(currentAttached).toBe(secondStream);
+    // stopMediaStream 採冪等防禦：disable() 與遲到結算兩處皆會安全呼叫 stop()，重點是至少釋放一次且未誤停新串流。
+    expect(firstStream.tracks[0].stopCalls).toBeGreaterThanOrEqual(1);
+    expect(secondStream.tracks[0].stopCalls).toBe(0);
+
+    // aborted 結果須離開「正在執行：…」並顯示已取消。
+    await controller.triggerManualAction('replay_loop');
+    expect(controller.getState().message).toContain('已取消');
+    expect(controller.getState().lastActionLabel).toBeNull();
+    controller.disable('收尾');
+  });
+
+  test('main.js togglePracticePlayback 在 play 事件遞增 practiceToken 後仍回報成功，且 stopPractice 與暫停會取消遲到提示', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const vm = await import('node:vm');
+    const source = fs.readFileSync(path.resolve(import.meta.dir, '../..', 'web/main.js'), 'utf8');
+    const startIdx = source.indexOf('function clearPracticeWatch()');
+    const endIdx = source.indexOf("$('loop').addEventListener");
+    const stopIdx = source.indexOf('function stopPractice()');
+    const fnIdx = source.indexOf('function togglePracticePlayback(');
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(stopIdx).toBeGreaterThan(startIdx);
+    expect(fnIdx).toBeGreaterThan(stopIdx);
+    expect(endIdx).toBeGreaterThan(fnIdx);
+    const clearWatchSrc = source.slice(startIdx, source.indexOf('function applyPracticeSettings()'));
+    const toggleSrc = source.slice(fnIdx, endIdx);
+
+    let lastStatus = '';
+    const deferredPlay = createDeferred<void>();
+    let playImpl: () => Promise<void> = () => deferredPlay.promise;
+    const ref = {
+      paused: true,
+      pause() {
+        ref.paused = true;
+      },
+      play() {
+        ref.paused = false;
+        return playImpl();
+      },
+      cancelVideoFrameCallback() {},
+    };
+    const context: {
+      active: null,
+      looping: boolean,
+      practiceStarting: boolean,
+      practiceController: null,
+      practiceSeek: null,
+      practiceFrame: undefined,
+      practiceFrameUsesVideo: boolean,
+      practiceToken: number,
+      practicePlaybackSession: number,
+      referenceDurationMs: number,
+      storageUnconfirmed: () => boolean,
+      $: () => { textContent: string },
+      updateStopControl: () => void,
+      applyPracticeSettings: () => void,
+      status: (msg: string) => void,
+      reference: typeof ref,
+      cancelAnimationFrame: () => void,
+      clearPracticeWatch?: () => void,
+      stopPractice?: () => void,
+      togglePracticePlayback?: (src: 'gesture' | 'manual') => Promise<{ ok: boolean, aborted?: boolean }>,
+    } = {
+      active: null,
+      looping: false,
+      practiceStarting: false,
+      practiceController: null,
+      practiceSeek: null,
+      practiceFrame: undefined,
+      practiceFrameUsesVideo: false,
+      practiceToken: 0,
+      practicePlaybackSession: 0,
+      referenceDurationMs: 10000,
+      storageUnconfirmed: () => false,
+      $: () => ({ textContent: '' }),
+      updateStopControl: () => {},
+      applyPracticeSettings: () => {},
+      status: (msg: string) => { lastStatus = msg; },
+      reference: ref,
+      cancelAnimationFrame: () => {},
+    };
+    // 模擬 HTMLMediaElement 在 play() resolve 前先觸發 play 事件並透過 watchPractice() 呼叫 clearPracticeWatch()。
+    playImpl = () => {
+      context.clearPracticeWatch?.();
+      return deferredPlay.promise;
+    };
+    vm.runInNewContext(`${clearWatchSrc}\n${toggleSrc}`, context);
+    expect(typeof context.togglePracticePlayback).toBe('function');
+    expect(typeof context.stopPractice).toBe('function');
+    const toggle = context.togglePracticePlayback;
+    const stopPractice = context.stopPractice;
+    if (!toggle || !stopPractice) throw new Error('expected extracted practice functions');
+
+    // 1. 正常 resume：即使 practiceToken 因 play 事件遞增，仍須回傳 ok: true 並更新狀態。
+    const first = toggle('gesture');
+    expect(context.practiceToken).toBeGreaterThan(0);
+    deferredPlay.resolve();
+    expect(await first).toEqual({ ok: true });
+    expect(lastStatus).toBe('已透過手勢遙控繼續播放。');
+
+    // 2. 播放啟動期間呼叫 stopPractice()：遲到 resolve 不得覆蓋狀態。
+    const secondPlay = createDeferred<void>();
+    ref.paused = true;
+    playImpl = () => secondPlay.promise;
+    lastStatus = '已停止';
+    const second = toggle('manual');
+    stopPractice();
+    secondPlay.resolve();
+    expect(await second).toEqual({ ok: false, aborted: true });
+    expect(lastStatus).toBe('已停止');
   });
 });
