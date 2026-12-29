@@ -99,17 +99,17 @@ export function snapshotFilename(info) {
 }
 
 /**
- * 判斷鍵盤事件是否應觸發逐格微調；輸入框、對話框與非時間軸滑桿一律避讓。
- * @param {{ key: string, shiftKey?: boolean, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, defaultPrevented?: boolean, isComposing?: boolean }} event
+ * 判斷鍵盤事件是否應觸發逐格微調；輸入框、對話框、原生影片播放器與非時間軸滑桿一律避讓。
+ * @param {{ key: string, keyCode?: number, shiftKey?: boolean, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, defaultPrevented?: boolean, isComposing?: boolean }} event
  * @param {{ dialogOpen: boolean, comparisonEnabled: boolean, referenceEnabled: boolean, selfEnabled: boolean, targetTag?: string, targetType?: string, targetEditable?: boolean, targetId?: string }} options
  * @returns {{ scope: 'comparison' | 'reference' | 'self', direction: -1 | 1 } | null}
  */
 export function resolveFrameShortcut(event, options) {
-  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return null;
   if (options.dialogOpen) return null;
   const tag = (options.targetTag || '').toUpperCase();
   const type = (options.targetType || '').toLowerCase();
-  if (options.targetEditable || tag === 'TEXTAREA' || tag === 'SELECT') return null;
+  if (options.targetEditable || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO') return null;
   if (tag === 'INPUT' && !EDITABLE_NON_BUTTON_INPUT_TYPES.has(type)) return null;
   /** @type {-1 | 1 | null} */
   let direction = null;
@@ -165,11 +165,16 @@ export function drawSnapshotLabel(context, width, label, mode) {
   }
 }
 
-/** @param {HTMLCanvasElement} canvas */
+/**
+ * @typedef {Pick<CanvasRenderingContext2D, 'globalAlpha' | 'fillStyle' | 'strokeStyle' | 'lineWidth' | 'font' | 'textBaseline' | 'textAlign' | 'save' | 'restore' | 'translate' | 'scale' | 'fillRect' | 'fillText' | 'drawImage' | 'beginPath' | 'rect' | 'clip' | 'stroke' | 'fill'> & { measureText?: (text: string) => { width: number }, roundRect?: CanvasRenderingContext2D['roundRect'] }} SnapshotCanvasContext
+ * @typedef {{ width: number, height: number, getContext: (kind: '2d', opts?: CanvasRenderingContext2DSettings) => SnapshotCanvasContext | null, toBlob: HTMLCanvasElement['toBlob'] }} SnapshotCanvas
+ */
+
+/** @param {SnapshotCanvas} canvas */
 function getOpaque2dContext(canvas) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('無法建立定格對照圖繪圖環境。');
-  return ctx;
+  return /** @type {CanvasRenderingContext2D} */ (ctx);
 }
 
 /**
@@ -185,7 +190,7 @@ function getOpaque2dContext(canvas) {
  *   selfMs: number,
  *   width?: number,
  *   height?: number,
- *   createCanvas?: (width: number, height: number) => HTMLCanvasElement,
+ *   createCanvas?: (width: number, height: number) => SnapshotCanvas,
  * }} options
  */
 export function renderSnapshotCanvas(options) {
@@ -219,7 +224,7 @@ export function renderSnapshotCanvas(options) {
       const baseCanvas = createCanvas(width, height);
       try {
         drawSideBySide(getOpaque2dContext(baseCanvas), sources, value);
-        drawAdjustedSide(ctx, baseCanvas, sources, value, adjustedSideValues);
+        drawAdjustedSide(ctx, /** @type {HTMLCanvasElement} */ (baseCanvas), sources, value, adjustedSideValues);
       } finally {
         baseCanvas.width = 0;
         baseCanvas.height = 0;
@@ -257,7 +262,7 @@ export function renderSnapshotCanvas(options) {
   }
 }
 
-/** @param {HTMLCanvasElement} canvas @returns {Promise<Blob>} */
+/** @param {SnapshotCanvas} canvas @returns {Promise<Blob>} */
 function encodePng(canvas) {
   return new Promise((resolve, reject) => {
     try {
@@ -272,14 +277,18 @@ function encodePng(canvas) {
 }
 
 /**
+ * @typedef {Pick<HTMLAnchorElement, 'href' | 'download' | 'hidden' | 'click'> & { remove?: () => void }} SnapshotAnchor
+ */
+
+/**
  * 透過臨時 Blob URL 觸發直接下載，延遲撤銷避免非同步下載被提前取消。
  * @param {Blob} blob
  * @param {string} filename
  * @param {{
  *   createObjectURL?: (blob: Blob) => string,
  *   revokeObjectURL?: (url: string) => void,
- *   createAnchor?: () => HTMLAnchorElement,
- *   appendAnchor?: (anchor: HTMLAnchorElement) => void,
+ *   createAnchor?: () => SnapshotAnchor,
+ *   appendAnchor?: (anchor: SnapshotAnchor) => void,
  *   schedule?: (fn: () => void, ms: number) => unknown,
  *   revokeDelayMs?: number,
  * }} [deps]
@@ -288,7 +297,9 @@ export function triggerPngDownload(blob, filename, deps = {}) {
   const createObjectURL = deps.createObjectURL ?? (target => URL.createObjectURL(target));
   const revokeObjectURL = deps.revokeObjectURL ?? (url => URL.revokeObjectURL(url));
   const createAnchor = deps.createAnchor ?? (() => document.createElement('a'));
-  const appendAnchor = deps.appendAnchor ?? (anchor => { document.body?.append(anchor); });
+  const appendAnchor = deps.appendAnchor ?? (anchor => {
+    if (anchor instanceof Node) document.body?.append(anchor);
+  });
   const schedule = deps.schedule ?? ((fn, ms) => setTimeout(fn, ms));
   const revokeDelayMs = deps.revokeDelayMs ?? 1000;
   const url = createObjectURL(blob);
@@ -310,7 +321,7 @@ export function triggerPngDownload(blob, filename, deps = {}) {
  * 一鍵合成高解析 PNG 定格對照圖並直接觸發下載，不覆寫既有影片與筆記。
  * @param {Parameters<typeof renderSnapshotCanvas>[0] & {
  *   now?: () => number,
- *   toPngBlob?: (canvas: HTMLCanvasElement) => Promise<Blob>,
+ *   toPngBlob?: (canvas: SnapshotCanvas) => Promise<Blob>,
  *   downloadDeps?: Parameters<typeof triggerPngDownload>[2],
  * }} options
  */

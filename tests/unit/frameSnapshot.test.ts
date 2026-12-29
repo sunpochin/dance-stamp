@@ -36,42 +36,46 @@ const sampleOverlay = {
   self: { scale: 0.9, x: -0.05, y: 0.02 },
 }
 
+type MockCanvas = NonNullable<Parameters<typeof renderSnapshotCanvas>[0]['createCanvas']> extends (w: number, h: number) => infer C ? C : never
+type MockCanvasContext = NonNullable<ReturnType<MockCanvas['getContext']>>
+type MockAnchor = NonNullable<NonNullable<Parameters<typeof triggerPngDownload>[2]>['createAnchor']> extends () => infer A ? A : never
+
 interface MockCanvasState {
   width: number
   height: number
   calls: unknown[][]
-  canvas: HTMLCanvasElement | null
+  canvas: MockCanvas | null
 }
 
 function createMockCanvasFactory(options: { toBlobResult?: Blob | null; throwOnToBlob?: Error; withRoundRect?: boolean } = {}) {
   const created: MockCanvasState[] = []
-  const factory = (width: number, height: number): HTMLCanvasElement => {
+  const factory = (width: number, height: number): MockCanvas => {
     const calls: unknown[][] = []
     const stack: number[] = []
-    const context: Record<string, unknown> = {
+    const context: MockCanvasContext = {
       globalAlpha: 1,
       fillStyle: '',
       strokeStyle: '',
       lineWidth: 0,
       font: '',
-      textBaseline: '',
-      textAlign: '',
+      textBaseline: 'alphabetic',
+      textAlign: 'start',
       save() { stack.push(Number(this.globalAlpha)); calls.push(['save']) },
       restore() { this.globalAlpha = stack.pop() ?? 1; calls.push(['restore']) },
-      translate(...args: number[]) { calls.push(['translate', ...args]) },
-      scale(...args: number[]) { calls.push(['scale', ...args]) },
-      fillRect(...args: number[]) { calls.push(['fillRect', ...args]) },
-      fillText(...args: unknown[]) { calls.push(['fillText', ...args]) },
+      translate(x: number, y: number) { calls.push(['translate', x, y]) },
+      scale(x: number, y: number) { calls.push(['scale', x, y]) },
+      fillRect(x: number, y: number, w: number, h: number) { calls.push(['fillRect', x, y, w, h]) },
+      fillText(text: string, x: number, y: number, maxWidth?: number) { calls.push(maxWidth === undefined ? ['fillText', text, x, y] : ['fillText', text, x, y, maxWidth]) },
       drawImage(...args: unknown[]) { calls.push(['drawImage', ...args]) },
       beginPath() { calls.push(['beginPath']) },
-      rect(...args: number[]) { calls.push(['clipRect', ...args]) },
+      rect(x: number, y: number, w: number, h: number) { calls.push(['clipRect', x, y, w, h]) },
       clip() { calls.push(['clip']) },
       stroke() { calls.push(['stroke']) },
       fill() { calls.push(['fill']) },
       measureText(text: string) { return { width: text.length * 9 } },
     }
     if (options.withRoundRect !== false) {
-      context.roundRect = (...args: number[]) => { calls.push(['roundRect', ...args]) }
+      context.roundRect = (x: number, y: number, w: number, h: number, radii?: number | DOMPointInit | Iterable<number | DOMPointInit>) => { calls.push(['roundRect', x, y, w, h, radii]) }
     }
     const entry: MockCanvasState = {
       width,
@@ -79,22 +83,21 @@ function createMockCanvasFactory(options: { toBlobResult?: Blob | null; throwOnT
       calls,
       canvas: null,
     }
-    const canvas = {
+    const canvas: MockCanvas = {
       get width() { return entry.width },
       set width(value: number) { entry.width = value },
       get height() { return entry.height },
       set height(value: number) { entry.height = value },
-      getContext(kind: string, _opts?: unknown) {
+      getContext(kind: '2d') {
         if (kind !== '2d') return null
         return context
       },
-      toBlob(callback: (blob: Blob | null) => void, mime?: string) {
+      toBlob(callback: BlobCallback, mime?: string) {
         calls.push(['toBlob', mime])
         if (options.throwOnToBlob) throw options.throwOnToBlob
         callback(options.toBlobResult === undefined ? new Blob(['synthetic-png'], { type: mime || 'image/png' }) : options.toBlobResult)
       },
-      // Bun 單元測試無瀏覽器 DOM，以最小 canvas 替身承接 2D 與 toBlob 契約。
-    } as unknown as HTMLCanvasElement
+    }
     entry.canvas = canvas
     created.push(entry)
     return canvas
@@ -293,14 +296,13 @@ test('PNG 下載延遲釋放 Blob URL、即時釋放離屏畫布且不覆寫原�
   const mockFactory = createMockCanvasFactory()
   const events: string[] = []
   const scheduled: Array<() => void> = []
-  const fakeAnchor = {
+  const fakeAnchor: MockAnchor = {
     href: '',
     download: '',
     hidden: false,
     click() { events.push(`click:${this.download}:${this.href}`) },
     remove() { events.push('remove') },
-  // Bun 單元測試無 DOM 節點，以最小 anchor 替身驗證 download／click／remove 順序。
-  } as unknown as HTMLAnchorElement
+  }
   let nowValue = 10
   const result = await exportSnapshotPng({
     sources: makeSources(),
@@ -353,14 +355,13 @@ test('PNG 下載延遲釋放 Blob URL、即時釋放離屏畫布且不覆寫原�
   // 獨立驗證 triggerPngDownload 即使 click() 拋錯仍會清理節點並排程釋放 URL。
   const revokeCalls: string[] = []
   let removed = false
-  const throwAnchor = {
+  const throwAnchor: MockAnchor = {
     href: '',
     download: '',
     hidden: false,
     click() { throw new Error('blocked') },
     remove() { removed = true },
-  // Bun 單元測試無 DOM 節點，以最小 anchor 替身驗證 download／click／remove 順序。
-  } as unknown as HTMLAnchorElement
+  }
   expect(() => triggerPngDownload(new Blob(['x'], { type: 'image/png' }), 'test.png', {
     createObjectURL: () => 'blob:err',
     revokeObjectURL: url => { revokeCalls.push(url) },
@@ -370,4 +371,9 @@ test('PNG 下載延遲釋放 Blob URL、即時釋放離屏畫布且不覆寫原�
   })).toThrow('blocked')
   expect(removed).toBe(true)
   expect(revokeCalls).toEqual(['blob:err'])
+
+  // 原生 <video> 元素焦點與中文輸入法組字（keyCode=229）一律避讓，不攔截播放器快捷鍵。
+  const baseShortcut = { dialogOpen: false, comparisonEnabled: true, referenceEnabled: true, selfEnabled: true }
+  expect(resolveFrameShortcut({ key: '.' }, { ...baseShortcut, targetTag: 'VIDEO' })).toBeNull()
+  expect(resolveFrameShortcut({ key: ',', keyCode: 229 }, baseShortcut)).toBeNull()
 })
