@@ -1897,9 +1897,8 @@ async function runRampRest(controller) {
     await playRampRound(controller, true);
     return;
   }
-  const startNow = performance.now();
   /** @type {{ mode: 'audio' | 'clock', startSec: number, deadlineMs: number, totalMs: number }} */
-  let clock = { mode: 'clock', startSec: 0, deadlineMs: startNow + totalMs, totalMs };
+  let clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
   if (rampState.restBeatTotal > 0) {
     try {
       await prepareAudio();
@@ -1908,10 +1907,14 @@ async function runRampRest(controller) {
       const audioStart = audio.currentTime + 0.05;
       // 重用 beats.js 既有監聽端提示音排程，確保倒數聲不進影片輸出音軌。
       rampRestCancel = scheduleCountIn(audio, { beats, intervalMs: rampState.restBeatIntervalMs, durationMs: totalMs }, audioStart);
-      clock = { mode: 'audio', startSec: audioStart, deadlineMs: startNow + totalMs + 50, totalMs };
+      // 等完音訊解鎖再重算備援截止時間，避免慢速解鎖吞掉原本的休息倒數秒數。
+      clock = { mode: 'audio', startSec: audioStart, deadlineMs: performance.now() + totalMs + 50, totalMs };
     } catch {
+      // 等待 audio.resume() 期間若已暫停或停止，補掛起剛恢復的音訊環境以免背景空轉。
+      if (controller.signal.aborted && !active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
       controller.signal.throwIfAborted();
-      // 音訊未解鎖或被拒時退回純計時倒數，避免休息階段永遠卡死。
+      // 音訊未解鎖或被拒時退回純計時倒數，並重算截止時間避免休息階段直接跳過。
+      clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
       status('無法播放拍點提示音，改以畫面倒數緩衝。');
     }
   }
@@ -1951,6 +1954,8 @@ async function handleRampRoundEnded(controller) {
     reference.pause();
     rampState = transitionTempoRamp(rampState, { type: 'ROUND_ENDED' });
     if (rampState.phase === 'completed') {
+      // 須先清掉 rampAdvancing 再把 practiceController 歸零，否則 finally 判斷相等會失敗而永久吞掉 pause 事件。
+      rampAdvancing = false;
       practiceController = null;
       applyPracticeSettings();
       // 自然播到片尾結束最後一輪時不會再觸發第二次 pause 事件，需主動掛起音訊環境。
@@ -2156,7 +2161,8 @@ $('loop').addEventListener('click', async () => {
   if (looping) { stopPractice(); return; }
   // 單純 A–B 循環與自動爬坡互斥，先釋放舊爬坡狀態以免互相改速。
   if (rampOwnsPlayback()) stopRampInternal(false);
-  clearPracticeWatch(); practiceController?.abort();
+  // 同步清掉舊回捲 Promise，避免從爬坡切回 A–B 時共用已取消的 seek 而靜默失敗。
+  clearPracticeWatch(); practiceController?.abort(); practiceSeek = null;
   const controller = new AbortController(); practiceController = controller;
   looping = true; $('loop').textContent = '停止 A–B 循環';
   try { await playLoopFromA(controller); if (controller === practiceController) status('A–B 循環練習中。'); }
