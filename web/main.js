@@ -1813,6 +1813,8 @@ function stopRampInternal(resetToIdle) {
       rampState = transitionTempoRamp(rampState, { type: 'CANCEL' });
     }
   }
+  // 輪間拍點倒數時影片早已暫停不會再發 pause 事件；取消爬坡時必須主動釋放音訊環境。
+  if (!active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
   renderRampUI();
 }
 function stopPractice() {
@@ -2028,6 +2030,7 @@ function pauseRamp() {
   previous?.abort();
   rampState = transitionTempoRamp(rampState, { type: 'PAUSE' });
   reference.pause();
+  if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
   renderRampUI();
   updateStopControl();
   status('爬坡練習已暫停，可按「繼續」或「停止爬坡」。');
@@ -2060,6 +2063,7 @@ function resetRamp() {
   cancelRampRestAudio(); rampRestClock = null; rampAdvancing = false;
   practiceController?.abort(); practiceController = null; practiceSeek = null;
   reference.pause(); $('loop').textContent = '開始 A–B 循環';
+  if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
   try {
     const { input, bpm } = readRampInput();
     rampState = createTempoRampState(input, { bpm });
@@ -2164,6 +2168,17 @@ for (const video of [reference, self, output]) video.addEventListener('error', (
 reference.addEventListener('play', async () => {
   if (active) return;
   try {
+    // 使用者在爬坡暫停期間直接點原生 video 播放鍵時，恢復或結束爬坡狀態以免控制項永久鎖死。
+    if (rampState?.phase === 'paused') {
+      if (rampState.pausedFrom === 'playing') {
+        practiceController ??= new AbortController();
+        rampState = transitionTempoRamp(rampState, { type: 'RESUME' });
+        renderRampUI();
+        updateStopControl();
+      } else {
+        stopRampInternal(false);
+      }
+    }
     if (rampState?.phase === 'playing') applyReferenceRate(rampState.currentRate);
     else applyPracticeSettings();
     // 接過 Web Audio 的 video 不會自動回到原生出聲路徑；一般播放與循環都需恢復同一 context。
@@ -2175,7 +2190,12 @@ reference.addEventListener('pause', () => {
   if (!active && reference.paused && !practiceStarting) {
     // 輪間倒數或換輪回捲也會呼叫 pause，不可誤判為使用者中止爬坡。
     if (rampState?.phase === 'resting' || rampAdvancing) return;
-    if (rampState?.phase === 'playing') { pauseRamp(); return; }
+    if (rampState?.phase === 'playing') {
+      // 自然播到片尾時瀏覽器會先派發 pause 再派發 ended，不可提前轉為 paused 而攔截自動換輪。
+      if (reference.ended) clearPracticeWatch();
+      else pauseRamp();
+      return;
+    }
     if (reference.ended && looping) clearPracticeWatch(); else stopPractice();
   }
   // 練習暫停也要釋放音訊運算；倒數提示音與合成中的暫停由各自 owner 清理。
