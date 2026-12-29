@@ -142,8 +142,8 @@ function download(id, blob, prefix) {
   const link = $(id); link.href = urlFor(id, blob); link.download = mediaFilename(blob, prefix, id === 'output-download'); link.hidden = false;
 }
 function canShareOutputFile() {
-  if (!outputBlob || typeof navigator.share !== 'function') return false;
-  if (typeof navigator.canShare !== 'function') return true;
+  // Web Share Level 1 僅實作 navigator.share 而無 navigator.canShare（不支援檔案分享且點擊路徑會立即拒絕），必須同判為不可分享以免在精簡介面露出失效按鈕。
+  if (!outputBlob || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
   try {
     // 以既有 outputBlob 建立輕量 File 參照檢查影片檔分享能力（不複製底層 bytes），避免在僅支援網址分享的瀏覽器露出無法分享影片的按鈕。
     const file = new File([outputBlob], $('output-download').download || mediaFilename(outputBlob, 'dance-vs', true), { type: outputBlob.type });

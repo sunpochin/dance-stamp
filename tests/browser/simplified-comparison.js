@@ -98,10 +98,9 @@ async page => {
   assert(await page.locator('#play').isDisabled() && await page.locator('#overlay-play').isDisabled(), '合成期間仍能啟動比較');
   await idle();
   assert((await page.locator('#status').textContent()).includes('已成檔'), '簡化介面沒有真正成檔');
-  // 依當前宿主瀏覽器是否真的支援檔案系統分享核對顯隱（例如 macOS Chrome 支援、無頭 Linux Chromium 不支援）；確定性雙態測試由下方 sharePage 獨立驗證。
+  // 依當前宿主瀏覽器是否真的支援檔案系統分享核對顯隱（例如 macOS Chrome 支援、無頭 Linux Chromium 不支援）；確定性三態測試由下方 sharePage 獨立驗證。
   const hostSupportsFileShare = await page.evaluate(() => {
-    if (typeof navigator.share !== 'function') return false;
-    if (typeof navigator.canShare !== 'function') return true;
+    if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
     try { return navigator.canShare({ files: [new File([new Uint8Array([0])], 'check.mp4', { type: 'video/mp4' })] }); } catch { return false; }
   });
   assert(await page.locator('#share').isVisible() === hostSupportsFileShare, '精簡介面成檔後系統分享按鈕顯隱與瀏覽器能力不符');
@@ -159,7 +158,11 @@ async page => {
     await sharePage.addInitScript(() => {
       window.__scShareCanShare = false; window.__scShareCalls = []; window.__scShareMediaCalls = 0;
       for (const key of ['getUserMedia', 'getDisplayMedia']) if (navigator.mediaDevices) navigator.mediaDevices[key] = () => { window.__scShareMediaCalls++; throw new Error('雙片比較不可擷取硬體'); };
-      Object.defineProperty(navigator, 'canShare', { configurable: true, value: ({ files }) => Array.isArray(files) && files.length > 0 && !!window.__scShareCanShare });
+      const canShareMock = ({ files }) => Array.isArray(files) && files.length > 0 && !!window.__scShareCanShare;
+      // 以自有屬性明確切換 undefined 與函式，避免宿主 Navigator.prototype.canShare 在 delete 後殘留而漏測 Web Share Level 1 僅網址分享瀏覽器。
+      window.__scRestoreCanShare = () => Object.defineProperty(navigator, 'canShare', { configurable: true, value: canShareMock });
+      window.__scClearCanShare = () => Object.defineProperty(navigator, 'canShare', { configurable: true, value: undefined });
+      window.__scRestoreCanShare();
       Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }) => {
         const file = files[0], activated = navigator.userActivation.isActive;
         const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(v => v.toString(16).padStart(2, '0')).join('');
@@ -180,7 +183,10 @@ async page => {
     await sharePage.locator('#end').fill('1.5'); await sharePage.locator('#end').press('Tab'); await shareIdle();
     await sharePage.locator('#export').click(); await shareIdle();
     assert((await sharePage.locator('#status').textContent()).includes('已成檔') && !await sharePage.locator('#share').isVisible(), 'canShare=false 時精簡介面仍露出系統分享按鈕');
-    await sharePage.evaluate(() => { window.__scShareCanShare = true; });
+    await sharePage.evaluate(() => { window.__scClearCanShare(); });
+    await sharePage.locator('#export').click(); await shareIdle();
+    assert(await sharePage.evaluate(() => typeof navigator.share === 'function' && navigator.canShare === undefined) && (await sharePage.locator('#status').textContent()).includes('已成檔') && !await sharePage.locator('#share').isVisible(), '缺少 navigator.canShare（僅支援網址分享）時精簡介面仍露出系統分享按鈕');
+    await sharePage.evaluate(() => { window.__scShareCanShare = true; window.__scRestoreCanShare(); });
     await sharePage.locator('#export').click(); await shareIdle();
     assert(await sharePage.locator('#share').isVisible() && await sharePage.locator('#share').isEnabled(), 'canShare=true 時精簡介面未開放系統分享按鈕');
     const expected = await sharePage.evaluate(async () => {
