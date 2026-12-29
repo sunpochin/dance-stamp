@@ -64,16 +64,17 @@
 
 合併、發布、變更授權與新增必要外部服務都需要使用者明確授權。
 PR 合併、程式驗證、真機驗收、發布分開記錄，不能互相代替。
-目前沒有產品 app、部署或 bot 審查服務；GitHub Actions 只執行 harness 檢查，不能把工具檢查寫成產品已可用。
+目前已有桌面 Web 預覽模組（`web/`）、GitHub Actions CI（`harness`、`linux-install-restart`、`app-coverage`）及 ReviewLatch／機器人審查設定，但尚無正式線上發布部署；自動化 CI 與機器人審查僅提供工程證據，絕不能代替真機驗收、正式發布核准或宣稱產品完整可用。
 
 ## 6. 跨模型互相審查與合入規則（Cross-Model Review & Merge Protocol）
 
-> **白話說（小朋友也懂）**：寫程式的 AI 不能自己改完就自己蓋通過章！每一張 Open PR 都要找「另一個模型」像另一個同學幫忙挑錯（例如 Codex 或不同層級的 Gemini `pro`／`flash` 互相檢查），把挑出的問題都修好、重跑全部檢查都亮綠燈；在人類明確授權可以一路合入時，就可以照順序排隊合進 `main`，不用卡在半路空等。
+> **白話說（小朋友也懂）**：寫程式的 AI 不能自己改完就自己蓋通過章！每張 PR 都要先過門鎖設定（`reviewlatch.json`）指定的外部審查或跨廠商不同模型檢查；就算所有跨廠商通道都在冷卻，也只有在低風險、沒卡門鎖、沒未決外部真人留言時，才能請至少兩位零歷史乾淨上下文的新同學（至少一位達高階推理等級）針對最新 40 碼版本號挑錯。嚴重問題（`P0`／`P1`／`impact-class`）必先歸零，最多修 3 輪就停損請示，遇到外部真人留言或高風險改動也立刻停下；等人類明確授權合入時，唯一只能透過 `bun run pr:merge` 鎖定審過的版本號以 `merge` 合進 `main`。
 
-- **獨立跨模型審查**：每張 Open PR 合併前須經不同於實作模型的審查者檢查（優先外部審查如 Codex；若遇 quota 不足或無外部審查，改由不同 Gemini 模型層級如 `pro` ↔ `flash` 互相獨立審查，並在 PR 留言註明實際審查模型、審查 commit SHA、發現項目與驗證證據）。
-- **零未解 Findings 原則**：所有 P0／P1／P2 有效 findings 必須先重現確認並修復（程式／邏輯修改須補回歸測試；純文件／CI 設定修正改以對應檢查與人工核對代替；若判定誤報須留具體驗證理由），再由獨立審查者對最新 commit 覆核通過。
-- **授權合入閘門**：預設仍停在可審查 PR，未經明確授權不得合併；**當使用者於該次任務明確授權自動審查至合入**，應依「文件／CI → 獨立模組 → 共用介面」順序逐一 rebase 至最新 `main`、重跑 `bun run check` 與任務相關測試；若 rebase 過程涉及衝突解碼或實質 diff 變更，須對新的 rebased SHA 重新完成獨立覆核後，再以 squash 合併至 `main` 並刪除已合入分支。
-- **規則隨 Repo 保存**：上述規範固定寫入本檔並納入 Git，不依賴特定開發機（例如本機 Mac）的私人全域設定，確保遠端 VM 與所有環境行為一致；細節見 [審查方法](docs/agents/review.md)。
+- **禁止自我放行與鎖定外部閘門（Fail-Closed）**：實作或修復方同上下文不得自行蓋章放行。每張 Open PR 須遵守 [reviewlatch.json](reviewlatch.json) 鎖定之外部機器人審查閘門（目前鎖定 `review.kind: "codex"`、`chatgpt-codex-connector[bot]`，`minimum: 1`），採 **fail-closed**：若鎖定之外部 bot 未觸發、冷卻或未通過，未經擁有者親自調整設定或於 GitHub UI 套用豁免（Agent 禁止自行變動豁免 label、偽造 commit status 或繞過閘門），一律停下回報；本公開倉（另設 `.coderabbit.yaml` 自動審查）亦不得在 PR、留言或討論串回覆中主動發送外部 Codex 或 Gemini 機器人的提及／斜線觸發指令（除非使用者明確 opt-in）。
+- **跨廠商有序降級鏈**：當未被鎖定外部 bot gate 阻擋，而應適用之外部審查機器人全數冷卻、限流或條件略過時，依序降級並於 PR 誠實揭露實際審查模型、審查 40 碼 `HEAD` SHA、降級原因與驗證證據：（1）優先改走已訂閱之**跨廠商唯讀 CLI**（如唯讀 `plan` 沙盒模式之內建 Claude CLI、獲授權時之唯讀 `codex exec --sandbox read-only --ephemeral` 或備援唯讀 Claude CLI，結束後確認 `git status --porcelain` 為空）；（2）**Option B 同廠商多模型降級（嚴格限定）**：僅當**全部**跨廠商機器人與唯讀 CLI 皆不可用，且屬本人自有同倉分支控制 PR（`sunpochin/dance-stamp`、`isCrossRepository === false`、非外部貢獻者）、**非 Tier 2 紅線／非治理／非安全／非 CI／非發布**、無鎖定外部 bot gate、且 `0` 則未裁決外部／真人留言時，才允許 **>= 2 個零實作歷史乾淨上下文、彼此不同且均不同於實作／修復方的模型**（**至少 1 個達 `Neon High`／`Carbon` 高階推理等級**，禁止單一 `pro`／`flash` 或僅用輕量模型互審）共同審完最新 40 碼 `HEAD` SHA。涉及安全性、紅藍對抗、關鍵規格或基準實驗時禁止 Option B 同廠商自證。
+- **阻擋分級與 3 輪停損**：`P0`、`P1` 與 `impact-class` 有效 findings 為硬性 PR 合併阻擋項（程式／邏輯修改須補回歸測試，純文件／設定修正以對應檢查與人工核對驗證；判定誤報須留具體驗證理由）；非 `impact-class` 之 `P2`／`P3` 項目可於本輪範圍內修淨，或記錄理由並建立後續 issue 追蹤。自動審查與修復迴圈最多 **3 輪停損**（`MAX_AGY_REVIEW_ROUNDS = 3`）；達 3 輪仍有未解阻擋項或出現爭議意見時立即停下交使用者裁決。
+- **人工停等紅線與鎖定 HEAD 合入閘門**：預設停在可審查 PR，未經使用者明確授權不得合併。凡遇 PR 或關聯 Issue（`Fixes`／`Closes`／`Refs #N`）出現**尚未經使用者裁決之外部／真人留言**（非受信任 bot 白名單或 bot 內引用之真人文字）、外部貢獻者／Fork PR、鎖定外部 bot gate 阻擋，或涉及治理／規則／CI／安全／憑證／發布／**Tier 2 紅線**（合併與發布授權邏輯、信任邊界、TOCTOU、對抗性 bypass、狀態機、OS sandbox、因果基準實驗），一律**立即停下等待擁有者人工裁決**。當使用者明確授權合入時，須先確認同步最新 `main`（若 merge／rebase 產生新 `HEAD` SHA，該最新 40 碼 `HEAD` SHA 須重新通過 `bun run check`、必要測試、必過 CI checks `harness`／`linux-install-restart`／`app-coverage` 及獨立審查覆核，且未解 review threads 為 `0`），最後**唯一**執行 `bun run pr:merge <PR> --execute --expect-head <40-char SHA>` 依 [reviewlatch.json](reviewlatch.json)（`baseBranches: ["main"]`、`mergeMethod: "merge"`）鎖定 `HEAD` 合入（[mergeGuard.ts](scripts/mergeGuard.ts) 攔截裸 `gh pr merge`、`--auto`、squash 及 API 合併）。
+- **規則隨 Repo 保存**：上述規範連同 [reviewlatch.json](reviewlatch.json)、[mergeGuard.ts](scripts/mergeGuard.ts) 固定寫入本倉並納入 Git，不依賴特定開發機的私人全域設定，確保新 clone、遠端 VM 與所有環境行為一致；產品審查補充見 [審查方法](docs/agents/review.md)。
 
 ## 7. 按需閱讀
 
