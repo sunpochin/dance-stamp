@@ -329,6 +329,19 @@ describe('Top-3 客觀動作差異熱點核心', () => {
     expect(hotspots[0].timeMs).toBeLessThan(hotspots[1].timeMs);
     expect(hotspots[1].timeMs).toBeLessThan(hotspots[2].timeMs);
     assertNoScoringLanguage(hotspots);
+
+    // 1.5s–1.799s 短片含 0ms 基準與非整除尾段（例如 1550ms）仍能覆蓋 >=1500ms 並檢出客觀差異。
+    const shortTimes = [0, 200, 400, 600, 800, 1000, 1200, 1400, 1550];
+    const shortRef = shortTimes.map(timeMs => ({ timeMs, energy: timeMs === 0 ? 0 : 8, centroidX: 0.5, centroidY: 0.5 }));
+    const shortSelf = shortTimes.map(timeMs => ({
+      timeMs,
+      energy: timeMs === 0 ? 0 : (timeMs >= 600 && timeMs <= 1000 ? 36 : 8),
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    const shortHotspots = detectProfileDiffHotspots(shortRef, shortSelf);
+    expect(shortHotspots.length).toBeGreaterThanOrEqual(1);
+    assertNoScoringLanguage(shortHotspots);
   });
 
   test('時間格式化、資源白名單與 UI 文案不得出現分數或好壞評價用語', () => {

@@ -49,6 +49,8 @@ const diffHotspots = createDiffHotspotsUI({
   sources: comparisonSources,
   recipe,
   track: side => following.track(side),
+  canAnalyze: () => !$('export').disabled,
+  assertCoverage: () => following.assertCoverage(),
   sourceKey: () => `${urls.get('reference') ?? ''}\n${urls.get('self') ?? ''}`,
   signature: () => JSON.stringify({ ...recipe(), following: following.signature() }),
   busy: () => !!active || storageUnconfirmed(),

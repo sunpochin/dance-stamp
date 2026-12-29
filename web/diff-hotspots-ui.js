@@ -41,6 +41,8 @@ function sampleLumaGrid(probeCanvas, probeContext, source, mirror) {
  *   sources: () => import('./comparison-renderer').Sources,
  *   recipe: () => import('./types').Comparison,
  *   track: (side: 'reference' | 'self') => import('./follow').Track | null,
+ *   canAnalyze: () => boolean,
+ *   assertCoverage: () => void,
  *   sourceKey: () => string,
  *   signature: () => string,
  *   busy: () => boolean,
@@ -133,6 +135,22 @@ export function createDiffHotspotsUI(options) {
     }
   }
 
+  function summaryNote() {
+    if (!lastSignature) {
+      return options.canAnalyze()
+        ? '按下「找出 Top-3 差異熱點」，在本機分析並挑出最值得重看的 3 個時間點。只提供客觀物理差異，不打分數。'
+        : '目前比較區間或人物跟隨範圍尚未就緒；請先修正上方對齊或重新分析人物跟隨，再尋找差異熱點。';
+    }
+    const stale = lastSignature !== options.signature();
+    if (stale && hotspots.length) {
+      return '比較設定已變動，以下為先前分析的時間點；請重新分析以對齊目前設定。';
+    }
+    if (!hotspots.length) {
+      return `已用${lastMode}分析（${lastSampleCount} 個取樣點）：目前門檻下未偵測到明顯客觀差異（不打分數）。`;
+    }
+    return `已用${lastMode}分析（${lastSampleCount} 個取樣點，影像未離機）：列出 ${hotspots.length} 個較明顯的客觀差異時間點（不打分數）。點任一項目即可跳到共同時間線重看。`;
+  }
+
   /** @param {boolean} available */
   function update(available) {
     const sourceKey = available ? options.sourceKey() : '';
@@ -146,15 +164,16 @@ export function createDiffHotspotsUI(options) {
       hotspots = [];
       renderedHotspots = null;
     }
-    button.disabled = !available || options.busy();
+    const canAnalyze = available && options.canAnalyze();
+    button.disabled = !canAnalyze || options.busy();
     if (!available) {
       note.textContent = '載入老師與自己的影片並確認共同區間後，就能找出最值得重看的 3 個動作差異時間點。只列出客觀差異，不打分數。';
       list.hidden = true;
       return;
     }
     renderList();
-    if (!lastSignature) {
-      note.textContent = '按下「找出 Top-3 差異熱點」，在本機分析並挑出最值得重看的 3 個時間點。只提供客觀物理差異，不打分數。';
+    if (!options.busy()) {
+      note.textContent = summaryNote();
     }
   }
 
@@ -162,7 +181,12 @@ export function createDiffHotspotsUI(options) {
   async function analyzeByProfile(value, signal) {
     const { durationMs } = comparison(value);
     const stepMs = Math.max(200, Math.ceil(durationMs / MAX_PROFILE_SAMPLES));
-    const total = Math.floor(durationMs / stepMs) + 1;
+    // 明確包含起點 0ms 與終點 durationMs（含無法整除的尾段），避免 1.5s–1.799s 短片因共同跨度不足被丟棄。
+    /** @type {number[]} */
+    const sampleTimes = [0];
+    for (let t = stepMs; t < durationMs; t += stepMs) sampleTimes.push(t);
+    if (sampleTimes[sampleTimes.length - 1] < durationMs) sampleTimes.push(durationMs);
+    const total = sampleTimes.length;
     const probeCanvas = document.createElement('canvas');
     probeCanvas.width = GRID_SIZE;
     probeCanvas.height = GRID_SIZE;
@@ -178,13 +202,14 @@ export function createDiffHotspotsUI(options) {
     let prevRef = null;
     /** @type {Float32Array | null} */
     let prevSelf = null;
+    let completed = false;
 
     try {
       options.videos.reference.pause();
       options.videos.self.pause();
       for (let i = 0; i < total; i++) {
         signal.throwIfAborted();
-        const elapsedMs = Math.min(durationMs, i * stepMs);
+        const elapsedMs = sampleTimes[i];
         const pos = positions(value, elapsedMs);
         await Promise.all([
           seek(options.videos.reference, pos.referenceMs / 1000, signal, false),
@@ -196,19 +221,29 @@ export function createDiffHotspotsUI(options) {
         if (prevRef && prevSelf) {
           refProfile.push({ timeMs: elapsedMs, ...summarizeSilhouetteStep(prevRef, refLuma, GRID_SIZE, GRID_SIZE) });
           selfProfile.push({ timeMs: elapsedMs, ...summarizeSilhouetteStep(prevSelf, selfLuma, GRID_SIZE, GRID_SIZE) });
+        } else {
+          // 補齊 0ms 基準點，讓後續動態包絡完整覆蓋 [0, durationMs] 全區間。
+          refProfile.push({ timeMs: elapsedMs, energy: 0, centroidX: null, centroidY: null });
+          selfProfile.push({ timeMs: elapsedMs, energy: 0, centroidX: null, centroidY: null });
         }
         prevRef = refLuma;
         prevSelf = selfLuma;
         note.textContent = `正在本機分析動作差異（${i + 1}/${total}）…影像不會離開裝置。`;
       }
+      completed = true;
       return {
         results: detectProfileDiffHotspots(refProfile, selfProfile),
         sampleCount: refProfile.length,
       };
     } finally {
-      // 只在未取消時回復原本預覽秒數，避免使用者按停止後又額外等待 seek。
-      if (!signal.aborted) {
-        try { await options.seekTo(previousElapsedMs, signal); } catch { /* 回復畫面失敗不覆蓋分析結果。 */ }
+      probeCanvas.width = 0;
+      probeCanvas.height = 0;
+      // 無論正常完成、取消或失敗，都用獨立未取消的 signal 還原兩側影片與所有比較畫布，避免畫面停在半途取樣影格。
+      try { await options.seekTo(previousElapsedMs, new AbortController().signal); } catch { /* 回復畫面失敗不覆蓋分析結果或原錯誤。 */ }
+      if (!completed) {
+        note.textContent = signal.aborted
+          ? (lastSignature ? `已停止本次差異分析；${summaryNote()}` : '已停止差異熱點分析；原片與比較設定保留。')
+          : summaryNote();
       }
     }
   }
@@ -217,6 +252,8 @@ export function createDiffHotspotsUI(options) {
     const value = options.recipe();
     const { durationMs } = comparison(value);
     if (durationMs < 1500) throw new Error('共同比較長度需至少 1.5 秒，才能分析差異熱點。');
+    // 啟用人物跟隨時必須通過範圍覆蓋檢查，禁止以過期被夾住的邊界裁切框做輪廓取樣。
+    options.assertCoverage();
     const first = positions(value, 0), last = positions(value, durationMs);
     const refTrack = options.track('reference');
     const selfTrack = options.track('self');
