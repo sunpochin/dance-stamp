@@ -48,6 +48,15 @@ export function hasUserData(library) {
   return TABLES.some(table => library[table].some(row => !isDemoId(row.id)));
 }
 
+/**
+ * 檢查資料負載是否夾帶任何內建範例 UUID，供寫入 IndexedDB 前作最後一道硬阻斷防線。
+ * @param {import('./types').Library} library
+ */
+export function hasDemoRecords(library) {
+  if (typeof library.sourceLibraryId === 'string' && isDemoId(library.sourceLibraryId)) return true;
+  return TABLES.some(table => library[table].some(row => isDemoId(row.id)));
+}
+
 /** @param {import('./types').Library} library */
 export function stripDemoRecords(library) {
   const cleaned = structuredClone(library);
@@ -385,7 +394,11 @@ export function computeDancerPose(timeSec, variant, bpm = DEMO_SPEC.bpm) {
   };
 }
 
-/** @param {CanvasRenderingContext2D} ctx @param {{x:number,y:number}} a @param {{x:number,y:number}} b @param {number} width @param {string} color */
+/**
+ * @typedef {Pick<CanvasRenderingContext2D, 'fillStyle' | 'strokeStyle' | 'lineWidth' | 'lineCap' | 'font' | 'textAlign' | 'textBaseline' | 'fillRect' | 'beginPath' | 'moveTo' | 'lineTo' | 'closePath' | 'stroke' | 'fill' | 'arc' | 'ellipse' | 'fillText'>} DemoCanvasContext
+ */
+
+/** @param {DemoCanvasContext} ctx @param {{x:number,y:number}} a @param {{x:number,y:number}} b @param {number} width @param {string} color */
 function drawLimb(ctx, a, b, width, color) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
@@ -398,7 +411,7 @@ function drawLimb(ctx, a, b, width, color) {
 
 /**
  * 繪製單格高對比幾何舞者畫面，同時清楚標示左右方向、8 拍燈號與準備狀態。
- * @param {CanvasRenderingContext2D} ctx
+ * @param {DemoCanvasContext} ctx
  * @param {number} width
  * @param {number} height
  * @param {number} timeSec
@@ -970,16 +983,23 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
   for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
 
   let rafId = 0;
+  let recorderStopped = false;
   /** @type {ReturnType<typeof record> | undefined} */
   let recorder;
   try {
     if (audioCtx.state === 'suspended') await audioCtx.resume();
+    signal?.throwIfAborted();
     recorder = record(stream);
     const startMs = performance.now();
     source.start();
     await new Promise((resolve, reject) => {
       const abort = () => reject(signal?.reason ?? new DOMException('已取消合成', 'AbortError'));
       signal?.addEventListener('abort', abort, { once: true });
+      // 監聽註冊後立即補檢 pre-aborted 狀態，避免呼叫前已取消的 signal 漏觸發而持續錄完全程。
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
       const tick = () => {
         const elapsed = performance.now() - startMs;
         drawDemoFrame(ctx, width, height, Math.min(durationMs, elapsed) / 1000, variant, bpm);
@@ -992,11 +1012,14 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
       };
       rafId = requestAnimationFrame(tick);
     });
+    recorderStopped = true;
     const blob = await recorder.stop();
     const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
     return new File([blob], `dance-stamp-demo-${variant}.${ext}`, { type: blob.type || 'video/webm' });
   } finally {
     cancelAnimationFrame(rafId);
+    // 中途取消時必須先收掉 MediaRecorder 再關閉音軌與 AudioContext，避免殘留未結束的原生編碼監聽。
+    if (recorder && !recorderStopped) await recorder.stop().catch(() => {});
     try { source.stop(); } catch { /* 尚未啟動或已結束時略過 */ }
     source.disconnect();
     destination.disconnect();

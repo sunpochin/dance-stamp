@@ -2,7 +2,7 @@
 import { comparison, positions, contain, validateMarkerRange, captureDuration, MAX_COMPARISON_MS, advanceCaptureBudget } from './timeline.js';
 import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record, extension, cameraError } from './recorder.js';
 import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory, newLibrary } from './library.js';
-import { DEMO_IDS, DEMO_SPEC, buildDemoLibrary, guardDemoActivation, hasUserData, isDemoId, synthesizeDemoPair } from './demo-synth.js';
+import { DEMO_IDS, DEMO_SPEC, buildDemoLibrary, guardDemoActivation, hasDemoRecords, hasUserData, isDemoId, synthesizeDemoPair } from './demo-synth.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
@@ -162,10 +162,10 @@ function updateControls() {
   for (const id of /** @type {const} */ (['inventory-controls', 'import-controls', 'relink-controls', 'delete-controls'])) $(id).disabled = !!active;
   $('share-controls').disabled = !!active || shareSending;
   $('share-download').disabled = !shareDraft || shareSending;
-  $('relink-confirm').disabled = !relinkDraft?.candidate || !!relinkDraft.candidate.blocked || !$('relink-checked').checked;
-  $('camera').disabled = !referenceDurationMs || !currentVideoId;
+  $('relink-confirm').disabled = demoActive || !relinkDraft?.candidate || !!relinkDraft.candidate.blocked || !$('relink-checked').checked;
+  $('camera').disabled = demoActive || !referenceDurationMs || !currentVideoId;
   // 自己的影片必須有老師筆記可配對；停用時在欄位旁交代原因，避免誤選成左片。
-  $('select-self-video').disabled = !referenceDurationMs || !currentVideoId;
+  $('select-self-video').disabled = demoActive || !referenceDurationMs || !currentVideoId;
   // 摘要綁目前來源 URL；切到另一段錄影時，不能留下上一段的檔名。
   for (const [video, duration, picker, label, role] of /** @type {const} */ ([
     [reference, referenceDurationMs, $('reference-picker'), $('reference-selection'), '示範影片'],
@@ -178,8 +178,8 @@ function updateControls() {
   }
   $('reference-file-hint').textContent = referenceDurationMs ? `已載入示範影片 · ${(referenceDurationMs / 1000).toFixed(1)} 秒${pendingLinkId ? '；請先預覽並確認連結。' : '。'}` : '支援 MOV／MP4 等；選片不會自動上傳。';
   $('self-file-hint').textContent = selfDurationMs ? `已載入練習影片 · ${(selfDurationMs / 1000).toFixed(1)} 秒${pendingTakeId ? '；請先預覽並確認連結。' : '。'}` : !currentVideoId ? '先選左邊示範影片；若正在重連，請先預覽並確認。' : comparisonOnly ? '選自己已錄好的練習影片，放在右邊比較。' : '選已錄好的影片放在右邊；還沒錄好可展開下方相機錄影。';
-  $('new-take').disabled = !referenceDurationMs || !currentVideoId || !!active;
-  $('capture').disabled = !camera;
+  $('new-take').disabled = demoActive || !referenceDurationMs || !currentVideoId || !!active;
+  $('capture').disabled = demoActive || !camera;
   $('compare').disabled = !referenceDurationMs || !selfDurationMs || !!pendingTakeId || !activeTakeId || !!active;
   $('existing-mode').disabled = !!active;
   $('existing-mode').setAttribute('aria-pressed', String(existingMode));
@@ -602,6 +602,7 @@ $('camera-facing').addEventListener('change', () => {
   status('鏡頭選擇已變更，請按開啟相機；尚未存取新鏡頭。');
 });
 $('new-take').addEventListener('click', () => operation(async () => {
+  if (demoActive) throw new Error('目前為內建範例模式；請先按「清除範例」再開啟自己的相機或練習段。');
   if (takeBlob && !confirm('請先下載目前自拍與 VS。準備新一段後，已保存的舊 take 仍會保留，確定繼續？')) { releaseCamera(); status('已取消準備下一段，原自拍仍保留。'); return; }
   releaseCamera(); self.pause(); self.removeAttribute('src'); self.load();
   const old = urls.get('self'); if (old) { URL.revokeObjectURL(old); urls.delete('self'); }
@@ -609,6 +610,7 @@ $('new-take').addEventListener('click', () => operation(async () => {
   $('intersection').textContent = '請設定新片段與速度，再開啟相機。'; status('已準備下一段；原有錄影與筆記仍保留。');
 }));
 $('camera').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('目前為內建範例模式；請先按「清除範例」再開啟相機。');
   recipe();
   existingMode = false;
   if (!isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('相機需要受信任的 HTTPS 或此電腦的 localhost。');
@@ -648,6 +650,7 @@ $('camera').addEventListener('click', () => operation(async signal => {
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); releaseCamera(); throw error; }
 }));
 $('capture').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('目前為內建範例模式；請先按「清除範例」再開始錄影。');
   if (!camera) throw new Error('請先開啟相機。');
   if (beatDirty) throw new Error('請先保存或取消拍點編輯，再開始錄影。');
   const value = recipe(), expectedDurationMs = captureDuration(value);
@@ -1012,6 +1015,14 @@ for (const id of /** @type {const} */ (['beat-save', 'beat-clear'])) $(id).addEv
   await saveData(data => { const row = data.videos.find(v => v.id === video.id); if (grid) row.beatGrid = grid; else delete row.beatGrid; row.revision++; }, undefined, signal);
   resetBeatEditor(); status(grid ? '拍點已保存，影片與比較配方不變。' : '已移除拍點，仍可使用秒數與秒倒數。');
 }));
+// 縱深防禦：無論哪個 UI 入口呼叫，只要處於範例模式或負載含範例 UUID，一律拒絕觸碰真實 IndexedDB。
+async function commitUserLibrary(next, expectedRevision, mediaChange, signal, cleanup) {
+  if (demoActive || hasDemoRecords(next)) {
+    throw new Error('範例資料僅供記憶體沙盒預覽，禁止寫入本機資料庫；請先按「清除範例」。');
+  }
+  return writeLibrary(next, expectedRevision, mediaChange, signal, cleanup);
+}
+
 // UI 入口明確傳自己的 signal；不能借用 active，否則停止會連帶取消錄影保全或別次比較佇列。
 async function saveData(change, mediaChange, signal) {
   const next = structuredClone(state.data); change(next); validateBackup(next);
@@ -1021,6 +1032,9 @@ async function saveData(change, mediaChange, signal) {
     $('storage-status').textContent = '內建範例模式：變更僅留於本次預覽，不會寫入本機資料庫。';
     renderLibrary();
     return;
+  }
+  if (typeof hasDemoRecords === 'function' && hasDemoRecords(next)) {
+    throw new Error('範例資料僅供記憶體沙盒預覽，禁止寫入本機資料庫；請先按「清除範例」。');
   }
   state = await writeLibrary(next, state.revision, mediaChange, signal);
   $('storage-status').textContent = '已保存在此瀏覽器。JSON 備份及影片請另行下載。';
@@ -1107,6 +1121,7 @@ async function refreshMediaInventory() {
   if (focused) focusControl(focused);
 }
 async function openMediaRelink(assetId, owner) {
+  if (demoActive) throw new Error('範例資料未寫入本機資料庫，請直接使用上方「清除範例」。');
   if (await getAvailableMedia(assetId)) { await refreshMediaInventory(); status('這支影片已可用，原比較畫面保留。'); return; }
   const asset = state.data.assets.find(a => a.id === assetId); if (!asset) throw new Error('媒體描述已失聯，原資料保留。');
   releaseCamera(); closeMediaDialog(false);
@@ -1129,6 +1144,7 @@ function closeDeleteDialog(abort = true) {
   focusControl(opener || $('library'));
 }
 async function showDelete(kind, id) {
+  if (demoActive) throw new Error('範例資料未寫入本機資料庫，請直接使用上方「清除範例」。');
   if (keepMarkerDraft()) return;
   const plan = planDeletion(state.data, kind, id), keys = new Set(await readMediaKeys());
   // 新動作刪除也保留開啟來源，確認框結束後才能找回鍵盤焦點。
@@ -1157,13 +1173,14 @@ $('delete-video').addEventListener('click', () => operation(() => {
 $('delete-cancel').addEventListener('click', () => { closeDeleteDialog(); status('已取消移除，原資料保留。'); });
 $('delete-dialog').addEventListener('cancel', () => { closeDeleteDialog(); status('已取消移除，原資料保留。'); });
 $('delete-confirm').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('範例資料未寫入本機資料庫，請直接使用上方「清除範例」。');
   const draft = deleteDraft; if (!draft) return;
   if (draft.revision !== state.revision) throw new Error('預覽後資料已改變，請取消並重新檢查。');
   const { plan } = draft, retained = plan.kind === 'copy' ? await getAvailableMedia(plan.id) : null;
   const remove = async index => {
     // 先取得所有受影響 take 的鎖，避免別頁仍錄製／恢復時刪掉來源或分段。
     if (index < plan.locks.length) return withTakeLock(plan.locks[index], () => remove(index + 1));
-    state = await writeLibrary(plan.data, draft.revision, plan.kind === 'copy' ? { id: plan.id } : undefined, signal, plan.kind === 'copy' ? undefined : plan);
+    state = await commitUserLibrary(plan.data, draft.revision, plan.kind === 'copy' ? { id: plan.id } : undefined, signal, plan.kind === 'copy' ? undefined : plan);
   };
   await remove(0);
   if (retained) sessionMedia.set(plan.id, retained);
@@ -1515,6 +1532,7 @@ $('copy-reference').addEventListener('click', () => operation(async signal => {
   await saveData(data => { const savedAsset = data.assets.find(a => a.id === asset.id); if (savedAsset) Object.assign(savedAsset, { state: 'ready', storageKind: 'indexeddb', byteLength: currentReferenceFile.size, mimeType: currentReferenceFile.type, durationMs: referenceDurationMs }); }, { id: asset.id, blob: currentReferenceFile }, signal); status('已保存本機示範副本；瀏覽器仍可能清除資料，請自行備份。');
 }));
 $('remove-copy').addEventListener('click', () => operation(async () => {
+  if (demoActive) throw new Error('範例資料未寫入本機資料庫，請直接使用上方「清除範例」。');
   const asset = state.data.assets.find(a => a.videoId === currentVideoId && a.kind === 'reference');
   if (!asset) throw new Error('示範媒體記錄不存在，請重新連結。');
   await showDelete('copy', asset.id);
@@ -1578,7 +1596,9 @@ $('marker-form').addEventListener('submit', e => {
 });
 function downloadBackup() {
   $('media-inventory').open = true;
-  const data = validateBackup({ ...state.data, exportedAt: new Date().toISOString() });
+  // 即使在範例模式觸發救援備份（#storage-backup），也必須匯出真實個人資料快照而非合成範例；typeof 守衛同時相容獨立 VM 備份單元測試。
+  const targetState = typeof demoActive === 'boolean' && demoActive && typeof savedUserState === 'object' && savedUserState ? savedUserState : state;
+  const data = validateBackup({ ...targetState.data, exportedAt: new Date().toISOString() });
   // 匯入上限按實際 UTF-8 bytes 計算；額外縮排會讓接近上限的合法筆記無法還原。
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = urlFor('backup', blob); a.download = 'notes.dance-stamp.json'; a.click();
@@ -1673,9 +1693,10 @@ $('restore').addEventListener('change', () => operation(async signal => {
   $('import-dialog').showModal(); $('import-cancel').focus();
 }));
 $('import-confirm').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('目前為內建範例模式，請先按「清除範例」再匯入個人備份。');
   const draft = importDraft; if (!draft) return;
   if (state.revision !== draft.revision) throw new Error('預覽後資料已改變，請取消後重新選擇備份。');
-  if (draft.plan.added) { state = await writeLibrary(draft.plan.data, draft.revision, undefined, signal); renderLibrary(); }
+  if (draft.plan.added) { state = await commitUserLibrary(draft.plan.data, draft.revision, undefined, signal); renderLibrary(); }
   closeImportDialog(false); $('media-inventory').open = true;
   status(draft.plan.added ? '筆記與配方已原子匯入，原資料保留。請另存或重新連結清單中的影片。' : '這份備份內容已在本機，沒有新增或覆寫資料。');
 }));
@@ -1706,6 +1727,7 @@ $('relink-file').addEventListener('change', () => operation(async signal => {
   finally { video.pause(); }
 }));
 $('relink-confirm').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('範例資料未寫入本機資料庫，請直接使用上方「清除範例」。');
   const draft = relinkDraft, candidate = draft?.candidate;
   if (!draft || !candidate || candidate.blocked || !$('relink-checked').checked) throw new Error('請先選片、實播預覽並確認。');
   if (state.revision !== draft.revision || await getAvailableMedia(draft.assetId)) throw new Error('此片資料已改變，原片保留；請取消後重新檢查清單。');
@@ -1918,7 +1940,7 @@ const cloud = createCloudUI({
   applyImport: async (plan, revision, media, signal) => {
     if (demoActive) throw new Error('目前為內建範例模式，請先按「清除範例」再從雲端接續。');
     for (const { id } of media) Object.assign(plan.data.assets.find(a => a.id === id), { state: 'ready', storageKind: 'indexeddb' });
-    state = await writeLibrary(plan.data, revision, media, signal); renderLibrary();
+    state = await commitUserLibrary(plan.data, revision, media, signal); renderLibrary();
   },
   openTake: async (id, signal) => {
     const take = state.data.takes.find(t => t.id === id); if (!take) throw new Error('找不到接續練習。');

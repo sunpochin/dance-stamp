@@ -10,6 +10,7 @@ import {
   drawDemoFrame,
   encodeVintSize,
   guardDemoActivation,
+  hasDemoRecords,
   hasUserData,
   isDemoId,
   stripDemoRecords,
@@ -41,7 +42,8 @@ function createUserLibrary() {
 function mockCanvasContext() {
   const texts: string[] = []
   const calls: string[] = []
-  const ctx = {
+  // 透過 drawDemoFrame 的 Pick<CanvasRenderingContext2D, ...> 介面直接對齊型別，無須強制斷言。
+  const ctx: Parameters<typeof drawDemoFrame>[0] = {
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 1,
@@ -60,8 +62,7 @@ function mockCanvasContext() {
     ellipse() { calls.push('ellipse') },
     fillText(value: string) { texts.push(value) },
   }
-  // 測試環境沒有瀏覽器 Canvas，僅以最小繪圖替身驗證指令呼叫與文字內容。
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, texts, calls }
+  return { ctx, texts, calls }
 }
 
 describe('內建範例資料與不覆蓋護欄', () => {
@@ -87,6 +88,8 @@ describe('內建範例資料與不覆蓋護欄', () => {
     expect(full.recipes).toHaveLength(1)
     expect(full.assets.every(a => a.state === 'session-only' && a.storageKind === 'session' && a.mediaIncluded === false)).toBe(true)
     expect(hasUserData(full)).toBe(false)
+    expect(hasDemoRecords(full)).toBe(true)
+    expect(hasDemoRecords(createUserLibrary())).toBe(false)
 
     // 回退路徑 3 秒短片也不能產生超出影片長度的標記。
     const shortDemo = buildDemoLibrary({
