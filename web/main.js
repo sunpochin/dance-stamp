@@ -44,7 +44,11 @@ const following = createFollowUI({ reference, self }, {
     const value = recipe(), range = comparison(value), first = positions(value, 0), last = positions(value, range.durationMs);
     return side === 'reference' ? [first.referenceMs / 1000, last.referenceMs / 1000] : [first.selfMs / 1000, last.selfMs / 1000];
   },
-  changed: () => { updateIntersection(); try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ } },
+  changed: () => {
+    $('overlay-auto-align-status').textContent = '';
+    updateIntersection();
+    try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ }
+  },
 });
 let overlaySources = '';
 const overlayLayoutFields = /** @type {const} */ ([
@@ -211,8 +215,8 @@ function updateOverlayControls() {
   overlay.hidden = !available; $('overlay-empty').hidden = available;
   $('overlay-opacity').disabled = !available || !!active && !previewing;
   $('overlay-layout').disabled = $('overlay-opacity').disabled;
-  // 預覽播放中仍保留手動滑桿微調；自動偵測須走獨立操作鎖，避免點擊後靜默無反應。
-  $('overlay-auto-align').disabled = $('overlay-layout').disabled || !!active;
+  // 預覽播放中仍保留手動滑桿微調；自動偵測須走獨立操作鎖，且須通過與匯出相同的人物跟隨覆蓋檢查。
+  $('overlay-auto-align').disabled = $('overlay-layout').disabled || !!active || $('export').disabled;
   // 控制始終可見，停用時要交代缺片或處理中的原因，避免使用者以為滑桿消失。
   $('overlay-layout-status').textContent = !available ? '先選好老師與自己的影片，並確認兩片有共同的比較區間，即可使用下方滑桿。' : $('overlay-layout').disabled ? '正在處理影片，完成後即可繼續調整。' : '拖動下方的大小、左右位置與上下位置，讓老師與自己的身體對齊。';
   adjustedSide.hidden = !available; $('adjusted-side-empty').hidden = available;
@@ -792,7 +796,11 @@ function updateIntersection() {
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); $('intersection').textContent = error.message; $('export').disabled = true; }
   updateOverlayControls(); updateSourceTimelines();
 }
-for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => { mirrors(); if (selfDurationMs) updateIntersection(); });
+for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => {
+  if (id !== 'preview-mirror') $('overlay-auto-align-status').textContent = '';
+  mirrors();
+  if (selfDurationMs) updateIntersection();
+});
 // 空間設定只留本頁並烘焙進新疊影；變更後須提示舊輸出不會跟著改。
 $('overlay-opacity').addEventListener('input', () => {
   $('overlay-opacity-value').textContent = `${$('overlay-opacity').value}%`;
@@ -809,11 +817,19 @@ for (const [input, output] of overlayLayoutFields) $(input).addEventListener('in
 $('overlay-auto-align').addEventListener('click', () => operation(async signal => {
   const sourceKey = `${urls.get('reference')}\n${urls.get('self')}`;
   if (!urls.get('reference') || !urls.get('self')) return;
+  const value = recipe(), range = comparison(value), presentation = overlayPresentation();
+  // 先驗證人物跟隨範圍覆蓋並對齊共同時間線，避免拿過期邊界裁切框或未配對影格覆寫手動滑桿。
+  following.assertCoverage();
+  const targetMs = Math.max(0, Math.min(range.durationMs, Number($('scrub').value) * 1000));
+  const expected = positions(value, targetMs);
+  if (Math.abs(reference.currentTime * 1000 - expected.referenceMs) > 50 || Math.abs(self.currentTime * 1000 - expected.selfMs) > 50) {
+    await align(value, targetMs, signal);
+    abortIfNeeded(signal);
+  }
   if (reference.readyState < 2 || self.readyState < 2) {
     const message = '影片畫面尚未就緒，請先定位到要對齊的畫面再試，已保留原本手動設定。';
     $('overlay-auto-align-status').textContent = message; status(message); return;
   }
-  const value = recipe(), presentation = overlayPresentation();
   const refTrack = following.track('reference'), selfTrack = following.track('self');
   // 與 comparison-renderer.js 一致：僅在啟用跟隨裁切時讀 currentTime，並使用裁切後比例反解。
   const refArea = frameCrop(reference.videoWidth, reference.videoHeight, refTrack ? reference.currentTime : 0, refTrack);
