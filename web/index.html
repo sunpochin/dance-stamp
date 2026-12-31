@@ -51,6 +51,10 @@
               <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
             </button>
           </div>
+          <div id="recall-fs-bar" class="recall-fs-bar">
+            <button type="button" id="recall-fs-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+            <button type="button" id="recall-fs-exit">離開全螢幕盲練</button>
+          </div>
         </div>
         <div class="follow-tools"><button type="button" id="reference-follow" disabled>框選老師並自動跟隨</button>
           <label class="check-label"><input type="checkbox" id="reference-follow-enabled" disabled>啟用老師跟隨裁切</label><button type="button" id="reference-follow-clear" disabled>清除老師選框</button>
@@ -137,6 +141,11 @@
     <!-- 起點只在兩側定位尺設定；保留原欄位供同一配方與暫藏工具使用，避免兩份輸入互相矛盾。 -->
     <label data-deferred>練習影片起點（秒）<input id="offset" type="number" value="0" step="0.01"></label>
     <p class="hint">起點用上方兩側影片的「設為起點」設定；下方按鈕只做細微對齊。只輸出兩段都有畫面的區間。</p>
+    <div class="actions" id="auto-sync-actions">
+      <button type="button" id="auto-sync" disabled>依音軌自動對齊起點</button>
+      <button type="button" id="auto-sync-undo" hidden disabled>還原原起點</button>
+    </div>
+    <p id="auto-sync-status" class="hint" role="status"></p>
     <fieldset id="offset-controls" class="actions"><legend>對齊微調</legend><button type="button" data-offset="-50">−50 毫秒</button><button type="button" data-offset="-10">−10 毫秒</button><button type="button" data-offset="10">＋10 毫秒</button><button type="button" data-offset="50">＋50 毫秒</button></fieldset>
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
@@ -144,6 +153,29 @@
     <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status" type="range" min="0" max="1" value="0" step="0.01"></label>
     <p id="intersection">選好右邊練習影片後，這裡會顯示可比較的長度。</p>
   </fieldset>
+  <!-- 監聽切換獨立於 #compare 外，共同預覽播放中仍可即時切換左／右耳而不必先暫停。 -->
+  <section id="audio-monitor-section" aria-labelledby="audio-monitor-title">
+    <h2 id="audio-monitor-title">預覽音訊監聽（僅限預覽）</h2>
+    <p id="audio-monitor-help" class="hint">切換預覽播放時想聽的聲音（戴耳機推薦「耳機左右分軌」：左耳老師音樂、右耳自己腳步與口頭數拍）。此控制<strong>僅影響畫面預覽監聽</strong>，VS 匯出仍嚴格只含老師原片音訊。</p>
+    <fieldset id="audio-monitor-controls" aria-describedby="audio-monitor-help monitor-status" disabled>
+      <legend>監聽模式</legend>
+      <div class="settings">
+        <label>聲道與監聽模式
+          <select id="monitor-mode" aria-describedby="audio-monitor-help monitor-status">
+            <option value="reference">老師原音（預設，自己靜音）</option>
+            <option value="self">只聽自己（腳步／口頭數拍）</option>
+            <option value="blend">雙軌混音比例（防爆音保護）</option>
+            <option value="split-lr">耳機左右分軌（左老師／右自己）</option>
+          </select>
+        </label>
+      </div>
+      <div id="monitor-blend-controls" class="settings" hidden>
+        <label><span>老師音量比例 <output id="monitor-ref-gain-value" for="monitor-ref-gain">70%</output></span><input id="monitor-ref-gain" type="range" min="0" max="100" step="1" value="70" aria-describedby="audio-monitor-help"></label>
+        <label><span>自己音量比例 <output id="monitor-self-gain-value" for="monitor-self-gain">50%</output></span><input id="monitor-self-gain" type="range" min="0" max="100" step="1" value="50" aria-describedby="audio-monitor-help"></label>
+      </div>
+      <p id="monitor-status" class="hint" role="status">僅限預覽：老師原音 100%、自己靜音。VS 匯出仍只含老師音訊。</p>
+    </fieldset>
+  </section>
   <!-- 播放入口跟各自畫面放同區，時間與聲源仍共用，避免兩套進度混在一起。 -->
   <section aria-labelledby="side-title">
     <h2 id="side-title">左右比較 · 並排看動作</h2>
@@ -220,10 +252,27 @@
     <p id="output-status" role="status"></p>
     <progress id="progress" max="1" value="0" aria-label="合成進度"></progress>
     <!-- 未完成原片另給連結，失敗時才不會撤銷舊自拍與 VS 的下載。 -->
-    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" data-deferred disabled>系統分享 VS</button></div>
+    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" hidden disabled>系統分享 VS</button></div>
     <!-- biome-ignore lint/a11y/useMediaCaption: 輸出沿用本機影片，本版未生成字幕，不以空字幕冒充可用字幕。 -->
     <video id="output" aria-label="已合成的比較影片播放器" controls playsinline hidden></video>
     <p class="hint">合成約需播放一次片段，請保持前景。下載後離開本站重新播放，核對畫面、聲音與鏡像。取消不會刪除原片。</p>
+  </section>
+  <section id="contact-sheet-section" aria-labelledby="contact-sheet-title">
+    <h2 id="contact-sheet-title">8 拍分解動作小抄卡</h2>
+    <p class="hint">在裝置離線把 8 個關鍵拍點拼成單張 PNG 分鏡圖卡，方便存進手機相簿複習；不寫入檔名、不傳雲端、不做評分。</p>
+    <fieldset id="contact-sheet-controls" disabled><legend>小抄卡設定</legend>
+      <div class="settings">
+        <label>畫面來源<select id="contact-sheet-mode"><option value="reference">僅老師示範</option><option value="side-by-side">並排 VS 對照</option><option value="overlay">半透明疊影</option></select></label>
+        <label>排版方向<select id="contact-sheet-layout"><option value="2x4">2×4 直式（手機相簿友善）</option><option value="4x2">4×2 橫式（桌面寬螢幕）</option></select></label>
+        <label>第幾組八拍（有拍點時）<select id="contact-sheet-eight" disabled><option value="1">無拍點（依區間等分 8 拍）</option></select></label>
+      </div>
+      <div class="actions">
+        <button type="button" id="contact-sheet-export">匯出 8 拍小抄卡（PNG）</button>
+        <a id="contact-sheet-download" href="#contact-sheet-section" hidden>下載 8 拍小抄卡</a>
+      </div>
+    </fieldset>
+    <p id="contact-sheet-status" class="hint" role="status">先選好示範影片，即可產生「僅老師示範」小抄卡；載入練習影片後開放並排與疊影模式。</p>
+    <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
   </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
   <fieldset id="practice" data-deferred disabled><legend>練習與時間筆記</legend>

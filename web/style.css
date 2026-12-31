@@ -107,7 +107,7 @@ body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not
 body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden]) { display: inline-flex !important; }
 /* 先只選片；沿用已提交來源的摘要標記，兩片就緒才顯示起點、比較與輸出，不另存 UI 狀態。 */
 /* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 fieldset／actions 的版面規則。 */
-body[data-comparison-only]:not(:has(#self-selection[data-source])) :is(.source-timeline, #compare, section[aria-labelledby="side-title"], section[aria-labelledby="overlay-title"], .video-card > .actions, #self-start) { display: none !important; }
+body[data-comparison-only]:not(:has(#self-selection[data-source])) :is(.source-timeline, #compare, #audio-monitor-section, section[aria-labelledby="side-title"], section[aria-labelledby="overlay-title"], .video-card > .actions, #self-start) { display: none !important; }
 /* 缺片時也可能保存未確認；救援下載區不可被「兩片尚未就緒」一併隱藏。 */
 /* biome-ignore lint/complexity/noImportantStyles: 只有正常選片階段收起輸出，救援時原片與已成檔連結必須可讀。 */
 body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recovery:not([hidden]))) #save-result { display: none !important; }
@@ -121,6 +121,8 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment
 /* 讓容器全螢幕而非單一 video 全螢幕，盲練布幕才能一起放大覆蓋畫面。 */
 .reference-stage:fullscreen { width: 100vw; height: 100vh; margin: 0; background: #000; display: flex; align-items: center; justify-content: center; }
 .reference-stage:fullscreen video { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+.recall-fs-bar { display: none; }
+.reference-stage:fullscreen .recall-fs-bar { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 8px; }
 .practice-stage { position: relative; margin: 14px 0; }
 .practice-stage #practice-canvas { margin: 0; display: block; }
 .recall-curtain { position: absolute; inset: 0; z-index: 1; display: flex; }
@@ -136,5 +138,9 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment
 @media (prefers-reduced-motion: reduce) {
   .recall-curtain, .recall-curtain-button { transition: none; animation: none; }
 }
+/* 僅老師模式只需示範影片即可匯出 8 拍小抄卡；未載入示範時維持初始簡潔畫面。 */
+/* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 section 的版面規則。 */
+body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact-sheet-section { display: none !important; }
+.contact-sheet-preview { display: block; width: 100%; max-width: 720px; height: auto; margin-top: 12px; border: 1px solid #455258; border-radius: 8px; background: #090c0e; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }

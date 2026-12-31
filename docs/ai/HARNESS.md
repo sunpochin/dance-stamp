@@ -29,6 +29,7 @@ Dance Stamp 自行維護開發工具、規則、skills、測試與文件。新 c
 | 提交檢查與禁止直接推 main | `.githooks/pre-commit`、`.githooks/pre-push` |
 | 公開前檢查 | `scripts/check-public.ts`，檢查 Git 追蹤內容、憑證與非範例個人識別 |
 | 交付與裝置證據 | issue／PR 範本及 [證據範本](../agents/acceptance-template.md) |
+| 工作流程存續與負向矩陣 | [#246 選型與六類風險稽核](../evidence/issue-246-workflow-audit.md)（含 `check-staged`／`check-public` 隔離負向測試與邊界） |
 
 ## 完整 App CI 的整場時間預算
 
