@@ -2168,13 +2168,15 @@ function scanHtmlTagAttributes(
       pos += 2
       break
     }
-    const attrStart = pos
-    while (pos < len && !/[\t\n\f\r =/>]/.test(content[pos])) pos++
-    const rawName = content.slice(attrStart, pos)
-    if (!rawName) {
+    if (content[pos] === '/') {
       pos++
       continue
     }
+    const attrStart = pos
+    // WHATWG §13.2.5.32-33：屬性名稱起始的 `=` 為合法屬性名稱首字元（如 `=src`、`=="..."`），不可略過以免遮蔽後續真實屬性或引號內 `>`。
+    if (content[pos] === '=') pos++
+    while (pos < len && !/[\t\n\f\r =/>]/.test(content[pos])) pos++
+    const rawName = content.slice(attrStart, pos)
     const key = attrs ? rawName.toLowerCase() : ''
     while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
     let rawVal = ''
