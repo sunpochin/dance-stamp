@@ -535,6 +535,7 @@ function extractJsStringLiterals(content: string): string[] {
         inGenerator: boolean
         inFunction: boolean
         isClassBody: boolean
+        isArrowBlockBody?: boolean
         outerScope?: { inAsync: boolean; inGenerator: boolean; inFunction: boolean }
         inClassFieldInit?: boolean
         inDeclBindingPattern: boolean
@@ -573,6 +574,7 @@ function extractJsStringLiterals(content: string): string[] {
   let afterAccessor = false
   let justSawComma = false
   let justClosedNormalParen = false
+  let justClosedArrowBlock = false
   let arrowIsAsync = false
   let pendingCatchParam = false
   let topLevelDeclDepth: number | null = null
@@ -698,6 +700,7 @@ function extractJsStringLiterals(content: string): string[] {
     afterAccessor = false
     justSawComma = false
     justClosedNormalParen = false
+    justClosedArrowBlock = false
     arrowIsAsync = false
     pendingCatchParam = false
   }
@@ -776,13 +779,20 @@ function extractJsStringLiterals(content: string): string[] {
     if (!isInClassBody() && currentBraceKind() !== 'expr') {
       justClosedNormalParen = false
     }
+    const wasArrowBlock = justClosedArrowBlock
+    justClosedArrowBlock = false
     const nextPos = skipJsWsAndComments(content, resumePos, true)
     if (!canStartRegex && conciseArrowStack.some(entry => entry.openerLen >= depth) && !isConciseAsyncContinuation(nextPos)) {
       popConciseArrowsAtOrAbove(depth)
     }
     const topBraceEntry = openers[openers.length - 1]
-    if (topBraceEntry?.type === 'brace' && topBraceEntry.isClassBody && topBraceEntry.inClassFieldInit && !canStartRegex && !isConciseAsyncContinuation(nextPos)) {
-      // 類別欄位初始值遇到非續接換行即因 ASI 結束，恢復為一般類別成員位置。
+    if (
+      topBraceEntry?.type === 'brace' &&
+      topBraceEntry.isClassBody &&
+      topBraceEntry.inClassFieldInit &&
+      (wasArrowBlock || (!canStartRegex && !isConciseAsyncContinuation(nextPos)))
+    ) {
+      // 類別欄位初始值遇到箭頭函式區塊或非續接換行即因 ASI 結束，恢復為一般類別成員位置。
       topBraceEntry.inClassFieldInit = false
       lastToken = 'semiOrBlockEnd'
       canStartRegex = true
@@ -1100,6 +1110,7 @@ function extractJsStringLiterals(content: string): string[] {
           inGenerator: false,
           inFunction: true,
           isClassBody: false,
+          isArrowBlockBody: true,
           inDeclBindingPattern: false,
           inDefaultRhs: false,
           inPropValue: false,
@@ -1155,7 +1166,12 @@ function extractJsStringLiterals(content: string): string[] {
         canStartRegex = true
         lastToken = 'semiOrBlockEnd'
       }
+      const closedArrowBlock = popped?.type === 'brace' && Boolean(popped.isArrowBlockBody)
       resetPendingStatementFlags()
+      if (closedArrowBlock) {
+        asiOnNewline = true
+        justClosedArrowBlock = true
+      }
       i++
       continue
     }
@@ -1365,16 +1381,14 @@ function extractJsStringLiterals(content: string): string[] {
         expectingModuleSpecifier = false
         canStartRegex = false
         lastToken = 'otherExprEnd'
-      } else if (word === 'export') {
+      } else if (word === 'export' && depth === 0) {
         afterExport = true
         afterExportDefault = false
-        if (depth === 0) {
-          topLevelDeclDepth = null
-          inTopLevelDeclInit = false
-          inModuleExportDecl = true
-          inModuleImportDecl = false
-          expectingModuleSpecifier = false
-        }
+        topLevelDeclDepth = null
+        inTopLevelDeclInit = false
+        inModuleExportDecl = true
+        inModuleImportDecl = false
+        expectingModuleSpecifier = false
         canStartRegex = true
         lastToken = 'semiOrBlockEnd'
       } else if (word === 'default' && afterExport) {
@@ -1909,6 +1923,7 @@ function extractJsExternalUrls(content: string, srcdocDepth = 0): string[] {
     for (const { tag, attrs, body } of scanHtmlTags(htmlSource)) {
       if (tag === 'script' && body?.trim()) urls.push(...extractJsExternalUrls(body, depth))
       if (tag === 'style' && body) scanEmbeddedCss(body)
+      if (tag === 'noscript' && body) scanEmbeddedHtml(body, depth)
       if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
         const refreshTarget = parseMetaRefreshUrl(attrs.get('content') ?? '')
         if (refreshTarget) {
