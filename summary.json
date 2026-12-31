@@ -1,8 +1,100 @@
 {
-  "sourceHead": "22b13a52523044aef2b6dacabbf7957d2f27821a",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/52579292443",
-  "generatedAt": "2026-12-29T18:18:23.519Z",
-  "scope": "All web/*.js; unit + VM + isolated Chromium; synthetic checks",
+  "sourceHead": "c25f000da8a5fed59222bcaf40fe33b78715b272",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/52995156222",
+  "generatedAt": "2026-12-31T16:22:36.323Z",
+  "scope": "All web/*.js; Linux complete platform catalog (82 cases); unit + VM + isolated Chromium. Three native AAC success cases are required on macOS separately; counters are not combined.",
+  "platformPlan": {
+    "matrix": "linux-full",
+    "catalog": [
+      "coverage-navigation",
+      "storage",
+      "storage-boundaries",
+      "storage-startup-failure",
+      "markers",
+      "moves",
+      "beats",
+      "share",
+      "vs-share",
+      "vs-live-delete",
+      "vs-save-tail-stop-complete",
+      "vs-save-tail-native-reject",
+      "vs-save-tail-unknown-abort",
+      "vs-save-tail-unknown-complete",
+      "deletion",
+      "existing-comparison",
+      "comparison-overlay",
+      "comparison-overlay-layout",
+      "video-roles",
+      "self-failure",
+      "comparison-recovery",
+      "comparison-save-failure",
+      "review-recovery",
+      "take-open-failure",
+      "export-failure",
+      "comparison-capture-fallback",
+      "capture",
+      "capture-success",
+      "capture-integrity",
+      "camera-policy-denial",
+      "camera-preview-cancel",
+      "edges",
+      "relink",
+      "backup-conflicts",
+      "backup-recovery",
+      "backup-keyboard",
+      "storage-recovery-title",
+      "storage-recovery-import",
+      "comparison-keyboard",
+      "moves-storage",
+      "move-draft",
+      "practice-range-change",
+      "practice-fallback",
+      "practice-natural-end",
+      "practice-native-decode",
+      "practice-native-audio",
+      "practice-native-ended",
+      "offline-storage",
+      "offline-cache-failure",
+      "offline-multi-tab",
+      "recovery-frame-guard",
+      "metadata-stop-title",
+      "metadata-stop-marker-edit",
+      "metadata-stop-marker-delete",
+      "metadata-stop-move-create",
+      "metadata-stop-reference-select",
+      "metadata-stop-self-select",
+      "metadata-stop-confirm-link",
+      "metadata-stop-preview-prepare",
+      "metadata-stop-export-prepare",
+      "metadata-stop-comparison-queue",
+      "export-ready",
+      "overlay-export",
+      "recovery-offline-timeout",
+      "recovery-inventory-read",
+      "recovery-unknown-media",
+      "recovery-draft-navigation",
+      "storage-version-change",
+      "source-time-rulers",
+      "simplified-comparison",
+      "adjusted-side-preview",
+      "person-follow",
+      "follow-results",
+      "follow-performance",
+      "webkit-follow-results",
+      "follow-runtime",
+      "cloud-integration",
+      "metronome-integration",
+      "cloud-pending-recovery",
+      "cloud-probe-reconnect",
+      "cloud-share-recovery",
+      "native-aac-refusal"
+    ],
+    "transferredToMac": [
+      "webkit-audio-branch",
+      "explicit-pts-owner",
+      "webkit-capture-branch"
+    ]
+  },
   "sourceHashes": {
     "web/audio-sync-dsp.js": "a35e08cefaf177182439dc0f43cae517984447f74edebbad18ce89a0708c9226",
     "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
@@ -12,7 +104,10 @@
     "web/cloud-sharing.js": "15bac7b219e1cd0a5eff71577a358c3360f45b14848f4c219e954fb650bf754d",
     "web/cloud-snapshot.js": "97a1f6195dabed19b302aaa4966e9e6ea848aaa97aa181b052a9e7031d5a5571",
     "web/cloud-ui.js": "ddd5df9c624971b0c2c4dcae3d54a2ccf43ffab28d8dcf365d019575058de311",
-    "web/comparison-renderer.js": "782195d8f6745f60b75704edc9fbe66a770e5e8523d7822a40bd58046804c757",
+    "web/comparison-renderer.js": "35f4bd6d26d58bc9bb3e265054f81bf79a2b6032b62d2be2e75b4406d74fe618",
+    "web/export-pts-core.js": "f2344a7520f3910064d0462a502950ab84883b556aef10cea90a3d89261d55e4",
+    "web/export-pts-worker.js": "29aa399934442d4b31cbe0affb68882fae32576b6c3c0dedab19e3dd4ef6c289",
+    "web/export-pts.js": "9ec85faecd76d4f5fd72374cb1c742932e6501e0b5c4adfd3d76e50f78bbf6ad",
     "web/follow-export.js": "ebc79aca63066aaed6a9413c68a7de3fc871b7ec70c0f4a3ea4df51b7d47288b",
     "web/follow-metrics.js": "f6b216071ab82116ed50a2538309c81add4831f68539dd9a670aca1409d1c834",
     "web/follow-ui.js": "65ae198f58fe0286968658478c0aa57d0ad08c46ce7bac16f7cf00492409c8ae",
@@ -20,10 +115,14 @@
     "web/google-drive.js": "c8078b7d38d0b82f13cf9b931bc6b18de80635da6e37290c4c1982196c1ad195",
     "web/library.js": "ad329bf5a5bb07cbdcade65f6d1fde1d05a3028122b1282155fa2e209b548593",
     "web/local-audio.js": "1d6228a34f4cfd57cce0edff842ac38765177a7eee079fe2b95ec4c2de88180e",
-    "web/main.js": "5c3d014594ce2b81a4af972d992ce8b351da46080bbaa604953902967cafb833",
+    "web/main.js": "3949f29bc6836f4b69cc976cb7a2b22b3192b59334f56ad99d56dd99f195e5a4",
     "web/metronome.js": "c4ee81c0351701215b4162e3df04b201ebc83b1705e19f61955a8ad4cecddf0a",
     "web/offline.js": "84e0032d931798ca571966d94fa6103f2d6c67f271bfb0ae7fe19e780ab0b59a",
     "web/person-worker.js": "c1d9138d81c0a139a9e0bf8077d40abebf8f4a064fc2860ef3441448b824c7da",
+    "web/pts-audio.js": "a0361fbecc098fbefb8ab4374c028e300946c682aafaecfbd25682c594741336",
+    "web/pts-input.js": "35496b5ee2661b52a4e31695d07e6e356534dc2df8fb9c88d1c34d685b52dd5f",
+    "web/pts-lifecycle.js": "649043900d1b0eaf94c6bc12f86922d269398658080e125467c0fa5586d7f976",
+    "web/pts-plan.js": "9dcc5162b5ea3d54d3c934795c21f48d2a722f92c20a9f00256afbc1e011636b",
     "web/recorder.js": "f1e217b85e8fa8c068fc024a552da6ae939d8da5dec6b0c585b670b613c4deb7",
     "web/storage.js": "3a73a0da0af0fe1aed3220a46f386eddc2c0781a0c879b54c72fb286aaae265d",
     "web/sw.js": "02428cb6a73b2940a5ea457c1a110ba93688c77b3ef3adb9936ed92a936096ac",
@@ -31,31 +130,31 @@
     "web/tempo.js": "922670fb4234056853aefd492f31ea8c9baee8c6251955e9c4235aacccb1cc13",
     "web/timeline.js": "29f13d156675d17acdd06d0211faffe95f471b52b8bd8c3ed96498b15fa95d1b"
   },
-  "scenarios": 83,
+  "scenarios": 82,
   "total": {
     "lines": {
-      "total": 3815,
-      "covered": 3777,
+      "total": 4252,
+      "covered": 3910,
       "skipped": 0,
-      "pct": 99
+      "pct": 91.95
     },
     "statements": {
-      "total": 6821,
-      "covered": 6413,
+      "total": 7572,
+      "covered": 6610,
       "skipped": 0,
-      "pct": 94.01
+      "pct": 87.29
     },
     "functions": {
-      "total": 1162,
-      "covered": 1117,
+      "total": 1260,
+      "covered": 1141,
       "skipped": 0,
-      "pct": 96.12
+      "pct": 90.55
     },
     "branches": {
-      "total": 3975,
-      "covered": 3447,
+      "total": 4508,
+      "covered": 3604,
       "skipped": 0,
-      "pct": 86.71
+      "pct": 79.94
     },
     "branchesTrue": {
       "total": 0,
@@ -68,9 +167,9 @@
     "web/audio-sync-dsp.js": {
       "lines": {
         "total": 358,
-        "covered": 346,
+        "covered": 347,
         "skipped": 0,
-        "pct": 96.64
+        "pct": 96.92
       },
       "functions": {
         "total": 12,
@@ -80,15 +179,15 @@
       },
       "statements": {
         "total": 413,
-        "covered": 392,
+        "covered": 393,
         "skipped": 0,
-        "pct": 94.91
+        "pct": 95.15
       },
       "branches": {
         "total": 157,
-        "covered": 127,
+        "covered": 129,
         "skipped": 0,
-        "pct": 80.89
+        "pct": 82.16
       },
       "uncoveredLines": [
         56,
@@ -99,7 +198,6 @@
         166,
         169,
         434,
-        452,
         469,
         568,
         660
@@ -396,6 +494,461 @@
       "uncoveredLines": [],
       "uncoveredFunctions": []
     },
+    "web/export-pts-core.js": {
+      "lines": {
+        "total": 152,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "functions": {
+        "total": 45,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "statements": {
+        "total": 289,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "branches": {
+        "total": 157,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "uncoveredLines": [
+        11,
+        12,
+        14,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        29,
+        30,
+        31,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        61,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        91,
+        92,
+        93,
+        95,
+        96,
+        97,
+        98,
+        100,
+        101,
+        102,
+        103,
+        105,
+        106,
+        107,
+        108,
+        109,
+        111,
+        112,
+        113,
+        114,
+        116,
+        119,
+        120,
+        122,
+        124,
+        125,
+        127,
+        128,
+        130,
+        131,
+        132,
+        133,
+        134,
+        135,
+        137,
+        139,
+        140,
+        141,
+        142,
+        144,
+        145,
+        146,
+        147,
+        150,
+        151,
+        152,
+        153,
+        154,
+        155,
+        156,
+        158,
+        159,
+        160,
+        161,
+        162,
+        163,
+        166,
+        167,
+        168,
+        169,
+        171,
+        172,
+        173,
+        175,
+        176,
+        177,
+        178,
+        179,
+        180,
+        181,
+        182,
+        183,
+        184,
+        185,
+        187,
+        188,
+        189,
+        190,
+        191,
+        192,
+        193,
+        194,
+        196,
+        197,
+        198
+      ],
+      "uncoveredFunctions": [
+        {
+          "name": "exportPts",
+          "line": 10
+        },
+        {
+          "name": "(anonymous_1)",
+          "line": 10
+        },
+        {
+          "name": "(anonymous_2)",
+          "line": 20
+        },
+        {
+          "name": "(anonymous_3)",
+          "line": 21
+        },
+        {
+          "name": "(anonymous_4)",
+          "line": 22
+        },
+        {
+          "name": "(anonymous_5)",
+          "line": 23
+        },
+        {
+          "name": "(anonymous_6)",
+          "line": 24
+        },
+        {
+          "name": "(anonymous_7)",
+          "line": 25
+        },
+        {
+          "name": "(anonymous_8)",
+          "line": 29
+        },
+        {
+          "name": "(anonymous_9)",
+          "line": 31
+        },
+        {
+          "name": "(anonymous_10)",
+          "line": 33
+        },
+        {
+          "name": "(anonymous_11)",
+          "line": 49
+        },
+        {
+          "name": "(anonymous_12)",
+          "line": 51
+        },
+        {
+          "name": "(anonymous_13)",
+          "line": 52
+        },
+        {
+          "name": "(anonymous_14)",
+          "line": 53
+        },
+        {
+          "name": "(anonymous_15)",
+          "line": 53
+        },
+        {
+          "name": "(anonymous_16)",
+          "line": 58
+        },
+        {
+          "name": "(anonymous_17)",
+          "line": 61
+        },
+        {
+          "name": "(anonymous_18)",
+          "line": 66
+        },
+        {
+          "name": "(anonymous_19)",
+          "line": 67
+        },
+        {
+          "name": "(anonymous_20)",
+          "line": 67
+        },
+        {
+          "name": "(anonymous_21)",
+          "line": 76
+        },
+        {
+          "name": "(anonymous_22)",
+          "line": 82
+        },
+        {
+          "name": "(anonymous_23)",
+          "line": 83
+        },
+        {
+          "name": "(anonymous_24)",
+          "line": 87
+        },
+        {
+          "name": "(anonymous_25)",
+          "line": 91
+        },
+        {
+          "name": "(anonymous_26)",
+          "line": 100
+        },
+        {
+          "name": "(anonymous_27)",
+          "line": 101
+        },
+        {
+          "name": "times",
+          "line": 102
+        },
+        {
+          "name": "(anonymous_29)",
+          "line": 105
+        },
+        {
+          "name": "(anonymous_30)",
+          "line": 106
+        },
+        {
+          "name": "(anonymous_31)",
+          "line": 109
+        },
+        {
+          "name": "(anonymous_32)",
+          "line": 128
+        },
+        {
+          "name": "(anonymous_33)",
+          "line": 132
+        },
+        {
+          "name": "(anonymous_34)",
+          "line": 135
+        },
+        {
+          "name": "(anonymous_35)",
+          "line": 139
+        },
+        {
+          "name": "(anonymous_36)",
+          "line": 140
+        },
+        {
+          "name": "(anonymous_37)",
+          "line": 142
+        },
+        {
+          "name": "(anonymous_38)",
+          "line": 142
+        },
+        {
+          "name": "(anonymous_39)",
+          "line": 144
+        },
+        {
+          "name": "(anonymous_40)",
+          "line": 178
+        },
+        {
+          "name": "(anonymous_41)",
+          "line": 179
+        },
+        {
+          "name": "(anonymous_42)",
+          "line": 189
+        },
+        {
+          "name": "(anonymous_43)",
+          "line": 190
+        },
+        {
+          "name": "(anonymous_44)",
+          "line": 191
+        }
+      ]
+    },
+    "web/export-pts-worker.js": {
+      "lines": {
+        "total": 10,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "functions": {
+        "total": 2,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "statements": {
+        "total": 13,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "branches": {
+        "total": 14,
+        "covered": 0,
+        "skipped": 0,
+        "pct": 0
+      },
+      "uncoveredLines": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        12,
+        13
+      ],
+      "uncoveredFunctions": [
+        {
+          "name": "(anonymous_0)",
+          "line": 4
+        },
+        {
+          "name": "(anonymous_1)",
+          "line": 9
+        }
+      ]
+    },
+    "web/export-pts.js": {
+      "lines": {
+        "total": 53,
+        "covered": 50,
+        "skipped": 0,
+        "pct": 94.33
+      },
+      "functions": {
+        "total": 12,
+        "covered": 9,
+        "skipped": 0,
+        "pct": 75
+      },
+      "statements": {
+        "total": 95,
+        "covered": 78,
+        "skipped": 0,
+        "pct": 82.1
+      },
+      "branches": {
+        "total": 76,
+        "covered": 56,
+        "skipped": 0,
+        "pct": 73.68
+      },
+      "uncoveredLines": [
+        60,
+        63,
+        73
+      ],
+      "uncoveredFunctions": [
+        {
+          "name": "(anonymous_6)",
+          "line": 34
+        },
+        {
+          "name": "(anonymous_8)",
+          "line": 35
+        },
+        {
+          "name": "(anonymous_11)",
+          "line": 70
+        }
+      ]
+    },
     "web/follow-export.js": {
       "lines": {
         "total": 88,
@@ -649,81 +1202,310 @@
     },
     "web/main.js": {
       "lines": {
-        "total": 1365,
-        "covered": 1355,
+        "total": 1471,
+        "covered": 1328,
         "skipped": 0,
-        "pct": 99.26
+        "pct": 90.27
       },
       "functions": {
-        "total": 431,
-        "covered": 421,
+        "total": 450,
+        "covered": 416,
         "skipped": 0,
-        "pct": 97.67
+        "pct": 92.44
       },
       "statements": {
-        "total": 2483,
-        "covered": 2330,
+        "total": 2636,
+        "covered": 2277,
         "skipped": 0,
-        "pct": 93.83
+        "pct": 86.38
       },
       "branches": {
-        "total": 1453,
-        "covered": 1241,
+        "total": 1565,
+        "covered": 1212,
         "skipped": 0,
-        "pct": 85.4
+        "pct": 77.44
       },
       "uncoveredLines": [
-        249,
-        699,
-        743,
-        744,
-        745,
-        1889,
-        1890,
-        1891,
-        1892,
-        1915
+        250,
+        650,
+        651,
+        652,
+        657,
+        658,
+        659,
+        660,
+        661,
+        662,
+        664,
+        665,
+        666,
+        667,
+        692,
+        693,
+        694,
+        695,
+        696,
+        697,
+        698,
+        700,
+        702,
+        703,
+        704,
+        705,
+        706,
+        707,
+        709,
+        710,
+        711,
+        712,
+        713,
+        715,
+        716,
+        717,
+        720,
+        721,
+        722,
+        727,
+        728,
+        729,
+        730,
+        732,
+        733,
+        734,
+        735,
+        737,
+        738,
+        739,
+        740,
+        741,
+        742,
+        751,
+        752,
+        753,
+        754,
+        755,
+        757,
+        759,
+        760,
+        761,
+        762,
+        763,
+        764,
+        765,
+        766,
+        767,
+        768,
+        769,
+        770,
+        771,
+        772,
+        773,
+        774,
+        775,
+        778,
+        780,
+        781,
+        783,
+        784,
+        785,
+        786,
+        787,
+        788,
+        789,
+        794,
+        796,
+        797,
+        800,
+        802,
+        803,
+        804,
+        806,
+        808,
+        817,
+        819,
+        821,
+        822,
+        823,
+        825,
+        826,
+        827,
+        828,
+        830,
+        831,
+        832,
+        833,
+        835,
+        836,
+        837,
+        838,
+        839,
+        840,
+        844,
+        881,
+        882,
+        883,
+        974,
+        977,
+        978,
+        982,
+        983,
+        987,
+        988,
+        990,
+        991,
+        996,
+        997,
+        998,
+        999,
+        1019,
+        1020,
+        1021,
+        1022,
+        1025,
+        1027,
+        1028,
+        2051,
+        2052,
+        2053,
+        2054,
+        2077
       ],
       "uncoveredFunctions": [
         {
           "name": "(anonymous_23)",
-          "line": 153
+          "line": 154
         },
         {
           "name": "(anonymous_31)",
-          "line": 287
+          "line": 288
         },
         {
           "name": "(anonymous_69)",
-          "line": 499
+          "line": 500
         },
         {
           "name": "(anonymous_92)",
-          "line": 613
+          "line": 614
         },
         {
-          "name": "(anonymous_143)",
-          "line": 932
+          "name": "(anonymous_100)",
+          "line": 657
         },
         {
-          "name": "(anonymous_145)",
-          "line": 936
+          "name": "(anonymous_101)",
+          "line": 658
+        },
+        {
+          "name": "(anonymous_102)",
+          "line": 664
+        },
+        {
+          "name": "(anonymous_109)",
+          "line": 692
+        },
+        {
+          "name": "(anonymous_110)",
+          "line": 693
+        },
+        {
+          "name": "(anonymous_111)",
+          "line": 699
+        },
+        {
+          "name": "(anonymous_112)",
+          "line": 702
+        },
+        {
+          "name": "(anonymous_113)",
+          "line": 709
+        },
+        {
+          "name": "(anonymous_114)",
+          "line": 710
+        },
+        {
+          "name": "(anonymous_115)",
+          "line": 720
+        },
+        {
+          "name": "(anonymous_117)",
+          "line": 806
+        },
+        {
+          "name": "(anonymous_118)",
+          "line": 815
+        },
+        {
+          "name": "(anonymous_119)",
+          "line": 819
+        },
+        {
+          "name": "(anonymous_120)",
+          "line": 821
+        },
+        {
+          "name": "(anonymous_121)",
+          "line": 825
+        },
+        {
+          "name": "(anonymous_122)",
+          "line": 832
+        },
+        {
+          "name": "(anonymous_123)",
+          "line": 833
+        },
+        {
+          "name": "(anonymous_124)",
+          "line": 836
+        },
+        {
+          "name": "(anonymous_125)",
+          "line": 837
+        },
+        {
+          "name": "(anonymous_126)",
+          "line": 838
+        },
+        {
+          "name": "(anonymous_127)",
+          "line": 839
         },
         {
           "name": "(anonymous_146)",
-          "line": 937
+          "line": 980
         },
         {
-          "name": "(anonymous_394)",
-          "line": 1806
+          "name": "(anonymous_150)",
+          "line": 1022
         },
         {
-          "name": "(anonymous_423)",
-          "line": 1889
+          "name": "(anonymous_154)",
+          "line": 1070
         },
         {
-          "name": "(anonymous_428)",
-          "line": 1915
+          "name": "(anonymous_162)",
+          "line": 1094
+        },
+        {
+          "name": "(anonymous_164)",
+          "line": 1098
+        },
+        {
+          "name": "(anonymous_165)",
+          "line": 1099
+        },
+        {
+          "name": "(anonymous_413)",
+          "line": 1968
+        },
+        {
+          "name": "(anonymous_442)",
+          "line": 2051
+        },
+        {
+          "name": "(anonymous_447)",
+          "line": 2077
         }
       ]
     },
@@ -856,6 +1638,127 @@
         "pct": 95.65
       },
       "uncoveredLines": [],
+      "uncoveredFunctions": []
+    },
+    "web/pts-audio.js": {
+      "lines": {
+        "total": 28,
+        "covered": 26,
+        "skipped": 0,
+        "pct": 92.85
+      },
+      "functions": {
+        "total": 8,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 100
+      },
+      "statements": {
+        "total": 43,
+        "covered": 39,
+        "skipped": 0,
+        "pct": 90.69
+      },
+      "branches": {
+        "total": 29,
+        "covered": 25,
+        "skipped": 0,
+        "pct": 86.2
+      },
+      "uncoveredLines": [
+        5,
+        16
+      ],
+      "uncoveredFunctions": []
+    },
+    "web/pts-input.js": {
+      "lines": {
+        "total": 57,
+        "covered": 57,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 4,
+        "covered": 4,
+        "skipped": 0,
+        "pct": 100
+      },
+      "statements": {
+        "total": 112,
+        "covered": 92,
+        "skipped": 0,
+        "pct": 82.14
+      },
+      "branches": {
+        "total": 111,
+        "covered": 85,
+        "skipped": 0,
+        "pct": 76.57
+      },
+      "uncoveredLines": [],
+      "uncoveredFunctions": []
+    },
+    "web/pts-lifecycle.js": {
+      "lines": {
+        "total": 9,
+        "covered": 9,
+        "skipped": 0,
+        "pct": 100
+      },
+      "functions": {
+        "total": 3,
+        "covered": 3,
+        "skipped": 0,
+        "pct": 100
+      },
+      "statements": {
+        "total": 18,
+        "covered": 18,
+        "skipped": 0,
+        "pct": 100
+      },
+      "branches": {
+        "total": 2,
+        "covered": 2,
+        "skipped": 0,
+        "pct": 100
+      },
+      "uncoveredLines": [],
+      "uncoveredFunctions": []
+    },
+    "web/pts-plan.js": {
+      "lines": {
+        "total": 22,
+        "covered": 17,
+        "skipped": 0,
+        "pct": 77.27
+      },
+      "functions": {
+        "total": 5,
+        "covered": 5,
+        "skipped": 0,
+        "pct": 100
+      },
+      "statements": {
+        "total": 28,
+        "covered": 22,
+        "skipped": 0,
+        "pct": 78.57
+      },
+      "branches": {
+        "total": 32,
+        "covered": 16,
+        "skipped": 0,
+        "pct": 50
+      },
+      "uncoveredLines": [
+        26,
+        27,
+        28,
+        30,
+        31
+      ],
       "uncoveredFunctions": []
     },
     "web/recorder.js": {
