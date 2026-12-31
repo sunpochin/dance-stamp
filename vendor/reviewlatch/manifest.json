@@ -1,23 +1,21 @@
 {
   "repository": "https://github.com/sunpochin/reviewlatch",
-  "commit": "a35538452662d5e4e7f8645775c78c9208934403",
-  "version": "0.2.0",
+  "commit": "1df4ae82f796b7f38f7981369c1dcc6bc97da41b",
+  "version": "0.3.0",
   "files": {
     "LICENSE": "c9fbb67b1786fe95dad71460d775a7cb33821e7fb4d6e593dbd0f3e7ba03e31a",
-    "NOTICE.md": "12ec804cc17d03abf6d197ce0e47812a48c0eba67f84577581845df1329bda39",
-    "package.json": "7b29f3bb40113f4c0a7406a0af4b04bb4ef0650d802429bc11a4fc3f48dd1c9a",
-    "src/checks.ts": "87b917ef17ce41d269f8c23e96ad44f6772e8b169a975d35445e277b4bc2594e",
-    "src/cli.ts": "81088b867bede68c197ab266982a9052dac02d61774b2bf8c161485cb0545098",
-    "src/delivery.ts": "d068dcc7541698f8502384c42bf93d50853b31d2268140a35b890c8f2b7dd157",
-    "src/gate.ts": "fe406e04cd8e84478c0ead751946fb1880d12bcb3e5a2d6ad1b457e508ae6046",
-    "src/github.ts": "fe8ca932198616dfa6646dd2861ac90eaf4a9f523f997d9a0548f5d3745784b6",
-    "src/i18n.ts": "1920081dc7a2ce7ec5241e5cf06abc23e17a99124cf9d06b35bd99ca51617667",
-    "src/index.ts": "ccc47824d5a4e86b9df795b829a2c6ac081b656a87755e779cf3199faf664813",
-    "src/model.ts": "1f26765c93d5e92f38503b06bfd7f7f95c3561d7e103cb70ec19017a60e03ffb",
-    "src/policy.ts": "3f08b1d76a40c763c79df5293ce8cc044c386a7279cde03f3e5292548e80780f",
-    "src/readiness.ts": "917a6c72197ccd24667ffb070aeee427396f5713bb05ea8aacc71780aaf4725a",
-    "src/review-loop.ts": "42292cc35951a08e09f2cf7be6bc2eee5cd2026856f1ac10f025f7afcf832401",
-    "src/review-post.ts": "9422b1b29bb8bfc65ecb7fc9b3a01fbbf7c6945373e01d5254233b68465bc1aa",
-    "src/threads-write.ts": "cad9577abb505748d95afbfc5f42ef825fccee6543bcecf005178641687a9660"
+    "NOTICE.md": "f2cdb571752addaaad986af6976121c8637ad022623a9df2713c139595f80020",
+    "package.json": "973adfe95d1a0d7f1ec73f07d2c60346c02cac7b77ffa8c4d97c0904db9a19f3",
+    "src/bin.ts": "325d97fa793a45c9c7a6184307fdeac6b7d534d1944fecc0cc175baefbf22436",
+    "src/checks.ts": "3658ef92940c0f3aac8d5183f65b1714490a60f04f9c1f2d4951c720403ac287",
+    "src/cli.ts": "014a28844a20fa3801abece3093650b805dd976b5595cf06b002cde3a140d5ae",
+    "src/gate.ts": "1de9b6df21787cc871c131ab164cea9c4abfe4390dbf5e4050bf846beb9c67d1",
+    "src/github.ts": "8565a12db2f9a4a151f651d069bd7e060b01e091ecd99be8338a1ac3a0878132",
+    "src/history.ts": "ef34edcdf623d5eb8fb422af81d937eb1693253010b9808d04fbc61af10818c5",
+    "src/index.ts": "d08ffc58bcf61964f0c35548504dda8db6adb24f11194a085c8bcba4498f6829",
+    "src/messages.ts": "a185c9483429b4a7585d2a4657edd49c02a2260aeeccc1e65edcd187c0a77565",
+    "src/model.ts": "ad8db84561ce93a13099ea72c1ff0110349e4e15812e73639a9959d408566ebe",
+    "src/policy.ts": "c02b32423dcddcfb98794936131c82d8eabe60225cca0060f7baf8492e3c1b6f",
+    "src/readiness.ts": "f0f218a97c918aa58294ada54406cd9ff13dad4f8befc8f2907029fe411ac138"
   }
 }
