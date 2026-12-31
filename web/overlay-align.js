@@ -138,11 +138,13 @@ export function selectPrimaryPersonBox(boxes, options = {}) {
     return { box: null, confident: false, reason: 'too-small', count: valid.length };
   }
   if (valid.length >= 2) {
-    const second = valid[1];
-    const areaRatio = (largest.width * largest.height) / (second.width * second.height);
-    const heightRatio = largest.height / second.height;
-    // 背景旁人明顯較小時仍鎖定前景主舞者；體型相近時交還使用者框選跟隨或手動微調。
-    if (areaRatio < dominantAreaRatio || heightRatio < dominantHeightRatio) {
+    const largestArea = largest.width * largest.height;
+    // 背景旁人明顯較小時仍鎖定前景主舞者；所有其餘有效候選框都須同時通過面積與高度門檻，避免高瘦第三人漏檢。
+    const ambiguous = valid.slice(1).some(candidate => (
+      largestArea / (candidate.width * candidate.height) < dominantAreaRatio
+      || largest.height / candidate.height < dominantHeightRatio
+    ));
+    if (ambiguous) {
       return { box: null, confident: false, reason: 'multiple-people', count: valid.length };
     }
     return { box: largest, confident: true, reason: 'dominant', count: valid.length };

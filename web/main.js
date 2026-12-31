@@ -1117,6 +1117,12 @@ $('overlay-auto-align').addEventListener('click', () => operation(async signal =
   following.assertCoverage();
   // operation() 的 stopPractice() 只會暫停老師；略過 align() 前先停住兩支影片，避免自拍仍往前播放。
   reference.pause(); self.pause();
+  // 原生跳轉進行中時 currentTime 可能已回報目標秒數；先等既有 seeked 完成再檢查 50ms 偏差，避免略過等待而混用舊影格。
+  await Promise.all([
+    reference.seeking ? mediaAction(reference, 'seeked', () => {}, signal) : Promise.resolve(),
+    self.seeking ? mediaAction(self, 'seeked', () => {}, signal) : Promise.resolve(),
+  ]);
+  abortIfNeeded(signal);
   const targetMs = Math.max(0, Math.min(range.durationMs, Number($('scrub').value) * 1000));
   const expected = positions(value, targetMs);
   if (Math.abs(reference.currentTime * 1000 - expected.referenceMs) > 50 || Math.abs(self.currentTime * 1000 - expected.selfMs) > 50) {
@@ -2828,6 +2834,8 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
   // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 為 0 與對齊起點一致。
   $('offset').value = (res.offsetMs / 1000).toFixed(3);
   $('scrub').value = '0';
+  // 音軌自動對齊會改變時間配對並重設進度，同步清除先前的疊影對齊摘要避免顯示過期結果。
+  $('overlay-auto-align-status').textContent = '';
   lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
   diagnostics.autoSync = {
     confident: true,

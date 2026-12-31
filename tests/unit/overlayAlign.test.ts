@@ -1,5 +1,6 @@
 /* 檔案用途：驗證疊影等高自動對齊的閉式幾何、drawLayer 投影精度、多人誠實拒絕與 Worker 資源釋放。所在層：純合成單元測試。主要關聯：web/overlay-align.js、web/overlay-align-ui.js、web/comparison-renderer.js。 */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { drawLayer, type Frame } from '../../web/comparison-renderer.js';
 import {
   alignDetectedOverlay,
@@ -187,6 +188,24 @@ describe('web/overlay-align.js 純函式閉式對齊與信度守門', () => {
     expect(ambiguous.confident).toBe(false);
     expect(ambiguous.reason).toBe('multiple-people');
 
+    // 三人情境：第二大框雖明顯較小，但第三個窄高候選框與主舞者身高接近，仍須誠實拒絕。
+    const tallThird: Box = { x: 0.72, y: 0.14, width: 0.15, height: 0.75 };
+    const mediumSecond: Box = { x: 0.5, y: 0.45, width: 0.4, height: 0.4 };
+    const wideLead: Box = { x: 0.05, y: 0.1, width: 0.4, height: 0.8 };
+    expect(selectPrimaryPersonBox([wideLead, mediumSecond, tallThird])).toEqual({
+      box: null,
+      confident: false,
+      reason: 'multiple-people',
+      count: 3,
+    });
+    const smallThird: Box = { x: 0.8, y: 0.5, width: 0.1, height: 0.3 };
+    expect(selectPrimaryPersonBox([wideLead, mediumSecond, smallThird])).toEqual({
+      box: wideLead,
+      confident: true,
+      reason: 'dominant',
+      count: 3,
+    });
+
     expect(selectPrimaryPersonBox([]).reason).toBe('no-person');
     expect(selectPrimaryPersonBox([{ x: 0.4, y: 0.4, width: 0.04, height: 0.05 }]).reason).toBe('too-small');
     expect(selectPrimaryPersonBox([{ x: Number.NaN, y: 0.1, width: 0.2, height: 0.6 }]).reason).toBe('invalid');
@@ -370,5 +389,142 @@ describe('web/overlay-align-ui.js Worker 生命週期與取消保護', () => {
     expect(workers.length).toBe(0);
     expect(bitmaps.length).toBe(1);
     expect(bitmaps[0].closed).toBe(true);
+  });
+});
+
+function extractMainClickHandler(mainSource: string, id: string): string {
+  const marker = `$('${id}').addEventListener('click', () => operation(async signal => {`;
+  const start = mainSource.indexOf(marker);
+  if (start === -1) throw new Error(`找不到 #${id} click handler`);
+  const end = mainSource.indexOf('\n}));', start);
+  if (end === -1) throw new Error(`找不到 #${id} click handler 結尾`);
+  return mainSource.slice(start + `$('${id}').addEventListener('click', () => operation(`.length, end + 2);
+}
+
+describe('web/main.js 疊影自動對齊 handler 回歸保護', () => {
+  const mainSource = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8');
+
+  test('currentTime 已符合目標但 seeking 仍為 true 時，必須先等 seeked 完成才擷取畫面', async () => {
+    const handlerSource = extractMainClickHandler(mainSource, 'overlay-auto-align');
+    const elements: Record<string, { value: string; textContent: string }> = {
+      scrub: { value: '1', textContent: '' },
+      'overlay-auto-align-status': { value: '', textContent: '' },
+      'overlay-self-scale': { value: '100', textContent: '' },
+      'overlay-self-scale-value': { value: '', textContent: '100%' },
+      'overlay-self-x': { value: '0', textContent: '' },
+      'overlay-self-x-value': { value: '', textContent: '0%' },
+      'overlay-self-y': { value: '0', textContent: '' },
+      'overlay-self-y-value': { value: '', textContent: '0%' },
+    };
+    const makeVideo = () => ({
+      currentTime: 1,
+      seeking: true,
+      readyState: 2,
+      videoWidth: 640,
+      videoHeight: 360,
+      pause() {},
+    });
+    const reference = makeVideo();
+    const self = makeVideo();
+    const pendingResolvers: Array<() => void> = [];
+    let detectCalls = 0;
+    let alignCalls = 0;
+
+    const run = new Function(
+      'deps',
+      `const { $, urls, recipe, comparison, overlayPresentation, following, reference, self, mediaAction, abortIfNeeded, positions, align, status, frameCrop, overlay, detectOverlayPeople, alignDetectedOverlay, formatAutoAlignFailure, overlayAlignmentToSliderValues, drawOverlay, updateIntersection } = deps;
+       return (${handlerSource});`,
+    )({
+      $: (id: string) => elements[id],
+      urls: new Map([['reference', 'blob:ref'], ['self', 'blob:self']]),
+      recipe: () => ({ referenceMirror: false, selfMirror: false }),
+      comparison: () => ({ durationMs: 4000 }),
+      overlayPresentation: () => ({ reference: { scale: 1, x: 0, y: 0 } }),
+      following: { assertCoverage() {}, track: () => null },
+      reference,
+      self,
+      mediaAction: (video: typeof reference, eventName: string) => {
+        expect(eventName).toBe('seeked');
+        return new Promise<void>(resolve => {
+          pendingResolvers.push(() => { video.seeking = false; resolve(); });
+        });
+      },
+      abortIfNeeded: () => {},
+      positions: () => ({ referenceMs: 1000, selfMs: 1000 }),
+      align: async () => { alignCalls += 1; },
+      status: () => {},
+      frameCrop: (width: number, height: number) => ({ x: 0, y: 0, width, height }),
+      overlay: { width: 640, height: 360, hidden: false },
+      detectOverlayPeople: async () => {
+        detectCalls += 1;
+        return {
+          reference: [{ x: 0.3, y: 0.1, width: 0.25, height: 0.8 }],
+          self: [{ x: 0.3, y: 0.1, width: 0.25, height: 0.8 }],
+        };
+      },
+      alignDetectedOverlay,
+      formatAutoAlignFailure,
+      overlayAlignmentToSliderValues,
+      drawOverlay: () => {},
+      updateIntersection: () => {},
+    }) as (signal: AbortSignal) => Promise<void>;
+
+    const promise = run(new AbortController().signal);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(pendingResolvers.length).toBe(2);
+    expect(detectCalls).toBe(0);
+    expect(alignCalls).toBe(0);
+
+    for (const resolve of pendingResolvers) resolve();
+    await promise;
+    expect(detectCalls).toBe(1);
+    expect(alignCalls).toBe(0);
+  });
+
+  test('音軌自動對齊成功更新 offset 與重設 scrub 時，會清除先前疊影對齊摘要', async () => {
+    const handlerSource = extractMainClickHandler(mainSource, 'auto-sync');
+    const elements: Record<string, { value: string; textContent: string }> = {
+      offset: { value: '0.000', textContent: '' },
+      scrub: { value: '2.5', textContent: '' },
+      'auto-sync-status': { value: '', textContent: '' },
+      'overlay-auto-align-status': { value: '', textContent: '已依目前畫面自動等高對齊：舊摘要' },
+    };
+    const run = new Function(
+      'deps',
+      `const { $, currentReferenceFile, takeBlob, activeTakeId, recipe, clearAutoSyncUndo, status, autoSyncAudio, self, diagnostics, refusalMessage, comparison, align, saveCurrentRecipe, updateIntersection, updateSourceTimelines } = deps;
+       let lastAutoSyncUndo = null;
+       return (${handlerSource});`,
+    )({
+      $: (id: string) => elements[id],
+      currentReferenceFile: {},
+      takeBlob: {},
+      activeTakeId: 'take-1',
+      recipe: (patch?: Record<string, unknown>) => ({ offsetMs: 0, ...patch }),
+      clearAutoSyncUndo: () => {},
+      status: () => {},
+      autoSyncAudio: async () => ({
+        confident: true,
+        offsetMs: 420,
+        correlation: 0.91,
+        psr: 8,
+        peakRatio: 2.1,
+        overlapMs: 5000,
+        rate: 1,
+        diagnostics: { ownerElapsedMs: 120 },
+      }),
+      self: { currentTime: 0 },
+      diagnostics: {},
+      refusalMessage: () => 'refused',
+      comparison: () => ({ durationMs: 5000 }),
+      align: async () => {},
+      saveCurrentRecipe: async () => {},
+      updateIntersection: () => {},
+      updateSourceTimelines: () => {},
+    }) as (signal: AbortSignal) => Promise<void>;
+
+    await run(new AbortController().signal);
+    expect(elements.offset.value).toBe('0.420');
+    expect(elements.scrub.value).toBe('0');
+    expect(elements['overlay-auto-align-status'].textContent).toBe('');
   });
 });
