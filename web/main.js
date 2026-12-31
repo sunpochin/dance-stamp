@@ -67,7 +67,11 @@ const following = createFollowUI({ reference, self }, {
 });
 const diffHotspots = createDiffHotspotsUI({
   videos: { reference, self },
-  sources: comparisonSources,
+  // 動態輪廓取樣必須兩側皆用全畫面（track: null），避免只有一側開啟人物跟隨時把裁切位移誤判成動作差異；成對軌跡模式仍由 track() 提供。
+  sources: () => ({
+    reference: { frame: videoFrame(reference), track: null },
+    self: { frame: videoFrame(self), track: null },
+  }),
   recipe,
   track: side => following.track(side),
   canAnalyze: () => !$('export').disabled,

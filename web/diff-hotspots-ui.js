@@ -13,6 +13,7 @@ import { comparison, positions } from './timeline.js';
 
 const GRID_SIZE = 24;
 const MAX_PROFILE_SAMPLES = 120;
+const FRAME_WAIT_FALLBACK_MS = 400;
 const KIND_LABELS = /** @type {const} */ ({
   timing_lag: '時間差',
   limb_angle: '肢體角度',
@@ -20,6 +21,65 @@ const KIND_LABELS = /** @type {const} */ ({
   motion_energy: '動作幅度',
   lateral_shift: '左右偏移',
 });
+
+/**
+ * 定位並有限度等待新解碼影格：seeked 後若尾段仍落在同一影格，於短逾時後退回繼續取樣，避免整段分析逾時失敗。
+ * @param {HTMLVideoElement} video
+ * @param {number} seconds
+ * @param {AbortSignal} signal
+ */
+async function seekSampleFrame(video, seconds, signal) {
+  signal.throwIfAborted();
+  // 暫停中的影片若已停在同一位置，直接回傳以避免等待永遠不會送達的新影格通知。
+  if (Math.abs(video.currentTime - seconds) < 0.001 && video.readyState >= 2) return;
+  if (typeof video.requestVideoFrameCallback !== 'function') {
+    await seek(video, seconds, signal, false);
+    return;
+  }
+  let settled = false;
+  /** @type {number | undefined} */
+  let frameId;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let fallbackTimer;
+  /** @type {() => void} */
+  let resolveFrame = () => {};
+  /** @type {(reason?: unknown) => void} */
+  let rejectFrame = () => {};
+  const framePromise = new Promise((resolve, reject) => {
+    resolveFrame = () => {
+      if (settled) return;
+      settled = true;
+      resolve(undefined);
+    };
+    rejectFrame = reason => {
+      if (settled) return;
+      settled = true;
+      reject(reason);
+    };
+  });
+  const onAbort = () => rejectFrame(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  // 訂閱必須先於 seek；seeked 只代表播放位置完成，不能保證 Canvas 已讀到新解碼影格。
+  try {
+    frameId = video.requestVideoFrameCallback(() => resolveFrame());
+  } catch {
+    resolveFrame();
+  }
+  try {
+    await seek(video, seconds, signal, false);
+    signal.throwIfAborted();
+    if (!settled) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      fallbackTimer = setTimeout(() => resolveFrame(), FRAME_WAIT_FALLBACK_MS);
+      await framePromise;
+    }
+  } finally {
+    if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+    signal.removeEventListener('abort', onAbort);
+    if (frameId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
+      try { video.cancelVideoFrameCallback(frameId); } catch { /* 已觸發或影片卸載時忽略。 */ }
+    }
+  }
+}
 
 /**
  * @param {HTMLCanvasElement} probeCanvas
@@ -230,8 +290,8 @@ export function createDiffHotspotsUI(options) {
         const elapsedMs = sampleTimes[i];
         const pos = positions(value, elapsedMs);
         await Promise.all([
-          seek(options.videos.reference, pos.referenceMs / 1000, signal, false),
-          seek(options.videos.self, pos.selfMs / 1000, signal, false),
+          seekSampleFrame(options.videos.reference, pos.referenceMs / 1000, signal),
+          seekSampleFrame(options.videos.self, pos.selfMs / 1000, signal),
         ]);
         const currentSources = options.sources();
         const refLuma = sampleLumaGrid(probeCanvas, probeContext, currentSources.reference, value.referenceMirror);

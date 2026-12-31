@@ -528,6 +528,15 @@ describe('Top-3 客觀動作差異熱點核心', () => {
     const uiWithoutDisclaimers = uiSource.replaceAll('不打分數', '');
     expect(uiWithoutDisclaimers).not.toMatch(FORBIDDEN_WORD_PATTERN);
     expect(uiSource).not.toContain('innerHTML');
+    // 單側啟用人物跟隨時，輪廓取樣必須兩側皆使用全畫面（track: null），避免單側裁切製造假性幅度差異。
+    const mainSource = readFileSync(resolve(root, 'web/main.js'), 'utf8');
+    const wiring = mainSource.match(/createDiffHotspotsUI\(\{[\s\S]*?recipe,/)?.[0] ?? '';
+    expect(wiring).toContain('reference: { frame: videoFrame(reference), track: null }');
+    expect(wiring).toContain('self: { frame: videoFrame(self), track: null }');
+    // 動態輪廓取樣須有限度等待新影格，並於已在目標位置時提早返回。
+    expect(uiSource).toContain('seekSampleFrame');
+    expect(uiSource).toContain('requestVideoFrameCallback');
+    expect(uiSource).toContain('FRAME_WAIT_FALLBACK_MS');
     const coreSource = readFileSync(resolve(root, 'web/diff-hotspots.js'), 'utf8');
     const coreWithoutComments = coreSource.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
     expect(coreWithoutComments).not.toMatch(FORBIDDEN_WORD_PATTERN);
