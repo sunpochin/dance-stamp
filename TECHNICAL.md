@@ -1,6 +1,10 @@
 <!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
 # 技術設計與決策
 
+**拍點相位平移與倍速／半速純輔助函式（[#323](https://github.com/sunpochin/dance-stamp/issues/323)）**：白話說，舞者在替 Salsa 或 Bachata 影片抓拍子時，常不小心把第 5 拍當成第 1 拍，或是快歌只踩到重拍算出半速 95 BPM。現在 `web/beats.js` 補上了「把第一拍往前後搬幾拍（像 +4 拍讓原本第 5 拍變第 1 拍）」和「把速度 ×2 或 ÷2（超出 20–300 合法範圍就誠實拒絕回傳 `null`，不硬夾成錯的節奏）」兩個純計算積木，未來接上按鈕就能一鍵修正。
+
+技術決策與取捨：（1）在 [beats.js](web/beats.js) 新增 `shiftBeatGridPhase(grid, beatOffset, durationMs?)` 與 `scaleBeatGridBpm(grid, factor)`，沿用 `validateBeatGrid` 檢查且皆採不可變回傳（immutable return），並於 [beats.test.ts](tests/unit/beats.test.ts) 以合成測試覆蓋；（2）負向相位偏移（例如 `firstBeatMs = 500, beatOffset = -4`）選擇以完整 **8 拍週期（`8 * 60000 / bpm`）** 向後正規化至 `>= 0`（並以 `1e-9` 容差避免整除負倍數因浮點誤差多加一組 8 拍），排除單拍週期正規化，確保 `beatPosition()` 的八拍樂句相位（`1↔5` 對調）維持一致；（3）提供 `durationMs` 且最小合法第一拍 `>= durationMs`、或 `scaleBeatGridBpm` 乘積超出 `20..300` BPM（保留兩位小數並於四捨五入前以容差檢查邊界）時採 fail-closed 回傳 `null`，排除靜默夾限；本票依範圍界定不修改 `web/main.js`、`web/index.html` 或 `docs/DATA_FORMAT.md`，僅執行單元／靜態驗證，真機與 UI 未變動。
+
 **AI 開票標題增列建議實作模型與推理強度指引（[#324](https://github.com/sunpochin/dance-stamp/issues/324)，2026-12-29）**：白話說，以前看 AI 開的待辦單只知道「誰幫忙寫的」，不知道「這件事需要多聰明、花多少腦力去做」；現在在標題多貼一張建議小貼紙（像文件改動標 `flash / low`、影音同步標 `pro / high`、要真機拿手機測標 `人工 / 真機`），就能把簡單的事交給快又省的小幫手、把難題留給高階模型或真人，省下額度也不會派錯人。
 
 技術決策：於根憲法 [AGENTS.md](AGENTS.md) 第 5 節與 [工作流程](docs/agents/workflow.md#issue-標題與開票-ai) 增訂 `[AI: 廠商 / 模型] [建議: <模型層級> / <推理強度>] <原有優先級與摘要>` 標準格式，將「開票身分（`[AI: ...]`）」與「建議執行層級（`[建議: ...]`）」明確分離，使規劃／開票模型不必與後續實作模型綁定，進而節省高階模型額度並降低錯層派工（過度配額浪費或能力不足導致重試）的風險。排除三個替代方案：（1）直接硬綁特定廠商模型版本號（如寫死特定版次）——模型代際更新頻繁，寫死版本號會讓歷史與現行建議快速過時，改採 `flash`／`pro` 搭配 `low`／`medium`／`high` 抽象能力分級可跨代沿用；（2）只由審查或接手者自行口頭判斷——缺乏標題級一致訊號，難以在議題清單快速分流平行派工；（3）回溯批量改寫既有歷史 issue 標題——徒增噪音且與舊紀錄脫節，改為僅適用於新開票或主動整理之 AI 票券。本輪純屬規範與文件更新，不變動產品程式、測試、harness 或 CI 設定，亦未觸及真機驗證。
