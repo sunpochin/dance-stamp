@@ -105,6 +105,15 @@ export interface Elements {
   "copy-self": HTMLButtonElement;
   "reference-download": HTMLAnchorElement;
   "audio-status": HTMLParagraphElement;
+  "audio-monitor-section": HTMLElement;
+  "audio-monitor-controls": HTMLFieldSetElement;
+  "monitor-mode": HTMLSelectElement;
+  "monitor-blend-controls": HTMLDivElement;
+  "monitor-ref-gain": HTMLInputElement;
+  "monitor-ref-gain-value": HTMLOutputElement;
+  "monitor-self-gain": HTMLInputElement;
+  "monitor-self-gain-value": HTMLOutputElement;
+  "monitor-status": HTMLParagraphElement;
   "offset-controls": HTMLFieldSetElement;
   "library-panel": HTMLElement;
   "storage-status": HTMLParagraphElement;
@@ -218,6 +227,15 @@ export interface Elements {
   "share": HTMLButtonElement;
   "output": HTMLVideoElement;
   "output-status": HTMLParagraphElement;
+  "contact-sheet-section": HTMLElement;
+  "contact-sheet-controls": HTMLFieldSetElement;
+  "contact-sheet-mode": HTMLSelectElement;
+  "contact-sheet-layout": HTMLSelectElement;
+  "contact-sheet-eight": HTMLSelectElement;
+  "contact-sheet-export": HTMLButtonElement;
+  "contact-sheet-download": HTMLAnchorElement;
+  "contact-sheet-status": HTMLParagraphElement;
+  "contact-sheet-preview": HTMLImageElement;
   "diagnostics": HTMLPreElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
