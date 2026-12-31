@@ -1169,6 +1169,15 @@ function extractJsStringLiterals(content: string): string[] {
       const closedArrowBlock = popped?.type === 'brace' && Boolean(popped.isArrowBlockBody)
       resetPendingStatementFlags()
       if (closedArrowBlock) {
+        // 區塊體箭頭函式結束時，若同層外圍尚有未隔著未配對三元 `?` 的簡潔箭頭（如 `x => y => {}`、
+        // `x => cond ? () => {} : () => {}`），須一併結束，避免殘留項目在後續 ASI 換行後遮蔽外層作用域。
+        const depthAfterPop = openers.length
+        const ternaryDepth = getTernaryDepth()
+        while (conciseArrowStack.length > 0) {
+          const topConcise = conciseArrowStack[conciseArrowStack.length - 1]
+          if (topConcise.openerLen !== depthAfterPop || ternaryDepth > topConcise.startTernaryDepth) break
+          conciseArrowStack.pop()
+        }
         asiOnNewline = true
         justClosedArrowBlock = true
       }
