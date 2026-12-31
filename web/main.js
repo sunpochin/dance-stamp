@@ -820,6 +820,8 @@ $('overlay-auto-align').addEventListener('click', () => operation(async signal =
   const value = recipe(), range = comparison(value), presentation = overlayPresentation();
   // 先驗證人物跟隨範圍覆蓋並對齊共同時間線，避免拿過期邊界裁切框或未配對影格覆寫手動滑桿。
   following.assertCoverage();
+  // operation() 的 stopPractice() 只會暫停老師；略過 align() 前先停住兩支影片，避免自拍仍往前播放。
+  reference.pause(); self.pause();
   const targetMs = Math.max(0, Math.min(range.durationMs, Number($('scrub').value) * 1000));
   const expected = positions(value, targetMs);
   if (Math.abs(reference.currentTime * 1000 - expected.referenceMs) > 50 || Math.abs(self.currentTime * 1000 - expected.selfMs) > 50) {
@@ -1899,7 +1901,8 @@ reference.addEventListener('ended', async () => {
 function changeComparison(change) {
   if (storageUnconfirmed()) { showStorageRecovery(); return; }
   if (active || pendingTakeId) return;
-  change(); $('scrub').value = '0'; updateIntersection();
+  // 按鈕程式化改值不會觸發 DOM change 事件，這裡一併清除過期的自動對齊摘要。
+  change(); $('scrub').value = '0'; $('overlay-auto-align-status').textContent = ''; updateIntersection();
   if (!activeTakeId) return;
   let value;
   try { value = recipe(); } catch { return; }
