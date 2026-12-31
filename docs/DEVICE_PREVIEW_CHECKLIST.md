@@ -10,11 +10,11 @@
 - 對應議題：`#3`（Web 邊播邊錄與成檔 gate）、`#14`（易用性、觸控／安全區／讀屏與真機驗收）、`#15`（免費 HTTPS 預覽部署核對）與 `#286`（iPhone MOV／AAC 音訊相容與 EdgiOS 辨識）。
 - 同步／品質／保存數值一律引用 [RECORD_COMPARE.md](RECORD_COMPARE.md) 的 G1–G7，本清單不另訂第二套門檻。
 - 正式五人可用性觀察仍沿用 [WEB_USABILITY_CHECK.md](WEB_USABILITY_CHECK.md)；本清單聚焦預覽網址與真機體檢。
-- **現行精簡預覽版面說明（`data-comparison-only`）**：目前 `web/index.html` 預設啟用 `data-comparison-only` 精簡比較介面，先聚焦「既有雙片比較、個人雲端接續與 `/metronome.html`」；標記 `[data-deferred]` 的面板（`#offline-panel` 離線檢查面板、`#camera-tools` 邊播邊錄、`#share` 本機筆記分享、`#library-panel` 影片庫與 JSON 備份面板）在現行預覽預設隱藏。下方清單已標註 **`[待解除 data-comparison-only 後驗收]`**，測試現行預覽時於回填表填寫「未驗證（現行 data-comparison-only 隱藏）」即可，切勿誤填通過。
+- **現行精簡預覽版面說明（`data-comparison-only`）**：目前 `web/index.html` 預設啟用 `data-comparison-only` 精簡比較介面，先聚焦「既有雙片比較、個人雲端接續與 `/metronome.html`」；標記 `[data-deferred]` 的區塊（`#existing-mode` 練習入口導覽、`#offline-panel` 離線檢查面板、`#camera-tools` 邊播邊錄、`#share` 系統分享 VS、`#library-panel` 影片庫與 `#share-notes` 本機筆記分享／JSON 備份面板）在現行預覽預設隱藏。下方清單已標註 **`[待解除 data-comparison-only 後驗收]`**，測試現行預覽時於回填表填寫「未驗證（現行 data-comparison-only 隱藏）」即可，切勿誤填通過。
 
 ## 0. 電腦前置檢核（約 1 分鐘，不上傳）
 
-1. 在專案目錄執行 `bun run preview:check`，確認全部為 `[PASS]` 且記下輸出的 `版本`（16 碼 SW 指紋）。
+1. 在專案目錄執行 `bun run preview:check`，確認輸出「`預覽部署前檢核通過（版本 ...）`」且無 `[FAIL]` 阻擋項目（非阻擋 `[WARN]` 缺口可如實記錄），並記下輸出的 16 碼 SW 版本指紋。
 2. 如須先在電腦確認靜態預覽，執行 `bun run preview:local`（固定 `http://127.0.0.1:4174/`，檢核通過才開機）。
 3. 確認 Cloudflare 預覽網址對應目標 PR commit，且控制台 **Web Analytics 維持關閉**（避免注入 `cloudflareinsights.com` 腳本）。
 4. 準備合成測試素材（禁止私人課程片或第三方音樂）：
@@ -30,7 +30,7 @@
 - [ ] **MOV／AAC 音訊相容（`#286`）**：選入 iPhone `.mov` 或 MP4 示範片，確認可正常解出音訊且無靜音截斷（涵蓋 `elst` `segment_duration=0`、`mp4a` v1、`alis` `dref`）；若測 `EdgiOS`，確認走 Safari 供聲路徑不漏音。
 - [ ] **既有雙片比較與 VS 匯出（`#10`／`#11`）**：在「比較已有影片」選兩片（無相機權限也能完成），分別測 `0.5×`、`0.75×`、`1×`、正負微調、左右鏡像與疊影；確認僅老師聲音出現一次。
 - [ ] **`[待解除 data-comparison-only 後驗收]` 邊播邊錄與成檔（`#3`／`#9`）**：設 15／30／60 秒（優先測 1×，再補 0.5×／0.75×），開啟前鏡頭（不要求麥克風）完成倒數錄影；停止後確認相機指示燈立即熄滅，匯出單一 VS。
-- [ ] **離站重開與保存能力（G5）**：將匯出的 VS 分別測試存到「檔案」、儲存到「相簿」與系統分享，離開瀏覽器重新開啟核對畫面方向、鏡像、時長與單一音訊。
+- [ ] **離站重開與保存能力（G5）**：將匯出的 VS 分別測試存到「檔案」、儲存到「相簿」與系統分享（`#share` 屬 `[待解除 data-comparison-only 後驗收]`），離開瀏覽器重新開啟核對畫面方向、鏡像、時長與單一音訊。
 - [ ] **中斷與恢復保全**：測匯出中取消、切背景、鎖屏與橫直向旋轉；確認無靜默遺失、舊原片／舊 VS 仍可下載，並另測藍牙耳機（倒數取消與錄影中停止屬 `[待解除 data-comparison-only 後驗收]`）。
 - [ ] **易用性與無障礙（`#14`）**：確認主要按鈕 ≥44×44、直橫向 safe area 與放大文字不遮蔽停止／保存；開啟 VoiceOver 實聽狀態播報。
 - [ ] **`[待解除 data-comparison-only 後驗收]` 備份與還原**：匯出 JSON（不含影片）與原片；於獨立清理後的測試環境（非正式資料）匯入 JSON 並重連影片，確認筆記與配方完整。

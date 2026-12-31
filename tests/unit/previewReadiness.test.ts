@@ -11,6 +11,7 @@ import {
   auditWranglerConfig,
   cspAllowsHost,
   formatPreviewReport,
+  parseCsp,
 } from '../../scripts/previewReadiness'
 import { safeBranchAlias } from '../../scripts/preview-ready'
 import { binaryAssetHashes, notices, pagesHeaders, webFiles } from '../../scripts/web-assets'
@@ -159,8 +160,13 @@ test('CSP 與 _headers 檢核拒絕放寬 script-src、未知 connect-src、分�
   expect(auditCspAndHeaders(widenedImg).errors.some(err => err.includes('img-src'))).toBe(true)
 
   expect(cspAllowsHost(['odml.pa.googleapis.com'], 'https://odml.pa.googleapis.com')).toBe(true)
+  expect(cspAllowsHost(['odml.pa.googleapis.com:443'], 'https://odml.pa.googleapis.com')).toBe(true)
+  expect(cspAllowsHost(['*.googleapis.com:*'], 'https://odml.pa.googleapis.com')).toBe(true)
   expect(cspAllowsHost(['*.googleapis.com'], 'https://odml.pa.googleapis.com')).toBe(true)
   expect(cspAllowsHost(["'self'", 'https://www.googleapis.com'], 'https://odml.pa.googleapis.com')).toBe(false)
+
+  // 重複指引依 W3C 規範首筆生效，不應被後續放寬覆蓋。
+  expect(parseCsp("connect-src 'self'; connect-src 'self' https://tracker.example.net").get('connect-src')).toEqual(["'self'"])
 })
 
 test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄端點放寬都會失敗', () => {
@@ -191,6 +197,15 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
 
   const htmlInlineCssUrl = auditExternalUrls('index.html', '<div style="background:url(https://tracker.example.net/p.png)"></div>', ["'self'"])
   expect(htmlInlineCssUrl.errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+
+  const unquotedProtoScript = auditExternalUrls('index.html', '<script src=//cdn.example.net/x.js></script>', ["'self'"])
+  expect(unquotedProtoScript.errors.some(err => err.includes('外部 script'))).toBe(true)
+
+  const protoSrcset = auditExternalUrls('index.html', '<img srcset="//cdn.example.net/a.png 2x">', ["'self'"])
+  expect(protoSrcset.errors.some(err => err.includes('外部資源'))).toBe(true)
+
+  const protoCssHtml = auditExternalUrls('index.html', '<div style="background:url(//cdn.example.net/p.png)"></div>', ["'self'"])
+  expect(protoCssHtml.errors.some(err => err.includes('protocol-relative'))).toBe(true)
 
   const scratch = makeScratchDist()
   try {

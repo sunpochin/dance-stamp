@@ -130,14 +130,35 @@ export function parseCsp(csp: string): Map<string, string[]> {
     const tokens = rawPart.trim().split(/\s+/).filter(Boolean)
     if (!tokens.length) continue
     const name = tokens[0].toLowerCase()
-    directives.set(name, tokens.slice(1))
+    // 依 W3C CSP 規範重複指引僅首筆生效，避免後續重複宣告覆蓋既有檢查目標。
+    if (!directives.has(name)) directives.set(name, tokens.slice(1))
   }
   return directives
+}
+
+function matchCspHostPattern(host: string, hostname: string, scheme: string, rawPattern: string): boolean {
+  let hostPattern = rawPattern.toLowerCase()
+  let target = host
+  if (hostPattern.endsWith(':*')) {
+    // 萬用連接埠 :* 允許該主機的任意埠號，改比對不含埠號的 hostname。
+    hostPattern = hostPattern.slice(0, -2)
+    target = hostname
+  } else if (scheme === 'https:' && hostPattern.endsWith(':443')) {
+    hostPattern = hostPattern.slice(0, -4)
+  } else if (scheme === 'http:' && hostPattern.endsWith(':80')) {
+    hostPattern = hostPattern.slice(0, -3)
+  }
+  if (hostPattern.startsWith('*.')) {
+    const suffix = hostPattern.slice(2)
+    return Boolean(suffix && target.endsWith(`.${suffix}`))
+  }
+  return target === hostPattern
 }
 
 export function cspAllowsHost(sources: string[], origin: string): boolean {
   const parsed = new URL(origin)
   const host = parsed.host.toLowerCase()
+  const hostname = parsed.hostname.toLowerCase()
   const scheme = parsed.protocol.toLowerCase()
   for (const rawSource of sources) {
     const source = rawSource.trim()
@@ -146,23 +167,13 @@ export function cspAllowsHost(sources: string[], origin: string): boolean {
     if (/^[a-z][a-z\d+.-]*:$/i.test(source)) continue
     if (/^https?:\/\//i.test(source) || /^wss?:\/\//i.test(source)) {
       const withoutScheme = source.replace(/^[a-z]+:\/\//i, '')
-      const hostPattern = withoutScheme.split('/')[0].toLowerCase()
-      if (hostPattern.startsWith('*.')) {
-        const suffix = hostPattern.slice(2)
-        if (suffix && host.endsWith(`.${suffix}`)) return true
-      } else if (host === hostPattern) {
-        return true
-      }
+      const hostPattern = withoutScheme.split('/')[0]
+      if (matchCspHostPattern(host, hostname, scheme, hostPattern)) return true
       continue
     }
     // W3C CSP Level 2/3 允許省略 scheme 的 host-source（如 *.googleapis.com 或 tracker.example.net）；必須納入判定避免漏放行。
-    const hostPattern = source.split('/')[0].toLowerCase()
-    if (hostPattern.startsWith('*.')) {
-      const suffix = hostPattern.slice(2)
-      if (suffix && host.endsWith(`.${suffix}`)) return true
-    } else if (host === hostPattern) {
-      return true
-    }
+    const hostPattern = source.split('/')[0]
+    if (matchCspHostPattern(host, hostname, scheme, hostPattern)) return true
   }
   return false
 }
@@ -322,12 +333,16 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.html')) {
     if (/<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(content)) errors.push(`${file}: 不可包含 meta refresh 轉址`)
+    const readAttr = (attrs: string, name: string): string | undefined => {
+      const match = attrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s"'=<>` + '`' + `]+))`, 'i'))
+      return match?.[1] ?? match?.[2] ?? match?.[3]
+    }
     // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
     for (const match of content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
       const attrs = match[1]
       const body = match[2].trim()
       if (body.length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
-      const src = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1]
+      const src = readAttr(attrs, 'src')
       if (src) {
         if (/^(?:https?:)?\/\//i.test(src)) errors.push(`${file}: 禁止載入外部 script：${src}`)
         else if (knownFiles && src.startsWith('/') && !knownFiles.has(src.slice(1))) errors.push(`${file}: 找不到本機 script 目標：${src}`)
@@ -336,25 +351,37 @@ export function auditExternalUrls(
     for (const match of content.matchAll(/<(link|img|iframe|source|video|audio)\b([^>]*)>/gi)) {
       const tag = match[1].toLowerCase()
       const attrs = match[2]
-      const target = attrs.match(/\b(?:src|href)\s*=\s*["']([^"']+)["']/i)?.[1]
-      if (!target || target.startsWith('data:') || target.startsWith('#')) continue
-      if (/^(?:https?:)?\/\//i.test(target)) errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
-      else if (knownFiles && target.startsWith('/') && !knownFiles.has(target.slice(1))) errors.push(`${file}: 找不到本機資源目標：${target}`)
+      const targets = [readAttr(attrs, 'src'), readAttr(attrs, 'href'), readAttr(attrs, 'poster')].filter((v): v is string => Boolean(v))
+      const srcset = readAttr(attrs, 'srcset')
+      if (srcset) {
+        for (const candidate of srcset.split(',')) {
+          const urlPart = candidate.trim().split(/\s+/)[0]
+          if (urlPart) targets.push(urlPart)
+        }
+      }
+      for (const target of targets) {
+        if (target.startsWith('data:') || target.startsWith('#')) continue
+        if (/^(?:https?:)?\/\//i.test(target)) errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
+        else if (knownFiles && target.startsWith('/') && !knownFiles.has(target.slice(1))) errors.push(`${file}: 找不到本機資源目標：${target}`)
+      }
     }
-    for (const match of content.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi)) {
-      const href = match[1]
-      if (!/^(?:https?:)?\/\//i.test(href)) continue
+    for (const match of content.matchAll(/<a\b([^>]*)>/gi)) {
+      const href = readAttr(match[1], 'href')
+      if (!href || !/^(?:https?:)?\/\//i.test(href)) continue
       const origin = originOf(href.startsWith('//') ? `https:${href}` : href)
       if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
         errors.push(`${file}: <a> 包含未核准外部連結：${href}`)
       }
     }
-    // 額外掃描整份 HTML 所有 http(s) 字串，防堵未加引號屬性、inline style url() 或 srcset 夾帶外部請求。
+    // 額外掃描整份 HTML 所有 http(s) 與 CSS url(//...)，防堵未加引號屬性、inline style 或 srcset 夾帶外部請求。
     for (const url of extractHttpUrls(content)) {
       const origin = originOf(url)
       if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
         errors.push(`${file}: 包含未核准外部網址：${url}`)
       }
+    }
+    for (const match of content.matchAll(/url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
+      errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1]}`)
     }
     if (!/<link\b[^>]*\brel\s*=\s*["']manifest["']/i.test(content) && file === 'index.html') {
       warnings.push('index.html 尚未附 Web App Manifest（<link rel="manifest">），iPhone／Android 加入主畫面模式將缺少獨立圖示與顯示設定')
@@ -502,12 +529,25 @@ export function auditPreviewDist(distDir: string, options: AuditOptions = {}): P
     }
   }
 
-  const headersText = new TextDecoder('utf-8', { fatal: true }).decode(fileBytes.get('_headers')!)
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let headersText = ''
+  try {
+    headersText = decoder.decode(fileBytes.get('_headers')!)
+  } catch {
+    errors.push('_headers 無法以 UTF-8 解碼')
+    return { ok: false, version: null, fileCount, totalBytes, largestFile, manifestCount: 0, errors, warnings }
+  }
   const headerAudit = auditCspAndHeaders(headersText, expectedHeaders)
   errors.push(...headerAudit.errors)
   warnings.push(...headerAudit.warnings)
 
-  const swText = new TextDecoder('utf-8', { fatal: true }).decode(fileBytes.get('sw.js')!)
+  let swText = ''
+  try {
+    swText = decoder.decode(fileBytes.get('sw.js')!)
+  } catch {
+    errors.push('sw.js 無法以 UTF-8 解碼')
+    return { ok: false, version: null, fileCount, totalBytes, largestFile, manifestCount: 0, errors, warnings }
+  }
   const version = swText.match(/const version = '([a-f0-9]{16})';/)?.[1] ?? null
   let manifestCount = 0
   if (!version) {
@@ -546,7 +586,6 @@ export function auditPreviewDist(distDir: string, options: AuditOptions = {}): P
   }
 
   const knownFiles = new Set(fileBytes.keys())
-  const decoder = new TextDecoder('utf-8', { fatal: true })
   for (const [file, bytes] of fileBytes) {
     if (binaryAssetHashes[file] || file === '_headers') continue
     let text: string
