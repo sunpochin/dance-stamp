@@ -142,6 +142,29 @@
       <ol id="diff-hotspots-list" class="hotspot-list" aria-label="最值得重看的動作差異時間點" hidden></ol>
     </section>
   </fieldset>
+  <!-- 監聽切換獨立於 #compare 外，共同預覽播放中仍可即時切換左／右耳而不必先暫停。 -->
+  <section id="audio-monitor-section" aria-labelledby="audio-monitor-title">
+    <h2 id="audio-monitor-title">預覽音訊監聽（僅限預覽）</h2>
+    <p id="audio-monitor-help" class="hint">切換預覽播放時想聽的聲音（戴耳機推薦「耳機左右分軌」：左耳老師音樂、右耳自己腳步與口頭數拍）。此控制<strong>僅影響畫面預覽監聽</strong>，VS 匯出仍嚴格只含老師原片音訊。</p>
+    <fieldset id="audio-monitor-controls" aria-describedby="audio-monitor-help monitor-status" disabled>
+      <legend>監聽模式</legend>
+      <div class="settings">
+        <label>聲道與監聽模式
+          <select id="monitor-mode" aria-describedby="audio-monitor-help monitor-status">
+            <option value="reference">老師原音（預設，自己靜音）</option>
+            <option value="self">只聽自己（腳步／口頭數拍）</option>
+            <option value="blend">雙軌混音比例（防爆音保護）</option>
+            <option value="split-lr">耳機左右分軌（左老師／右自己）</option>
+          </select>
+        </label>
+      </div>
+      <div id="monitor-blend-controls" class="settings" hidden>
+        <label><span>老師音量比例 <output id="monitor-ref-gain-value" for="monitor-ref-gain">70%</output></span><input id="monitor-ref-gain" type="range" min="0" max="100" step="1" value="70" aria-describedby="audio-monitor-help"></label>
+        <label><span>自己音量比例 <output id="monitor-self-gain-value" for="monitor-self-gain">50%</output></span><input id="monitor-self-gain" type="range" min="0" max="100" step="1" value="50" aria-describedby="audio-monitor-help"></label>
+      </div>
+      <p id="monitor-status" class="hint" role="status">僅限預覽：老師原音 100%、自己靜音。VS 匯出仍只含老師音訊。</p>
+    </fieldset>
+  </section>
   <!-- 播放入口跟各自畫面放同區，時間與聲源仍共用，避免兩套進度混在一起。 -->
   <section aria-labelledby="side-title">
     <h2 id="side-title">左右比較 · 並排看動作</h2>
