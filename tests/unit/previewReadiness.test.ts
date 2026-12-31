@@ -332,8 +332,23 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<math><annotation-xml encoding="text/html"><svg><div></div></annotation-xml><style><script>alert(1)</script></style></math>',
     '<svg><svg></svg><title><script>alert(1)</script></title></svg>',
     '<svg><svg></svg><style><img src="&#x2f;&#x2f;evil.example/x.png"></style></svg>',
-    '<svg><foreignObject></svg></foreignObject><title><script>alert(1)</script></title></svg>',
-    '<math><annotation-xml encoding="text/html"></math></annotation-xml><style><script>alert(1)</script></style></math>',
+    '<svg><foreignObject></svg><script/>alert(1)</script>',
+    '<math><annotation-xml encoding="text/html"></math><script/>alert(1)</script>',
+    '<svg><foreignObject><b></foreignObject><script/>alert(1)</script></svg>',
+    '<math><annotation-xml encoding="text/html"><b></annotation-xml><script/>alert(1)</script></math>',
+    '<svg><title><b></title><script/>alert(1)</script></svg>',
+    '<svg><desc><b></desc><script/>alert(1)</script></svg>',
+    '<math><mi><b></mi><script/>alert(1)</script></math>',
+    '<math><mtext><span></mtext><script/>alert(1)</script></math>',
+    '<svg><foreignObject><b></foreignObject><style><!--</style><img src=//evil.example/x>',
+    '<math><mi></math><mglyph><script/>alert(1)</script></math>',
+    '<math><mo></math><malignmark><script/>alert(1)</script></math>',
+    '<math><mtext></math><mglyph><style><!--</style><img src=//evil.example/x>',
+    '<svg><style><!--</style>-->a{background:url(\\2f\\2f evil.example/p.png)}</style></svg>',
+    '<svg><style><![CDATA[</style>a{background:url(\\2f\\2f evil.example/p.png)}]]></style></svg>',
+    '<svg><style><x a="</style>">a{background:url(\\2f\\2f evil.example/p.png)}</style></svg>',
+    '<svg><style><g data-x="</style>">@import "\\2f\\2f evil.example/a.css";</g></style></svg>',
+    '<link rel="stylesheet" href="data:text/css,@import%20&quot;\\2f\\2f evil.example/a.css&quot;;">',
     '<math><mi><script/>alert(1)</script></mi></math>',
     '<svg></p><script/>alert(1)</script></svg>',
     '<svg></br><script/>alert(1)</script></svg>',
@@ -360,7 +375,22 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   }
   expect(auditExternalUrls('index.html', '<img srcset="a.png (,),//evil.example/x.png 2x">', ["'self'"]).errors.some(err => err.includes('外部資源'))).toBe(true)
   expect(auditExternalUrls('index.html', '<a href="/page?foo=1&quot=2">ok</a>', ["'self'"], knownWithIndex).errors).toEqual([])
-  expect(auditExternalUrls('main.js', 'fetch("\\\\evil.example/x"); fetch("/\\evil.example/y"); fetch("\\/evil.example/z")', ["'self'"]).errors.length).toBe(3)
+  expect(auditExternalUrls('main.js', String.raw`fetch("\\\\evil.example/x"); fetch("/\\evil.example/y"); fetch("\\/evil.example/z")`, ["'self'"]).errors.length).toBe(3)
+  for (const js of [
+    'fetch("\\/\\/evil.example/x")',
+    'fetch("\\/\\\\evil.example/x")',
+    'fetch("\\\\\\\\\\/evil.example/x")',
+    'fetch("///evil.example/x")',
+    'fetch(" //evil.example/x")',
+    'fetch("//localhost/x")',
+    'fetch("//[::1]/x")',
+    'fetch("//2130706433/x")',
+    'fetch("https:\\/\\/evil.example/x")',
+  ]) {
+    expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
+  }
+  expect(auditExternalUrls('vision-bundle.js', 'fetch("\\/\\/www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('mediabunny.js', 'fetch("///www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   for (const css of [
     'a{background:url(https://drive.google.com/a.png)}',
     'a{background:url(" //evil.example/p.png")}',

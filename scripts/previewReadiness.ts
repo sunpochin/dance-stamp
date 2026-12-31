@@ -328,10 +328,11 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
 
 function extractHttpUrls(content: string): string[] {
   const urls: string[] = []
-  // 大小寫不敏感比對 http(s):// 與 ws(s)://，避免以 HTTPS:// 或 WebSocket 字面量繞過靜態盤點。
-  for (const match of content.matchAll(/(?:https?|wss?):\/\/[^\s'"`<>)]+/gi)) {
-    // 移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col，確保 URL 解析出真實 origin。
-    const cleaned = match[0].replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS \/ 跳脫或三斜線），避免以 HTTPS://、https:\/\/ 或 WebSocket 字面量繞過靜態盤點。
+  for (const match of content.matchAll(/(?:https?|wss?):(?:\\?\/|\\\\){2,}[^\s'"`<>)]+/gi)) {
+    // 正規化跳脫斜線並移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col，確保 URL 解析出真實 origin。
+    const normalized = match[0].replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/\\\//g, '/')
+    const cleaned = normalized.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
     urls.push(cleaned)
   }
   return urls
@@ -339,9 +340,15 @@ function extractHttpUrls(content: string): string[] {
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
-  // 僅匹配帶引號／反引號的 //host... 與反斜線網路路徑字面量（含 JS 字串雙反斜線跳脫），避免誤判一般 // 單行註解。
-  for (const match of content.matchAll(/(['"`])(?:\/\/|(?:\\\\){1,2}|\/\\{1,2}|\\{1,2}\/)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[:/?#][^\s'"`<>)]*)?)\1/gi)) {
-    urls.push(`https://${match[2]}`)
+  // 匹配帶引號／反引號（含前置空白與 JS \/、\\、/// 跳脫）的網路路徑字面量（含 localhost、IPv6 [::1] 與整數／十六進位主機），避免誤判一般 // 單行註解。
+  const hostPattern =
+    '(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`])|\\d{4,}(?=$|[:/?#\\s\'"`])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+)'
+  const regex = new RegExp(
+    `(['"\`])[\\x00-\\x20]*(?:\\/\\/+|(?:\\\\?\\/|\\\\\\\\){2,}|\\/\\\\|\\\\\\/)(${hostPattern}(?:[:/?#][^\\s'"\`<>)]*)?)\\1`,
+    'gi',
+  )
+  for (const match of content.matchAll(regex)) {
+    urls.push(`https://${match[2].replace(/\\\//g, '/')}`)
   }
   return urls
 }
@@ -470,6 +477,13 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
     mathTextIntegration: boolean
     special: boolean
   }> = []
+  const foreignStyleBuffers: Array<{ stackDepth: number; tagEntry: ScannedHtmlTag; chunks: string[] }> = []
+  const flushForeignStyles = () => {
+    while (foreignStyleBuffers.length > 0 && foreignStyleBuffers[foreignStyleBuffers.length - 1].stackDepth >= foreignStack.length) {
+      const finished = foreignStyleBuffers.pop()!
+      finished.tagEntry.body = finished.chunks.join('')
+    }
+  }
   const inForeignContent = () => {
     if (foreignStack.length === 0) return false
     const top = foreignStack[foreignStack.length - 1]
@@ -481,14 +495,28 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       if (top.ns === 'html' || top.htmlIntegration || top.mathTextIntegration) break
       foreignStack.pop()
     }
+    flushForeignStyles()
   }
   let i = 0
   const len = content.length
   while (i < len) {
     const lt = content.indexOf('<', i)
+    const textEnd = lt === -1 ? len : lt
+    if (textEnd > i && foreignStyleBuffers.length > 0) {
+      foreignStyleBuffers[foreignStyleBuffers.length - 1].chunks.push(decodeHtmlEntities(content.slice(i, textEnd)))
+    }
     if (lt === -1) break
     if (content.startsWith('<!--', lt)) {
       i = findHtmlCommentEnd(content, lt + 4)
+      continue
+    }
+    if (inForeignContent() && content.startsWith('<![CDATA[', lt)) {
+      const cdataEnd = content.indexOf(']]>', lt + 9)
+      const innerEnd = cdataEnd === -1 ? len : cdataEnd
+      if (foreignStyleBuffers.length > 0) {
+        foreignStyleBuffers[foreignStyleBuffers.length - 1].chunks.push(content.slice(lt + 9, innerEnd))
+      }
+      i = cdataEnd === -1 ? len : cdataEnd + 3
       continue
     }
     if (content[lt + 1] === '/') {
@@ -496,28 +524,46 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       const closeName = TAG_NAME_STICKY.exec(content)
       if (closeName) {
         const closeTag = closeName[1].toLowerCase()
-        if (inForeignContent()) {
-          if (closeTag === 'p' || closeTag === 'br') {
+        const top = foreignStack.length > 0 ? foreignStack[foreignStack.length - 1] : null
+        if (top && top.ns !== 'html') {
+          // WHATWG §13.2.6.5：stack top 為外來元素（含 integration point）時，結束標籤依 foreign content 規則分派。
+          if (inForeignContent() && (closeTag === 'p' || closeTag === 'br')) {
             popForeignToIntegrationPoint()
-          } else {
+          } else if (closeTag !== 'p' && closeTag !== 'br') {
+            let fellBackToHtml = false
             for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
               const entry = foreignStack[idx]
-              if (entry.tag === closeTag) {
-                foreignStack.length = idx
+              if (entry.ns === 'html') {
+                fellBackToHtml = true
                 break
               }
-              // HTML5 foreign-content scope barrier：未達對應外層標籤前遇 integration point 或 HTML 元素不可越層彈出。
-              if (entry.ns === 'html' || entry.htmlIntegration || entry.mathTextIntegration) break
+              if (entry.tag === closeTag) {
+                foreignStack.length = idx
+                flushForeignStyles()
+                break
+              }
+            }
+            if (fellBackToHtml) {
+              for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
+                const entry = foreignStack[idx]
+                if (entry.ns === 'html' && entry.tag === closeTag) {
+                  foreignStack.length = idx
+                  flushForeignStyles()
+                  break
+                }
+                if (entry.special || entry.htmlIntegration || entry.mathTextIntegration) break
+              }
             }
           }
         } else {
+          // WHATWG §13.2.6.4.7：stack top 為 HTML 元素時，僅比對 HTML 命名空間元素，遇 special 或 integration point 即止。
           for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
             const entry = foreignStack[idx]
-            if (entry.tag === closeTag) {
+            if (entry.ns === 'html' && entry.tag === closeTag) {
               foreignStack.length = idx
+              flushForeignStyles()
               break
             }
-            // HTML 模式遇 special HTML 元素或 integration point 時停止向上彈出，防止 </foreignObject>/</mi> 越過開放中 HTML 容器。
             if (entry.special || entry.htmlIntegration || entry.mathTextIntegration) break
           }
         }
@@ -529,6 +575,9 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
     TAG_NAME_STICKY.lastIndex = lt + 1
     const nameMatch = TAG_NAME_STICKY.exec(content)
     if (!nameMatch) {
+      if (foreignStyleBuffers.length > 0) {
+        foreignStyleBuffers[foreignStyleBuffers.length - 1].chunks.push('<')
+      }
       i = lt + 1
       continue
     }
@@ -623,13 +672,21 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
         body = rest
         pos = len
       }
-    } else if (currentlyForeign && tag === 'style' && !isForeignSelfClosing) {
-      const closeMatch = /<\/style(?=[\s/>])[^>]*>/i.exec(content.slice(pos))
-      body = decodeHtmlEntities(closeMatch ? content.slice(pos, pos + closeMatch.index) : content.slice(pos))
     }
-    tags.push({ tag, attrs, body, foreign: currentlyForeign })
+    const tagEntry: ScannedHtmlTag = { tag, attrs, body, foreign: currentlyForeign }
+    if (currentlyForeign && tag === 'style' && !isForeignSelfClosing) {
+      // foreign <style> 留駐外來 Data state，隨主迴圈逐段累積正文（略過 HTML 註解、保留 CDATA 與屬性內 </style>），直到對應 </style> 出棧。
+      foreignStyleBuffers.push({
+        stackDepth: foreignStack.length - 1,
+        tagEntry,
+        chunks: [],
+      })
+    }
+    tags.push(tagEntry)
     i = pos
   }
+  foreignStack.length = 0
+  flushForeignStyles()
   return tags
 }
 
@@ -882,7 +939,8 @@ function auditHtmlContent(
         ((tag === 'script' && (attr === 'src' || attr === 'href' || attr === 'xlink:href')) ||
           (tag === 'iframe' && attr === 'src') ||
           (tag === 'embed' && attr === 'src') ||
-          (tag === 'object' && attr === 'data')) &&
+          (tag === 'object' && attr === 'data') ||
+          (tag === 'link' && attr === 'href' && /\bstylesheet\b/i.test(attrs.get('rel') ?? ''))) &&
         /^(?:data|blob|javascript):/i.test(normalizedSchemeTarget)
       ) {
         errors.push(
