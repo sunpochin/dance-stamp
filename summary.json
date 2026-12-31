@@ -1,7 +1,7 @@
 {
-  "sourceHead": "c25f000da8a5fed59222bcaf40fe33b78715b272",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/52995156222",
-  "generatedAt": "2026-12-31T16:22:36.323Z",
+  "sourceHead": "f03258ad8d72fe456de8d2547f1cf93cfcc31c91",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/53003125890",
+  "generatedAt": "2026-12-31T17:14:41.005Z",
   "scope": "All web/*.js; Linux complete platform catalog (82 cases); unit + VM + isolated Chromium. Three native AAC success cases are required on macOS separately; counters are not combined.",
   "platformPlan": {
     "matrix": "linux-full",
@@ -97,7 +97,7 @@
   },
   "sourceHashes": {
     "web/audio-sync-dsp.js": "a35e08cefaf177182439dc0f43cae517984447f74edebbad18ce89a0708c9226",
-    "web/beats.js": "d25c6893043db7456cb32c4b64c1dbee982b33c3bb94a41966bfabe0bd0bcf9c",
+    "web/beats.js": "2e417aa54c63cea7a78501b608eb34a36f0825ff49736230d8f522a2ee4f29c9",
     "web/cloud-auth.js": "a7ba0e1baabb24de6354494d355b57f430e0ce83099afbefaa8bfa3c3c573ed5",
     "web/cloud-practice-ui.js": "431ae7d148827cd0938c6922d7433cbf6a2329303171d27087a883f9f3a8816c",
     "web/cloud-share-ui.js": "bc005bbe1242292070c612e9328ff2b5f276902dd6fdc30aaf10998873831431",
@@ -133,28 +133,28 @@
   "scenarios": 82,
   "total": {
     "lines": {
-      "total": 4252,
-      "covered": 3910,
+      "total": 4274,
+      "covered": 3932,
       "skipped": 0,
-      "pct": 91.95
+      "pct": 91.99
     },
     "statements": {
-      "total": 7572,
-      "covered": 6610,
+      "total": 7599,
+      "covered": 6636,
       "skipped": 0,
-      "pct": 87.29
+      "pct": 87.32
     },
     "functions": {
-      "total": 1260,
-      "covered": 1141,
+      "total": 1262,
+      "covered": 1143,
       "skipped": 0,
-      "pct": 90.55
+      "pct": 90.57
     },
     "branches": {
-      "total": 4508,
-      "covered": 3604,
+      "total": 4544,
+      "covered": 3639,
       "skipped": 0,
-      "pct": 79.94
+      "pct": 80.08
     },
     "branchesTrue": {
       "total": 0,
@@ -215,28 +215,28 @@
     },
     "web/beats.js": {
       "lines": {
-        "total": 18,
-        "covered": 18,
+        "total": 40,
+        "covered": 40,
         "skipped": 0,
         "pct": 100
       },
       "functions": {
-        "total": 5,
-        "covered": 5,
+        "total": 7,
+        "covered": 7,
         "skipped": 0,
         "pct": 100
       },
       "statements": {
-        "total": 32,
-        "covered": 32,
+        "total": 59,
+        "covered": 57,
         "skipped": 0,
-        "pct": 100
+        "pct": 96.61
       },
       "branches": {
-        "total": 23,
-        "covered": 23,
+        "total": 59,
+        "covered": 57,
         "skipped": 0,
-        "pct": 100
+        "pct": 96.61
       },
       "uncoveredLines": [],
       "uncoveredFunctions": []
@@ -1215,15 +1215,15 @@
       },
       "statements": {
         "total": 2636,
-        "covered": 2277,
+        "covered": 2278,
         "skipped": 0,
-        "pct": 86.38
+        "pct": 86.41
       },
       "branches": {
         "total": 1565,
-        "covered": 1212,
+        "covered": 1213,
         "skipped": 0,
-        "pct": 77.44
+        "pct": 77.5
       },
       "uncoveredLines": [
         250,
