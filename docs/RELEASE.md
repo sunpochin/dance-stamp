@@ -92,7 +92,7 @@ CI 沿用完整 check，另執行相同 package／check:package。只建立及�
 
 - **Workers vs Pages 設定差異**：`wrangler.jsonc` 為 **Workers Static Assets**（`assets.directory: "./dist/web"`、`previews: {}`、`build.command: "bun run build"`、無 `main` 與 `run_worker_first`）；不含 Pages 專用的 `pages_build_output_dir`。若改用 Cloudflare Pages 須以 CLI 明確指定 `dist/web`。
 - **乾淨網址轉址與 `.tflite` MIME**：未明設 `assets.html_handling`（預設 `auto-trailing-slash` 會把 `/metronome.html` 307 轉址至 `/metronome`，目前靠 `web/sw.js` 的 `navigationResponse` 緩和）；`person-model.tflite` 未於 `_headers` 指定 `Content-Type: application/octet-stream`（`issue-15-hosted-preview.md` 曾實測託管站缺 MIME，且若改用分路徑規則須同步檢核 `web/sw.js`）。
-- **安全強化與 PWA 體驗**：`_headers` 含完整 CSP、`nosniff`、`no-store` 與 `camera=(self), microphone=(), geolocation=()`，但尚未加 `Referrer-Policy` 與 `X-Frame-Options: DENY`（現代瀏覽器已由 `frame-ancestors 'none'` 保護）；`index.html` 尚未附 `<link rel="manifest">` 供加入主畫面顯示設定。
+- **安全強化與 PWA 體驗**：`e86ec22` 快照當時 `_headers` 尚未加 `Referrer-Policy` 與 `X-Frame-Options: DENY`（該項已於後續 `#327` / `origin/main` `2b5bc42` 補齊，現行 `dist/web/` 共 **52 檔**、**35,025,821 bytes／33.40 MiB**、SW manifest **50 項**、版本 `b63226a4134a825a`）；`index.html` 尚未附 `<link rel="manifest">` 供加入主畫面顯示設定。
 - **追蹤防護與建置前置**：`vision-bundle.js` 含 MediaPipe 內建記錄端點字串 `odml.pa.googleapis.com/v1/log`，現行 CSP `connect-src` 已主動阻擋；Cloudflare 控制台 **Web Analytics 必須維持關閉**，以免邊緣注入 `cloudflareinsights.com`。另外 `scripts/build-web.ts` 乾淨建置會由官方 Storage 下載 4.6 MB 模型並驗 SHA-256，且不自行檢查 `.bun-version`。
 
 一鍵本機體檢與部署前檢查入口（**不會自動上傳或部署**）：
