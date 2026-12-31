@@ -5,6 +5,10 @@
 
 技術決策與取捨：（1）新增純數學模組 [diff-hotspots.js](web/diff-hotspots.js)（零 DOM、零外部套件），共用 `selectTopHotspots` 非極大值抑制核心（預設 `maxHotspots = 3`、`nmsGapMs = 1500`，對 `timing_lag` 2.5 秒滑動視窗再做同方向平台去重，並以確定性順位排序後依共同時間線升冪輸出 `hotspot-1..3`，回傳物件結構刻意排除 `severity`／`score`／`grade`／`rating` 等任何評分欄位）；（2）在同一個純數學核心中並存三條對齊路徑：**既有追蹤軌跡路徑**（`detectTrackDiffHotspots`，直接重用 [follow.js](web/follow.js) `Track` 與 [timeline.js](web/timeline.js) `comparison`/`positions` 映射 `0.5×`/`0.75×`/`1×` 速度、偏移與鏡像，以中位數框高正規化後計算 `timing_lag`、`center_height`、`lateral_shift`）、**本機動態輪廓路徑**（`computeGridLuma`＋`summarizeSilhouetteStep`＋`detectProfileDiffHotspots`，以 `24×24` 離屏畫布取樣最多 120 格、第 90 百分位動態能量正規化，消除兩片亮度與對比差後計算 `timing_lag`、`motion_energy`、`center_height`），以及對應 `#272`（Git 歷史 `633d270`／`07b5987`）的 **33 點骨架路徑**（`detectPoseDiffHotspots`，保留給未來姿態模型直接接入）；（3）在 [diff-hotspots-ui.js](web/diff-hotspots-ui.js) 採自動優先重用兩側跟隨軌跡、缺軌跡時退回本機動態輪廓分析，沿用既有 `operation()` 操作鎖與 `seek`/`align` 確保停止鍵可立即中止、取消或失敗時以 2.5 秒逾時保護還原先前預覽位置與畫布（避免解碼卡住鎖死操作）並保留停止提示至下次分析或設定變更、設定變更保留舊點並標示過期（含零結果與未就緒提示）、換片清空、DOM 全採 `createElement`＋`textContent`（無 `innerHTML`）、同一批熱點原地更新 `disabled`/`aria-current` 避免重建節點遺失鍵盤焦點；（4）排除引入數 MB 的 `PoseLandmarker` 新模型或雲端推論（違反零月費與最小包體取捨），亦嚴禁任何主觀舞蹈分數或好壞評價用語；（5）將 `diff-hotspots.js` 與 `diff-hotspots-ui.js` 納入 [web-assets.ts](scripts/web-assets.ts) `webFiles` 白名單，建置、服務、離線 manifest 與下載包共用同一來源。單元回歸補於 [diffHotspots.test.ts](tests/unit/diffHotspots.test.ts)（覆蓋零評分用語檢查、NMS 去重與延遲平台去重、時間升冪排序、姿態／追蹤／動態輪廓三路徑與白名單）；實拍舞片（`private-media/`）、真人動態輪廓雜訊誤報率與 Safari／iPhone 真機介面互動目前標記**未驗證**。
 
+**Web 回應安全標頭強化與 404 預設政策對齊（[#327](https://github.com/sunpochin/dance-stamp/issues/327)，2026-12-30）**：白話說，就像幫網站的每一扇門（包含「找不到頁面」的 404 告示牌）都貼上防偷窺與防冒充貼紙——別人不能把 Dance Stamp 偷塞進假網頁框框裡騙點擊，也不會把完整網址隨便外洩給外部網站；同時特別留了一扇安全小窗給選用的 Google 雲端登入彈窗與 Safari 瀏覽器，不會為了加鎖反而把登入畫面鎖死。使用者開網頁或離線下載時完全不用多按任何設定，防護會自動生效。
+
+技術決策：在 [web-assets.ts](scripts/web-assets.ts) 的共用 `webHeaders`（同步產出靜態站 `dist/web/_headers`）補齊 `X-Frame-Options: DENY`（與既有 CSP `frame-ancestors 'none'` 雙重防點擊劫持）、`Referrer-Policy: strict-origin-when-cross-origin`、`Cross-Origin-Opener-Policy: same-origin-allow-popups` 與 `Cross-Origin-Resource-Policy: same-origin`，並於本機白名單伺服器 [serve-web.ts](scripts/serve-web.ts) 將 `notFoundHeaders` 改為展開完整 `...webHeaders`（附 `Content-Type: text/plain; charset=utf-8`），使 DAST 掃描器探測 `/robots.txt`、`/sitemap.xml`、禁用 HTTP 方法或異常符號連結時的 404 回應與靜態主機 `/*` 規則完全一致。排除兩個替代方案：（1）`Cross-Origin-Opener-Policy: same-origin`——會切斷選用個人雲端功能（`#209`）Google Identity Services（GIS）OAuth 彈窗與原視窗的 `window.opener` 通訊回呼；（2）`Cross-Origin-Embedder-Policy: credentialless` 或 `require-corp`——因 COOP 已採 `same-origin-allow-popups` 而非 `same-origin`，加上 COEP 仍無法換取 `crossOriginIsolated`（本專案亦不依賴 `SharedArrayBuffer`），卻會阻擋未宣告 COEP／CORP 的跨源 GIS iframe（`frame-src https://accounts.google.com/gsi/`），且 Safari 對 `credentialless` 支援度不一，徒增登入與跨瀏覽器相容風險。驗證涵蓋 [serveWeb.test.ts](tests/unit/serveWeb.test.ts) 200／404 標頭回歸與 `bun run check`；真實 Google OAuth 雲端流程與真機未於本輪重測。
+
 **8 拍分解動作小抄卡 PNG 匯出（[#319](https://github.com/sunpochin/dance-stamp/issues/319)）**：白話說，出門去舞會或站在教室走廊快速複習一組 8 拍動作時，不必開影片來回拉進度條；按一下就能把這組動作的 1–8 拍拼成一張像漫畫分鏡一樣的圖卡，每格印著拍號、秒數和自己寫的標記小標題，直接存進手機相簿慢慢看。整張圖卡都在手機或電腦本機離線產生，不寫進私人檔名、不上傳雲端、也不幫舞者打分數。
 
 技術決策與取捨：（1）新增純排版與離線拼圖模組 [contact-sheet.js](web/contact-sheet.js) 並納入 `scripts/web-assets.ts` 白名單；在 [beats.js](web/beats.js) 補齊與 `beatPosition` 互逆的 `beatTimestampMs(grid, eight, beat)`（沿用原片毫秒基準，拒絕無效 BPM 與越界拍號）。有 `BeatGrid` 時依指定組別反查 8 拍，無 `BeatGrid` 時依 A–B（或共同比較區間）以 `i / 8` 等分 8 格（對齊第 1–8 拍起點並避開片尾 EOS）；超出影片長度或共同比較區間的格子標為 `blank: true` 留白提示，絕不觸發越界 `seek`。（2）三種來源模式（僅老師示範、並排 VS 對照、半透明疊影）直接重用 [comparison-renderer.js](web/comparison-renderer.js) 的 `drawLayer`、`drawSideBySide`、`drawOverlay` 與 `videoFrame`，透過單一可重用 `1280×720` 暫存畫布保留中線標籤、鏡像、疊影透明度／偏移與人物跟隨裁切，避免複製第二套繪圖器。（3）排版支援 `2×4` 直式（手機相簿友善，寬 `1104px`）與 `4×2` 橫式（桌面寬螢幕，寬 `2016px`），每格含拍號（`8×N · 1`–`8`）、秒數與半開區間命中的 `Marker` 標題摘要（以 Unicode 字碼點安全截斷並剝離控制字元）；下載檔名採固定公開模板 `dance-8count-<layout>-<mode>[-e<N>].png`，不含原檔名、標題、裝置識別或任何評分字樣。（4）預覽圖片透過 `FileReader.readAsDataURL` 轉為 `data:` URL，嚴守既有 CSP `img-src 'self' data:` 而不放寬政策，同時保留 `blob:` 下載連結與手機長按存圖能力；`captureContactSheet` 在 `finally` 優先將 `sheet` 與 `scratch` 畫布寬高歸零釋放記憶體，並以獨立短期限還原播放器 `currentTime` 與暫停狀態（若因使用者按停止取消則維持暫停，避免突然出聲）。在預設 `body[data-comparison-only]` 模式下，僅於載入示範影片後顯示小抄卡區塊，維持既有初始選片精簡畫面。排除雲端渲染、為 `img-src` 放寬 `blob:` 以及加入 AI 評分標籤。驗證範圍：已通過純邏輯與注入介面之 [contactSheet.test.ts](tests/unit/contactSheet.test.ts) 與 `bun run check`；真實瀏覽器 `seek` + `requestVideoFrameCallback` 影格擷取、iOS Safari／手機長按存圖與大尺寸 PNG 記憶體上限仍標記未驗證。
@@ -25,9 +29,21 @@
 
 技術決策：於根憲法 [AGENTS.md](AGENTS.md) 第 5 節與 [工作流程](docs/agents/workflow.md#issue-標題與開票-ai) 增訂 `[AI: 廠商 / 模型] [建議: <模型層級> / <推理強度>] <原有優先級與摘要>` 標準格式，將「開票身分（`[AI: ...]`）」與「建議執行層級（`[建議: ...]`）」明確分離，使規劃／開票模型不必與後續實作模型綁定，進而節省高階模型額度並降低錯層派工（過度配額浪費或能力不足導致重試）的風險。排除三個替代方案：（1）直接硬綁特定廠商模型版本號（如寫死特定版次）——模型代際更新頻繁，寫死版本號會讓歷史與現行建議快速過時，改採 `flash`／`pro` 搭配 `low`／`medium`／`high` 抽象能力分級可跨代沿用；（2）只由審查或接手者自行口頭判斷——缺乏標題級一致訊號，難以在議題清單快速分流平行派工；（3）回溯批量改寫既有歷史 issue 標題——徒增噪音且與舊紀錄脫節，改為僅適用於新開票或主動整理之 AI 票券。本輪純屬規範與文件更新，不變動產品程式、測試、harness 或 CI 設定，亦未觸及真機驗證。
 
+**現成 AI 工作流程選型 58 日存續觀察與負向風險稽核（[#246](https://github.com/sunpochin/dance-stamp/issues/246)，2026-12-31）**：白話說，先前試用 Spec Kit Lean（PR #250）已經超過 58 天，回頭核對發現它一直沒壞、也沒被改掉，很穩定；但改一句小提示要多寫一堆額外文件，所以同樣的小事繼續用原本簡單流程就好。我們也把「送件前檢查」和「公開前檢查」補上真實模擬測驗，確認部分暫存、偷塞假密碼或壞掉的捷徑都會被擋下、而且不會把假密碼印出來；還沒實測的候選手冊、跨視窗崩潰與真機拍舞則照實標為未驗證。
+
+技術決策：詳見 [選型存續觀察與負向稽核](docs/evidence/issue-246-workflow-audit.md)。（1）以 `d77cea14..22b13a5`（102 個 commits、58 日逾 7 日觀察期）實核 PR #250 原 19 個程式／測試／證據檔與 `vendor/agent-work-methods/` 皆 0 變動且 0 revert，確認維持原生流程、不擴大安裝 Spec Kit Lean、不新增 AWM 共用層；（2）補齊 `scripts/check-staged.ts` 與 `scripts/check-public.ts` 的隔離端到端負向測試於 [harness.test.ts](tests/unit/harness.test.ts)（清除 `git rev-parse --local-env-vars` 防 hook 汙染主 repo，並以 `realpathSync` 處理 macOS `/var` 轉 `/private/var`），覆蓋主線／detached HEAD、部分暫存保護磁碟未暫存修改、受保護檔、斷裂／逃逸 symlink 及憑證不回印原文；（3）保留 [issue-249-spec-kit-lean.md](docs/evidence/issue-249-spec-kit-lean.md) 原文為合併前歷史紀錄，不回寫舊快照。排除將 Superpowers／BMad 靜態比較冒充實測或自動關閉整張 #246（本機未測真機／跨聊天崩潰壓力，故採 `Refs #246`）。
+
 **外部貢獻入口與英文門面（[#293](https://github.com/sunpochin/dance-stamp/issues/293)、[#294](https://github.com/sunpochin/dance-stamp/issues/294)–[#297](https://github.com/sunpochin/dance-stamp/issues/297)，2026-12-28）**：白話說，原本首頁只有中文、沒有告訴新手從哪裡改起，就像把店門牌寫得太深奧，路過想幫忙的工程師不知道該做什麼。現在我們把大門換成大家都能看懂的英文說明，原本完整的中文說明原封不動搬到旁邊放好，再附上 10 分鐘就能跑通測試的手冊、4 個不必真機或私人影片就能動手的小任務，以及防範 AI 亂送垃圾 PR 的規定。
 
 技術決策與取捨：（1）採用英文 [README.md](README.md) 作為 GitHub 預設首頁，並將完整繁體中文入口保存於 [README.zh-TW.md](README.zh-TW.md)（對齊同作者 `reviewlatch` 與 `antigravity-session-radar` 的雙語入口結構），而非維持全中文首頁或刪減中文規格；（2）新增 [CONTRIBUTING.md](CONTRIBUTING.md) 並更新雙語 [PR 範本](.github/PULL_REQUEST_TEMPLATE.md) 與 [Bug 回報範本](.github/ISSUE_TEMPLATE/bug-report.md)，明定 AI 協作揭露、單一議題範圍限制、`bun run check` 本地驗證與合成資料隱私紅線，降低無意義的驅動式（drive-by）AI PR 噪音而不阻擋認真貢獻者；（3）精選 4 個純 JS 邏輯／合成測試新手議題（`web/tempo.js` `#294`、`web/beats.js` `#295`、`web/metronome.js` `#296`、`web/audio-sync-dsp.js` `#297`），排除需 iPhone 真機或個人 OAuth 設定才能驗證的 P0 議題以免誤導外部貢獻者；（4）保留並精確翻譯 **PolyForm Noncommercial 1.0.0** 為 **source-available（非商用原始碼公開）**，排除誤稱為 OSI open source。本輪純屬文件、範本與 GitHub 探索標籤（topics）補強，不變動產品程式、授權或發布門檻，僅驗證 `bun run check` 與 `git diff --check`，真機與媒體流程未觸及亦未重測。
+
+**#11／#14 行動端系統分享（`#share`）與長片分塊 fMP4 匯出記憶體減壓（2026-12-26，WP-4）**：白話說，在支援系統分享的手機瀏覽器上，做好 VS 比較影片後會直接多出一顆「系統分享 VS」按鈕，方便存進手機相簿或用 AirDrop 傳給舞伴（沒有系統檔案分享能力的電腦瀏覽器則維持乾淨隱藏，不露出按了會報錯的空鈕）。此外，當比較片段超過一分鐘（最長五分鐘）時，匯出器改用「一段一段裝箱」的分塊寫法，不再把整支成品硬塞進同一塊不斷搬家擴張的連續記憶體，減少 iPhone Safari 因記憶體瞬間倍增而閃退的風險。
+
+技術上，1）[index.html](web/index.html) 移除 `#share` 的 `data-deferred` 改以 `hidden` 控制（維持 `[data-deferred]` 隱藏與鍵盤隔離契約），[main.js](web/main.js) 新增 `canShareOutputFile()` 與 `syncShareControl()`，於 `comparisonOnly` 模式僅在 `outputBlob` 就緒、`typeof navigator.canShare === 'function'` 且 `navigator.canShare({ files: [file] })` 通過時顯示並啟用（缺少 `canShare` 的 Web Share Level 1 僅網址分享瀏覽器亦一律隱藏，完整介面則維持既有成檔即顯示與點擊退路契約，相容 `tests/browser/vs-share.js`）；2）[pts-plan.js](web/pts-plan.js) 新增 `FRAGMENTED_TARGET_THRESHOLD_MS = 60_000` 與 `chooseExportTargetMode(durationMs)`，當成檔目標大於 60 秒自動傳入 `'fragmented'`，讓 [export-pts-core.js](web/export-pts-core.js) 改以 `AppendOnlyStreamTarget` 搭配 `Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 })` 收集 `Uint8Array[]` 分塊，並在 [pts-types.d.ts](web/pts-types.d.ts) 與診斷物件補齊 `memoryPolicy.contiguousBufferAvoided` 與 `output.encodedChunks`；3）排除強制在無分享能力的精簡頁顯示報錯鈕、排除將 60 秒以內一併改為 fMP4（保留既有 60 秒單一 `moov` 緩衝與桌面 Safari G7 證據基準）。`peakMemoryVerified` 與 `fmp4CompatibilityVerified` 誠實維持 `false`，實機 iPhone／macOS Safari 照片相簿與 QuickTime 播放相容性及真實裝置 RSS 峰值留待 WP-5 實機驗收。
+
+**#10 既有影片音軌自動對拍 Worker 與預填介面（2026-12-26，WP-3）**：白話說，現在畫面「02 · 對齊與預覽」裡多了一顆「依音軌自動對齊起點」按鈕：按下去後會在背景工人房裡，只抽兩支影片的一小段聲音來比對鼓點（不會把整支大影片搬進記憶體，也不會卡住畫面），算得準就直接幫你把對齊秒數填好、立刻對齊兩邊畫面，不滿意還能一鍵「還原原起點」；算不準（例如自拍沒聲音、不同首歌、太短或按停止取消）就誠實提示原因並保留原本起點，絕不亂猜或弄丟舊 VS。
+
+技術上，新增同源專用 Module Worker [audio-sync-worker.js](web/audio-sync-worker.js) 與主執行緒生命週期 owner [audio-sync.js](web/audio-sync.js)，並接入 [main.js](web/main.js)、[index.html](web/index.html) 與 [types.d.ts](web/types.d.ts)：1）以 `BlobSource` + `AudioSampleSink` + `auditEdits`（[pts-input.js](web/pts-input.js)）僅讀取老師片 `[A, min(B, A + 60s*r)]` 與練習片最多 `120s` 音訊封包，先以練習時間換算（`isPracticeWindowLongEnough`，老師側除以 `rate`）檢查最短 3 秒重疊，再透過 `createPacketTimelineFeeder` 保時間軸餵送（容忍 `±2ms` WebM 整數毫秒捨入抖動、正向缺口補有限零塊保持 PCM 索引、負向重疊／倒退或格式突變一律拒絕）與 `createDownsampler` 抗混疊降採樣至 8kHz 單聲道後在 `finally` 立即 `sample.close()`；2）owner 沿用 10 秒無進展 watchdog、`AbortSignal`、`visibilitychange` 與 `pagehide` 確定性 `worker.terminate()`，忽略非 `isTrusted` 或異輪 `id` 訊息；3）高信心結果先驗證 `comparison({ ...value, offsetMs })` 交集非空，並先完成 `align(nextValue, 0, signal)` 與 `saveCurrentRecipe(nextValue, signal)` 後才同步寫回 `#offset`、重設 `#scrub` 為 `0` 並建立同 take 一鍵還原（若對齊或保存途中失敗／被停止，輸入、`#scrub` 與持久化配方均保持原值，不改動 v1/v2 JSON 備份結構或 `#209` 雲端格式）；4）七類拒絕或途中取消零狀態污染；5）納入 `scripts/web-assets.ts` 白名單與全 App 覆蓋率清單（`platform-plan.ts` 85／Linux 83 案）。排除主執行緒 `decodeAudioData`（大檔 OOM）、`blob:` Worker（違反 `worker-src 'self'` CSP）與新增獨立儲存欄位。本輪驗證涵蓋合成雙片對齊、`#scrub` 重設、一鍵還原、套用階段取消保全、封包缺口／抖動／重疊單元回歸、0.5×／0.75× 練習時間重疊門檻、靜音自拍拒絕、異曲拒絕與途中取消；真實手機實拍影片、實體 iPhone／Safari 與物理 Worker 資源退出仍未驗證。
 
 **#259 舞會準備方向（2026-11-04）**：白話是先練一個下次舞會想用的動作，再到舞會試著用出來。使用者已確認先探索這個方向，並提出還在滑手機時需要練習提醒、開工具後需要一步一步準備換裝；外出練習也需要先選地點。在住處或其他練習地點先準備，與舞會上用招各有作用。產品目標、兩種協助與匿名線索見[自主練習提案](docs/PRACTICE_SESSIONS.md)，用語見[詞彙表](GLOSSARY.md)。
 
@@ -55,9 +71,9 @@
 
 技術設計、實測數據、Chrome 探針限制與執行命令原置於 `docs/evidence/ai-native-wave-validations.md` 與 `scripts/qa/ai-native/README.md`（已於 [#281](https://github.com/sunpochin/dance-stamp/issues/281) V1 封存於 Git 歷史 commit `633d270`）；實拍舞片（`private-media/`）與 Safari／iPhone 真機仍標記未驗證，須通過實拍後才評估接入 `web/`。
 
-**AI-Native MVE-1 音訊自動對時與 MVE-2 骨架／解碼基準（#269）**：先用隔離開發實驗驗證兩個提效槓桿，不改動 `web/` 產品碼。白話說，MVE-1 讓電腦在 25 毫秒內比對兩片聲音自動找起點與速度；MVE-2 把跳轉抓圖換成連續解碼並改用 33 點人體骨架，60 秒分析從 32.96 秒降到 6.33 秒（快 5.21×），10 秒離線裁切匯出只要 0.85 秒（快 11.71×）。
+**AI-Native MVE-1 音訊自動對時與 MVE-2 骨架／解碼基準（#269）**：先用隔離開發實驗驗證兩個提效槓桿，不改動 `web/` 產品碼。白話說，MVE-1 讓電腦比對兩片聲音自動找起點與 `1× / 0.75× / 0.5×` 速度（1×／0.75× 約 25–48ms、0.5× 約 160ms，遇到固定等距節拍器也會誠實拒絕亂猜）；MVE-2 把跳轉抓圖換成連續解碼並改用 33 點人體骨架，60 秒分析從 32.96 秒降到 6.33 秒（快 5.21×），10 秒離線裁切匯出只要 0.85 秒（快 11.71×）。
 
-技術設計、實測數字、工具入口與真實舞片 Kill 條件見 [MVE 基準證據](docs/evidence/ai-native-mve-benchmarks.md) 與 [執行說明](scripts/qa/ai-mve/README.md)；目前僅通過合成基準，待本機實拍驗證後才決定是否接入產品。
+技術設計、實測數字、初版與補強驗證（PR `#270`／`f566189`、`6e1c7e8` 及 2026-12-31 邊界防護與 `0.5×`／負向控制補強）、工具入口與真實舞片 Kill 條件見 [MVE 基準證據](docs/evidence/ai-native-mve-benchmarks.md) 與 [執行說明](scripts/qa/ai-mve/README.md)；目前僅通過合成基準，`private-media/` 實拍雙片與真機／Safari 仍標記未驗證，故 `#269` 維持 `Refs` 不提前結案。
 
 #11／#229 的[逐 PTS 匯出原型](docs/evidence/issue-11-explicit-pts-spike.md)像把每張照片與聲音放到事先指定的時間，不讓播放器快慢決定成品時間。隔離Chrome、原生Safari window與真正Module Worker的固定三秒首檔各自經原量尺核對90格、最大聲畫差0ms（10ms量尺）；只支持受限原型，取消與完整產品功能仍未驗，沒有替換產品入口。
 
@@ -68,7 +84,6 @@
 同日使用者已要求新聊天開始實作，接手入口見[repo 內交接](docs/CLOUD_SYNC_SHARING.md#10-實作交接2026-11-02)。規劃、決策與驗證摘要須隨 Git 保存的原則已納入根憲法，具體寫法見[交接流程](docs/agents/workflow.md#跨聊天交接)；聊天只提供導航，避免換聊天後失去進度或另生衝突規格。
 
 技術決策：靜態 Web 先用 GIS OAuth token model／後續 Dropbox PKCE 直接連接個人空間，區分身分登入、檔案授權與同步；首版不建自有帳號後端。先以選定資料、不可覆寫快照及明確衝突選擇完成手動接續，再評估前景自動同步。分享只對獨立成品副本建立供應商唯讀連結，匿名觀看先用供應商頁面。排除整庫默默上傳、單檔最後寫入覆蓋、公開私人同步根目錄及將分享頁假當媒體 CDN。權限、資料封套、失敗保全、成本與驗收只在上述文件維護；既有本機交換格式維持相容，新增雲端 runtime 與未驗證界線見該文件第 11 節。
-
 
 ## Safari錄影供聲的輸出時計模型與冷啟播對齊（2026-11-04）
 
@@ -847,6 +862,18 @@ P0 整合靜態 `59fa4aa5134d6cbe` 的 0.5×／15 秒在 headless 與有視窗 C
 系統分享依 [Web Share API](https://www.w3.org/TR/web-share/) 檢查實際 File 的 canShare，只在使用者明確點按時呼叫 share，呼叫前不 await；取消／拒絕／失敗保留下載途徑。不包含 URL、帳號或連結，不顯示送達。排除完整備份直接分享、隨機 ID 導致重匯重複、全物件匯出、雲端 API／OAuth／上傳中繼、大 ZIP 及自動媒體辨識。影片另傳時的畫面／聲音／內嵌資訊與已下載副本不能撤回，分享前明示。
 
 版本與測試限制見 [#18 證據](docs/evidence/issue-18-sharing.md)。同機隔離 context／系統 API stub 不代替真實跨裝置、OS 寄件或 Google Drive／Dropbox／iCloud Drive／AirDrop；未操作真人資料、相機、麥克風或雲端帳號，待 Claude Code 或使用者最終審查。
+
+### 2026-12-31 分享預覽與過期草稿防護補強（#18 稽核）
+
+**小朋友解說**：要寄出練習筆記前，清單現在也會用白話寫出你要帶走哪一段練習、快慢倍速、畫面有沒有翻面，還有疊影透明度，不用硬看程式碼才知道會送什麼。如果在分享視窗打開的時候，筆記在背景被更新過，按下「下載」或「交給系統分享」都會立刻把舊預覽清掉，並在視窗裡直接提醒你重新預覽，不會沒反應或誤傳舊版本。匯入預覽也會分清楚寫「分享筆記涵蓋影片」，不會讓人以為收到整份備份。
+
+**技術取捨與修正**：
+
+1. `#share-readable` 補列 `data.takes`、`data.recipes` 與 `data.exports`（含 `overlay` 透明度與中文化狀態標籤），仍透過共用 `line()` 以 `textContent` 渲染，避免將筆記文字當 HTML 執行，也不新增第二份資料篩選路徑。
+2. `#share-system` 原先在 `shareDraft.revision !== state.revision` 時僅靜默 `return`，會留下舊預覽與可點按鈕；現改呼叫 `invalidateShare()` 並在 `#share-summary` 明確提示重新預覽。`#share-download` 在過期版本或 `a.click()` 失敗時也同步寫入 `#share-summary`（原 `#status` 位於 modal 後方不易察覺），同時維持既有例外傳遞與資料不變性。
+3. 匯入對話框的 `#import-media` 依 `incoming.kind === 'share'` 區分「分享筆記涵蓋影片」與「備份影片」，不改動未涉及的儲存／媒體演算法或舊瀏覽器斷言。
+4. 擴充 `tests/unit/share.test.ts` 覆蓋多份練習／輸出並存時的最小閉包、重複選取去重、`recording` 正規化為 `interrupted`、`take`/`vs` 原檔名排除與明確允許、缺少配方拒絕、不同 `exportedAt` 重匯冪等、`overlay` 外觀重匯、偽造 `mediaIncluded: true` 清除與 `__proto__` 拒絕。
+5. 未納入本次改動的邊界：不變更 `validateBackup` 對 v1／v2 的相容契約，不新增雲端 API／OAuth／上傳服務；跨實體裝置與外部傳送途徑仍須實機驗收。
 
 
 ## 28. #19 手動拍點與拍數倒數
