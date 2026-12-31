@@ -9,6 +9,9 @@ import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn, beatGuide
 import { createRecallState, setRecallMode, resetRecallLoop, advanceRecallLoop, setRecallPeek, toggleRecallPeek, evaluateRecallMask } from './recall-mask.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, readPartyGoal, writePartyGoal, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
+import { frameCrop } from './follow.js';
+import { alignDetectedOverlay, formatAutoAlignFailure, overlayAlignmentToSliderValues } from './overlay-align.js';
+import { detectOverlayPeople } from './overlay-align-ui.js';
 import { isDefaultLoupe, loupeLabel, normalizeLoupe, presetLoupe } from './zoom-loupe.js';
 import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
 import { createFollowUI } from './follow-ui.js';
@@ -56,7 +59,11 @@ const following = createFollowUI({ reference, self }, {
     const value = recipe(), range = comparison(value), first = positions(value, 0), last = positions(value, range.durationMs);
     return side === 'reference' ? [first.referenceMs / 1000, last.referenceMs / 1000] : [first.selfMs / 1000, last.selfMs / 1000];
   },
-  changed: () => { updateIntersection(); try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ } },
+  changed: () => {
+    $('overlay-auto-align-status').textContent = '';
+    updateIntersection();
+    try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ }
+  },
 });
 const diffHotspots = createDiffHotspotsUI({
   videos: { reference, self },
@@ -285,6 +292,8 @@ function updateOverlayControls() {
   overlay.hidden = !available; $('overlay-empty').hidden = available;
   $('overlay-opacity').disabled = !available || !!active && !previewing;
   $('overlay-layout').disabled = $('overlay-opacity').disabled;
+  // 預覽播放中仍保留手動滑桿微調；自動偵測須走獨立操作鎖，且須通過與匯出相同的人物跟隨覆蓋檢查。
+  $('overlay-auto-align').disabled = $('overlay-layout').disabled || !!active || $('export').disabled;
   // 控制始終可見，停用時要交代缺片或處理中的原因，避免使用者以為滑桿消失。
   $('overlay-layout-status').textContent = !available ? '先選好老師與自己的影片，並確認兩片有共同的比較區間，即可使用下方滑桿。' : $('overlay-layout').disabled ? '正在處理影片，完成後即可繼續調整。' : '拖動下方的大小、左右位置與上下位置，讓老師與自己的身體對齊。';
   adjustedSide.hidden = !available; $('adjusted-side-empty').hidden = available;
@@ -543,6 +552,7 @@ function resetOverlayLayout(repaint = true) {
   for (const [input, output] of overlayLayoutFields) {
     $(input).value = $(input).defaultValue; $(output).textContent = `${$(input).value}%`;
   }
+  $('overlay-auto-align-status').textContent = '';
   if (repaint && !overlay.hidden) drawOverlay(recipe());
 }
 function resetAdjustedSide(repaint = true) {
@@ -1149,6 +1159,7 @@ function updateIntersection() {
   updateOverlayControls(); updateSourceTimelines();
 }
 for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => {
+  if (id !== 'preview-mirror') $('overlay-auto-align-status').textContent = '';
   mirrors();
   if (selfDurationMs) updateIntersection();
   else updateContactSheetControls(false);
@@ -1161,9 +1172,91 @@ $('overlay-opacity').addEventListener('input', () => {
 });
 for (const [input, output] of overlayLayoutFields) $(input).addEventListener('input', () => {
   $(output).textContent = `${$(input).value}%`;
+  // 手動微調後清除舊自動對齊摘要，避免畫面顯示與實際滑桿不一致。
+  $('overlay-auto-align-status').textContent = '';
   if (!overlay.hidden) drawOverlay(recipe());
   updateIntersection();
 });
+$('overlay-auto-align').addEventListener('click', () => operation(async signal => {
+  const sourceKey = `${urls.get('reference')}\n${urls.get('self')}`;
+  if (!urls.get('reference') || !urls.get('self')) return;
+  const value = recipe(), range = comparison(value), presentation = overlayPresentation();
+  // 先驗證人物跟隨範圍覆蓋並對齊共同時間線，避免拿過期邊界裁切框或未配對影格覆寫手動滑桿。
+  following.assertCoverage();
+  // 局部放大鏡啟用時 drawOverlay() 改用 loupeCrop，與自動對齊使用的 frameCrop 投影基準不一致；誠實拒絕且不改動放大視角。
+  if (!isDefaultLoupe(loupeState)) {
+    const message = '目前正在使用局部放大鏡，請先切回「全身 1×」再執行自動等高對齊，已保留原本放大視角與手動設定。';
+    $('overlay-auto-align-status').textContent = message; status(message); return;
+  }
+  // operation() 的 stopPractice() 只會暫停老師；略過 align() 前先停住兩支影片，避免自拍仍往前播放。
+  reference.pause(); self.pause();
+  // 原生跳轉進行中時 currentTime 可能已回報目標秒數；先等既有 seeked 完成再檢查 50ms 偏差，避免略過等待而混用舊影格。
+  await Promise.all([
+    reference.seeking ? mediaAction(reference, 'seeked', () => {}, signal) : Promise.resolve(),
+    self.seeking ? mediaAction(self, 'seeked', () => {}, signal) : Promise.resolve(),
+  ]);
+  abortIfNeeded(signal);
+  const targetMs = Math.max(0, Math.min(range.durationMs, Number($('scrub').value) * 1000));
+  const expected = positions(value, targetMs);
+  if (Math.abs(reference.currentTime * 1000 - expected.referenceMs) > 50 || Math.abs(self.currentTime * 1000 - expected.selfMs) > 50) {
+    await align(value, targetMs, signal);
+    abortIfNeeded(signal);
+  }
+  if (reference.readyState < 2 || self.readyState < 2) {
+    const message = '影片畫面尚未就緒，請先定位到要對齊的畫面再試，已保留原本手動設定。';
+    $('overlay-auto-align-status').textContent = message; status(message); return;
+  }
+  const refTrack = following.track('reference'), selfTrack = following.track('self');
+  // 與 comparison-renderer.js 一致：僅在啟用跟隨裁切時讀 currentTime，並使用裁切後比例反解。
+  const refArea = frameCrop(reference.videoWidth, reference.videoHeight, refTrack ? reference.currentTime : 0, refTrack);
+  const selfArea = frameCrop(self.videoWidth, self.videoHeight, selfTrack ? self.currentTime : 0, selfTrack);
+  const autoStatus = $('overlay-auto-align-status');
+  autoStatus.textContent = '只在本機偵測兩側人物，計算等高對齊中；可隨時停止。';
+  try {
+    const detected = await detectOverlayPeople({
+      reference: { video: reference, area: refArea },
+      self: { video: self, area: selfArea },
+    }, signal);
+    signal.throwIfAborted();
+    if (`${urls.get('reference')}\n${urls.get('self')}` !== sourceKey) return;
+    const alignment = alignDetectedOverlay(detected.reference, detected.self, {
+      refAspect: refArea.width / refArea.height,
+      selfAspect: selfArea.width / selfArea.height,
+      canvasAspect: overlay.width / overlay.height,
+      referenceMirror: value.referenceMirror,
+      selfMirror: value.selfMirror,
+      referenceLayer: presentation.reference,
+    });
+    if (!alignment.confident) {
+      // 無法偵測或信度不足時誠實拒絕，絕不覆蓋使用者原本的手動設定與老師可見度。
+      const message = formatAutoAlignFailure(alignment.reason, alignment.failedSide);
+      autoStatus.textContent = message; status(message); return;
+    }
+    const slider = overlayAlignmentToSliderValues(alignment);
+    const updates = /** @type {const} */ ([
+      ['overlay-self-scale', 'overlay-self-scale-value', slider.scale],
+      ['overlay-self-x', 'overlay-self-x-value', slider.x],
+      ['overlay-self-y', 'overlay-self-y-value', slider.y],
+    ]);
+    for (const [input, output, next] of updates) {
+      $(input).value = String(next);
+      $(output).textContent = `${next}%`;
+    }
+    if (!overlay.hidden) drawOverlay(recipe());
+    updateIntersection();
+    const notes = [];
+    if (alignment.selection?.reference === 'dominant' || alignment.selection?.self === 'dominant') notes.push('已忽略明顯較小的背景旁人');
+    if (slider.clamped) notes.push('部分數值已達滑桿上下限');
+    const suffix = notes.length ? `（${notes.join('；')}）` : '';
+    const message = `已依目前畫面自動等高對齊：自己縮放 ${slider.scale}%、左右 ${slider.x}%、上下 ${slider.y}%${suffix}；老師位置與可見度未更動，可再手動微調或重設。`;
+    autoStatus.textContent = message; status(message);
+  } catch (caught) {
+    const isAbort = !!caught && typeof caught === 'object' && 'name' in caught && caught.name === 'AbortError';
+    const detail = caught instanceof Error ? caught.message : String(caught);
+    autoStatus.textContent = isAbort ? '已停止自動對齊，已保留原本手動設定。' : `${detail} 已保留原本手動設定。`;
+    throw caught;
+  }
+}));
 $('overlay-layout-reset').addEventListener('click', () => { resetOverlayLayout(); updateIntersection(); });
 for (const [input, output] of adjustedSideFields) $(input).addEventListener('input', () => {
   $(output).textContent = `${$(input).value}%`;
@@ -2697,7 +2790,8 @@ reference.addEventListener('ended', async () => {
 function changeComparison(change) {
   if (storageUnconfirmed()) { showStorageRecovery(); return; }
   if (active || pendingTakeId) return;
-  change(); $('scrub').value = '0'; updateIntersection();
+  // 按鈕程式化改值不會觸發 DOM change 事件，這裡一併清除過期的自動對齊摘要。
+  change(); $('scrub').value = '0'; $('overlay-auto-align-status').textContent = ''; updateIntersection();
   if (!activeTakeId) return;
   let value;
   try { value = recipe(); } catch { return; }
@@ -2824,6 +2918,8 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
   // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 為 0 與對齊起點一致。
   $('offset').value = (res.offsetMs / 1000).toFixed(3);
   $('scrub').value = '0';
+  // 音軌自動對齊會改變時間配對並重設進度，同步清除先前的疊影對齊摘要避免顯示過期結果。
+  $('overlay-auto-align-status').textContent = '';
   lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
   diagnostics.autoSync = {
     confident: true,
