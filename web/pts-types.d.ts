@@ -1,8 +1,8 @@
 /* 用途：明確時間戳後端與主頁的訊息／診斷契約；所在層：只供型別檢查；關聯：export-pts*.js、types.d.ts。 */
-import type { Comparison, OverlayPresentation } from './types';
+import type { Comparison, LoupeState, OverlayPresentation } from './types';
 import type { Track } from './follow';
 export interface Progress { stage: string; fraction: number }
-export interface Request { reference: Blob; self: Blob; recipe: Comparison; presentation?: OverlayPresentation | null; tracks?: {reference?: Track | null; self?: Track | null}; targetMode?: 'buffer' | 'fragmented' }
+export interface Request { reference: Blob; self: Blob; recipe: Comparison; presentation?: OverlayPresentation | null; loupe?: LoupeState | null; tracks?: {reference?: Track | null; self?: Track | null}; targetMode?: 'buffer' | 'fragmented' }
 export interface OwnerRequest extends Request { signal?: AbortSignal; progress?: (value: Progress) => void }
 export interface AudioInfo { declaredStart: number; declaredEnd: number; sampleRate: number; channels: number; gridOrigin: number; outputSampleRate: number; outputChannels: number; sourceBlocks: number; sourceFrames: number; silenceBasis: string; coveredFrames?: number; leadingSilentFrames?: number; trailingSilentFrames?: number; maximumGridRoundingSamples?: number }
 export interface Diagnostics {
