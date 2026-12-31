@@ -426,6 +426,52 @@ describe('Top-3 客觀動作差異熱點核心', () => {
       }));
       expect(detectProfileDiffHotspots(refLong, selfLong).some(h => h.kind === 'timing_lag')).toBe(false);
     }
+
+    // 單側靜止（無法建立配對比例校準）時不得誤報為「無差異」；兩側輪流靜止與交錯動作都要能抓出。
+    const still4s = Array.from({ length: 21 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: 0,
+      centroidX: null,
+      centroidY: null,
+    }));
+    const moving4s = Array.from({ length: 21 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: i === 0 ? 0 : 20,
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    const selfOnly = detectProfileDiffHotspots(still4s, moving4s);
+    expect(selfOnly.length).toBeGreaterThanOrEqual(1);
+    expect(selfOnly.every(h => h.kind === 'motion_energy' && h.direction === '幅值較大' && h.unit === 'pts')).toBe(true);
+    assertNoScoringLanguage(selfOnly);
+
+    const refOnly = detectProfileDiffHotspots(moving4s, still4s);
+    expect(refOnly.length).toBeGreaterThanOrEqual(1);
+    expect(refOnly.every(h => h.kind === 'motion_energy' && h.direction === '幅值較小' && h.unit === 'pts')).toBe(true);
+    assertNoScoringLanguage(refOnly);
+
+    // 雙側皆靜止或僅含微弱雜訊（低於門檻 4）仍不得誤報。
+    const noisyStill = still4s.map((sample, i) => ({ ...sample, energy: i === 0 ? 0 : 0.2 }));
+    expect(detectProfileDiffHotspots(still4s, noisyStill)).toEqual([]);
+    expect(detectProfileDiffHotspots(still4s, still4s)).toEqual([]);
+
+    // 兩側動作完全不重疊（前半老師動、後半自己動）時仍應同時辨識兩側差異。
+    const altRef = Array.from({ length: 21 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: i >= 1 && i <= 10 ? 20 : 0,
+      centroidX: i >= 1 && i <= 10 ? 0.5 : null,
+      centroidY: i >= 1 && i <= 10 ? 0.5 : null,
+    }));
+    const altSelf = Array.from({ length: 21 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: i >= 11 ? 20 : 0,
+      centroidX: i >= 11 ? 0.5 : null,
+      centroidY: i >= 11 ? 0.5 : null,
+    }));
+    const altHotspots = detectProfileDiffHotspots(altRef, altSelf);
+    expect(altHotspots.some(h => h.kind === 'motion_energy' && h.direction === '幅值較小')).toBe(true);
+    expect(altHotspots.some(h => h.kind === 'motion_energy' && h.direction === '幅值較大')).toBe(true);
+    assertNoScoringLanguage(altHotspots);
   });
 
   test('橫直拍寬高比轉換與無效 hopMs 防護', () => {

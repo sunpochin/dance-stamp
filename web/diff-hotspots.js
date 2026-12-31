@@ -8,6 +8,9 @@ const MAX_ANALYSIS_STEPS = 20_000;
 const MAX_PROFILE_LAG_HOP_MS = 200;
 const MIN_PAIRED_ENERGY = 0.25;
 const MIN_PAIRED_SAMPLES = 4;
+// 單側幾乎靜止而另一側明顯移動時，配對比例校準無法建立；門檻取重心微閃爍雜訊底線（2）的兩倍，避免編碼雜訊誤報。
+const MIN_ONE_SIDED_MOTION_ENERGY = 4;
+const MAX_QUIET_SIDE_ENERGY = 1;
 const KEY_POSE_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const MIN_POSE_VIS = 0.3;
 
@@ -630,7 +633,7 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
     const hi = Math.min(length, lo + evalWindow);
     const t = Math.round(refProfile[i].timeMs);
 
-    let refEnergySum = 0, selfEnergySum = 0, energyCount = 0;
+    let refEnergySum = 0, selfEnergySum = 0, rawRefEnergySum = 0, rawSelfEnergySum = 0, energyCount = 0;
     /** @type {number[]} */
     const cyDiffs = [];
     for (let k = lo; k < hi; k++) {
@@ -638,6 +641,8 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
       if (k >= energyStart) {
         refEnergySum += refNorm[k];
         selfEnergySum += selfNorm[k];
+        rawRefEnergySum += refProfile[k].energy;
+        rawSelfEnergySum += selfProfile[k].energy;
         energyCount++;
       }
       const rc = refProfile[k].centroidY, sc = selfProfile[k].centroidY;
@@ -681,6 +686,39 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
           direction: '幅值較大',
           summary: '老師同期動態微弱，自己有明顯動作變化',
           severity: absDiff / 0.45,
+        });
+      }
+    } else if (!hasReliableEnergyScale && energyCount >= 2) {
+      // 無法建立配對比例時不得直接視為無差異；若單側明顯動態高於雜訊門檻且另一側幾乎靜止，仍誠實回報動作變化。
+      const meanRefRaw = rawRefEnergySum / energyCount;
+      const meanSelfRaw = rawSelfEnergySum / energyCount;
+      if (meanSelfRaw >= MIN_ONE_SIDED_MOTION_ENERGY && meanRefRaw < MAX_QUIET_SIDE_ENERGY) {
+        const diff = meanSelfRaw - meanRefRaw;
+        candidates.push({
+          timeMs: t,
+          windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
+          windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
+          kind: 'motion_energy',
+          bodyPart: 'full_body',
+          magnitude: Math.round(diff),
+          unit: 'pts',
+          direction: '幅值較大',
+          summary: '老師同期幾乎靜止，自己有明顯動作變化',
+          severity: diff / MIN_ONE_SIDED_MOTION_ENERGY,
+        });
+      } else if (meanRefRaw >= MIN_ONE_SIDED_MOTION_ENERGY && meanSelfRaw < MAX_QUIET_SIDE_ENERGY) {
+        const diff = meanRefRaw - meanSelfRaw;
+        candidates.push({
+          timeMs: t,
+          windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
+          windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
+          kind: 'motion_energy',
+          bodyPart: 'full_body',
+          magnitude: Math.round(diff),
+          unit: 'pts',
+          direction: '幅值較小',
+          summary: '自己同期幾乎靜止，老師有明顯動作變化',
+          severity: diff / MIN_ONE_SIDED_MOTION_ENERGY,
         });
       }
     }
