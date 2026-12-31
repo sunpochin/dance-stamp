@@ -74,12 +74,49 @@ describe('MVE-1 本機音訊互相關對時', () => {
     expect(Math.abs(noisy.offsetMs - 1400)).toBeLessThanOrEqual(30);
   });
 
-  test('能同時識別 0.75× 慢速示範與對應偏移', () => {
-    const slowed = shiftSignal(stretchSignal(ref, 0.75), 1200, 0.015);
-    const res = estimateAudioOffset(ref, slowed, RATE, { rates: [1, 0.75, 0.5] });
-    expect(res.confident).toBe(true);
-    expect(res.rate).toBe(0.75);
-    expect(Math.abs(res.offsetMs - 1200)).toBeLessThanOrEqual(40);
+  test('能同時識別 0.75× 與 0.5× 慢速示範與對應偏移', () => {
+    const slowed75 = shiftSignal(stretchSignal(ref, 0.75), 1200, 0.015);
+    const res75 = estimateAudioOffset(ref, slowed75, RATE, { rates: [1, 0.75, 0.5] });
+    expect(res75.confident).toBe(true);
+    expect(res75.rate).toBe(0.75);
+    expect(Math.abs(res75.offsetMs - 1200)).toBeLessThanOrEqual(40);
+
+    const slowed50 = shiftSignal(stretchSignal(ref, 0.5), 1500, 0.015);
+    const res50 = estimateAudioOffset(ref, slowed50, RATE, { rates: [1, 0.75, 0.5] });
+    expect(res50.confident).toBe(true);
+    expect(res50.rate).toBe(0.5);
+    expect(Math.abs(res50.offsetMs - 1500)).toBeLessThanOrEqual(60);
+  });
+
+  test('等距節拍器缺乏唯一主峰時應拒絕給出高信心偏移', () => {
+    const clicks = new Float32Array(16 * RATE);
+    const step = Math.round(0.5 * RATE);
+    const len = Math.floor(0.05 * RATE);
+    for (let start = Math.round(0.25 * RATE); start + len < clicks.length; start += step) {
+      for (let i = 0; i < len; i++) {
+        const dt = i / RATE;
+        clicks[start + i] = 0.7 * Math.exp(-dt * 45) * Math.sin(2 * Math.PI * 1000 * dt);
+      }
+    }
+    const shifted = shiftSignal(clicks, 1500);
+    const res = estimateAudioOffset(clicks, shifted, RATE, { rates: [1] });
+    expect(res.confident).toBe(false);
+  });
+
+  test('maxOffsetSec 為 0 時應嚴格限制零延遲且不偽造高區辨比', () => {
+    const res = estimateAudioOffset(ref, shiftSignal(ref, 2100), RATE, { rates: [1], maxOffsetSec: 0 });
+    expect(res.offsetMs).toBe(0);
+    expect(res.confidenceRatio).toBe(0);
+    expect(res.confident).toBe(false);
+  });
+
+  test('無效倍率、hopMs、sampleRate 或負 maxOffsetSec 應拋出 RangeError', () => {
+    expect(() => estimateAudioOffset(ref, ref, RATE, { rates: [0] })).toThrow(RangeError);
+    expect(() => estimateAudioOffset(ref, ref, RATE, { rates: [-0.5] })).toThrow(RangeError);
+    expect(() => estimateAudioOffset(ref, ref, RATE, { rates: [Number.NaN] })).toThrow(RangeError);
+    expect(() => estimateAudioOffset(ref, ref, RATE, { hopMs: 0 })).toThrow(RangeError);
+    expect(() => estimateAudioOffset(ref, ref, 0, { rates: [1] })).toThrow(RangeError);
+    expect(() => estimateAudioOffset(ref, ref, RATE, { maxOffsetSec: -1 })).toThrow(RangeError);
   });
 
   test('靜音片段應明確標記為不可信，避免誤導使用者', () => {

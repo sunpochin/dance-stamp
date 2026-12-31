@@ -1,4 +1,4 @@
-/* 檔案用途：共用瀏覽器回歸的隔離環境、同步狀態等待、下載雜湊與故障注入工具。所在層：tests/browser 共用輔助。主要關聯：backup-suite.js、comparison-resilience.js、storage-suite.js、practice-suite.js、offline-suite.js、capture-suite.js。 */
+/* 檔案用途：共用瀏覽器回歸的隔離環境、同步狀態等待、下載雜湊與故障注入工具。所在層：tests/browser 共用輔助。主要關聯：backup-suite.js、comparison-resilience.js、storage-suite.js、practice-suite.js、offline-suite.js、capture-suite.js、camera-suite.js、vs-suite.js、export-suite.js、overlay-suite.js。 */
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
