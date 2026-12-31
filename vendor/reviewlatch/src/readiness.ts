@@ -2,6 +2,7 @@
 檔案用途：提供可組合的 PR 狀態與討論檢查；所在層：不做 I/O 的核心。
 主要關聯：gate.ts、index.ts、tests/unit/readiness.test.ts；不代表完整合併授權。
 */
+import { hasInvisibleChars, isPlainObject } from './model.ts';
 export type StateRule = { allow: readonly string[]; deny?: never } | { deny: readonly string[]; allow?: never };
 export type PrState = { state: string; draft: boolean; baseBranch: string; mergeable: string; mergeState: string };
 export type StatePolicy = {
@@ -12,15 +13,23 @@ export type StatePolicy = {
 };
 export type StateReason = { code: 'closed' | 'draft' | 'base' | 'mergeable' | 'mergeState'; detail?: string };
 
+function isDenseStrings(value: unknown): value is readonly string[] {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i) || typeof value[i] !== 'string') return false;
+  }
+  return true;
+}
+
 function rejected(value: string, rule: StateRule): boolean {
-  // deny 只列出已知禁用狀態；缺少狀態不是新的合法值，必須先擋下不完整證據。
-  if (typeof value !== 'string' || !value.trim()) return true;
-  // 不可讓互相矛盾的規則因欄位優先順序而放行；未經 TS 檢查的設定也要拒絕。
-  if (!rule || typeof rule !== 'object') return true;
-  const allow = 'allow' in rule;
-  if (allow === ('deny' in rule)) return true;
+  // deny 只列出已知禁用狀態；缺少或夾帶隱形字元的狀態不是合法值，必須先擋下不完整證據。
+  if (typeof value !== 'string' || !value.trim() || hasInvisibleChars(value)) return true;
+  // 不可讓互相矛盾的規則或繼承自原型鏈的欄位因優先順序而放行；未經 TS 檢查的設定也要拒絕。
+  if (!isPlainObject(rule)) return true;
+  const allow = Object.hasOwn(rule, 'allow');
+  if (allow === Object.hasOwn(rule, 'deny')) return true;
   const values = allow ? rule.allow : rule.deny;
-  if (!Array.isArray(values) || !values.every((entry) => typeof entry === 'string')) return true;
+  if (!isDenseStrings(values)) return true;
   return allow ? !values.includes(value) : values.includes(value);
 }
 
@@ -29,7 +38,8 @@ export function inspectPrState(pr: PrState, policy: StatePolicy): StateReason[] 
   const reasons: StateReason[] = [];
   if (pr.state !== 'OPEN') reasons.push({ code: 'closed' });
   if (pr.draft !== false) reasons.push({ code: 'draft' });
-  if (!policy.baseBranches.includes(pr.baseBranch)) reasons.push({ code: 'base', detail: pr.baseBranch });
+  // 若呼叫端傳入字串（如 'main-release'），.includes() 會誤做子字串匹配；必須確認是密集字串陣列。
+  if (!isDenseStrings(policy.baseBranches) || !policy.baseBranches.includes(pr.baseBranch)) reasons.push({ code: 'base', detail: pr.baseBranch });
   if (policy.purpose !== 'review') {
     // 只為省略的政策補預設；JSON 明示的 null 是無效規則，不能當作未設定。
     if (rejected(pr.mergeable, policy.mergeable === undefined ? { allow: ['MERGEABLE'] } : policy.mergeable)) reasons.push({ code: 'mergeable', detail: pr.mergeable });

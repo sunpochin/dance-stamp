@@ -3,7 +3,7 @@ import { contain } from './timeline.js';
 import { frameCrop } from './follow.js';
 import { isDefaultLoupe, loupeCrop, loupeLabel } from './zoom-loupe.js';
 
-/** @typedef {{width:number,height:number,time:number,draw:(context:CanvasRenderingContext2D,sx:number,sy:number,sw:number,sh:number,dx:number,dy:number,dw:number,dh:number)=>void}} Frame */
+/** @typedef {{width:number,height:number,time:number,draw:(context:CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D,sx:number,sy:number,sw:number,sh:number,dx:number,dy:number,dw:number,dh:number)=>void}} Frame */
 /** @typedef {{frame:Frame|null,track:import('./follow').Track|null}} Source */
 /** @typedef {{reference:Source,self:Source}} Sources */
 /** @param {HTMLVideoElement} video @returns {Frame|null} */
@@ -22,7 +22,7 @@ function crop(frame, track, mirror = false, loupe = null, targetWidth, targetHei
   if (!loupe || isDefaultLoupe(loupe)) return base;
   return loupeCrop(frame.width, frame.height, base, loupe, { mirror, targetWidth, targetHeight });
 }
-/** @param {CanvasRenderingContext2D} context @param {Source} source @param {number} width @param {number} height @param {boolean} mirror @param {import('./types').OverlayPresentation['reference']} layer @param {number} [alpha] @param {number} [anchor] @param {Partial<import('./types').LoupeState>|null} [loupe] */
+/** @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context @param {Source} source @param {number} width @param {number} height @param {boolean} mirror @param {import('./types').OverlayPresentation['reference']} layer @param {number} [alpha] @param {number} [anchor] @param {Partial<import('./types').LoupeState>|null} [loupe] */
 export function drawLayer(context, source, width, height, mirror, layer, alpha = 1, anchor = 0.5, loupe = null) {
   const frame = source.frame;
   if (!frame) return;
@@ -36,7 +36,7 @@ export function drawLayer(context, source, width, height, mirror, layer, alpha =
     frame.draw(context, area.x, area.y, area.width, area.height, -rect.width / 2, -rect.height / 2, rect.width, rect.height);
   } finally { context.restore(); }
 }
-/** @param {CanvasRenderingContext2D} context @param {Sources} sources @param {import('./types').Comparison} value @param {Partial<import('./types').LoupeState>|null} [loupe] */
+/** @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context @param {Sources} sources @param {import('./types').Comparison} value @param {Partial<import('./types').LoupeState>|null} [loupe] */
 export function drawSideBySide(context, sources, value, loupe = null) {
   context.fillStyle = '#080c0e'; context.fillRect(0, 0, 1280, 720);
   for (const [source, x, mirror, label] of /** @type {const} */ ([[sources.reference, 0, value.referenceMirror, '示範'], [sources.self, 640, value.selfMirror, '我']])) {
@@ -58,14 +58,14 @@ export function drawSideBySide(context, sources, value, loupe = null) {
     } finally { context.restore(); }
   }
 }
-/** @param {CanvasRenderingContext2D} context @param {number} width @param {number} height @param {Sources} sources @param {import('./types').Comparison} value @param {import('./types').OverlayPresentation} presentation @param {Partial<import('./types').LoupeState>|null} [loupe] */
+/** @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context @param {number} width @param {number} height @param {Sources} sources @param {import('./types').Comparison} value @param {import('./types').OverlayPresentation} presentation @param {Partial<import('./types').LoupeState>|null} [loupe] */
 export function drawOverlay(context, width, height, sources, value, presentation, loupe = null) {
   context.fillStyle = '#080c0e'; context.fillRect(0, 0, width, height);
   // 自己當底圖、老師最後半透明覆蓋；來源如何解碼不影響同一套裁切與變換。
   drawLayer(context, sources.self, width, height, value.selfMirror, presentation.self, 1, 0.5, loupe);
   drawLayer(context, sources.reference, width, height, value.referenceMirror, presentation.reference, presentation.opacity, 0.5, loupe);
 }
-/** @param {CanvasRenderingContext2D} context @param {HTMLCanvasElement} original @param {Sources} sources @param {import('./types').Comparison} value @param {number[]} values @param {Partial<import('./types').LoupeState>|null} [loupe] */
+/** @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context @param {HTMLCanvasElement} original @param {Sources} sources @param {import('./types').Comparison} value @param {number[]} values @param {Partial<import('./types').LoupeState>|null} [loupe] */
 export function drawAdjustedSide(context, original, sources, value, values, loupe = null) {
   // 未調整側沿用原並排像素，避免直式／鏡像另畫的原生色彩捨入。
   context.drawImage(original, 0, 0);
