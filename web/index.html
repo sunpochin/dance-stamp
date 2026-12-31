@@ -243,6 +243,23 @@
     <video id="output" aria-label="已合成的比較影片播放器" controls playsinline hidden></video>
     <p class="hint">合成約需播放一次片段，請保持前景。下載後離開本站重新播放，核對畫面、聲音與鏡像。取消不會刪除原片。</p>
   </section>
+  <section id="contact-sheet-section" aria-labelledby="contact-sheet-title">
+    <h2 id="contact-sheet-title">8 拍分解動作小抄卡</h2>
+    <p class="hint">在裝置離線把 8 個關鍵拍點拼成單張 PNG 分鏡圖卡，方便存進手機相簿複習；不寫入檔名、不傳雲端、不做評分。</p>
+    <fieldset id="contact-sheet-controls" disabled><legend>小抄卡設定</legend>
+      <div class="settings">
+        <label>畫面來源<select id="contact-sheet-mode"><option value="reference">僅老師示範</option><option value="side-by-side">並排 VS 對照</option><option value="overlay">半透明疊影</option></select></label>
+        <label>排版方向<select id="contact-sheet-layout"><option value="2x4">2×4 直式（手機相簿友善）</option><option value="4x2">4×2 橫式（桌面寬螢幕）</option></select></label>
+        <label>第幾組八拍（有拍點時）<select id="contact-sheet-eight" disabled><option value="1">無拍點（依區間等分 8 拍）</option></select></label>
+      </div>
+      <div class="actions">
+        <button type="button" id="contact-sheet-export">匯出 8 拍小抄卡（PNG）</button>
+        <a id="contact-sheet-download" href="#contact-sheet-section" hidden>下載 8 拍小抄卡</a>
+      </div>
+    </fieldset>
+    <p id="contact-sheet-status" class="hint" role="status">先選好示範影片，即可產生「僅老師示範」小抄卡；載入練習影片後開放並排與疊影模式。</p>
+    <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
+  </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
   <fieldset id="practice" data-deferred disabled><legend>練習與時間筆記</legend>
     <label>影片標題<input id="video-title" maxlength="500"></label><button type="button" id="save-title">儲存標題</button>
