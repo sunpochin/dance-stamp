@@ -41,8 +41,17 @@
         <!-- 選片文案不限定儲存位置；明列容器副檔名以相容系統選檔，實際能否播放仍由解碼驗證。 -->
         <button type="button" id="select-video" class="primary">選擇影片（MOV／MP4 等）</button><input id="reference-file" type="file" aria-label="選擇示範影片" accept=".mov,.mp4,.m4v,.webm,.mkv,video/*" hidden>
         <p id="reference-file-hint" class="hint">支援 MOV／MP4 等；選片不會自動上傳。</p></details>
-        <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
-        <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
+        <div class="reference-stage">
+          <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
+          <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
+          <div id="reference-recall-curtain" class="recall-curtain recall-curtain-video" hidden>
+            <button type="button" id="reference-recall-reveal" class="recall-curtain-button" aria-label="盲練遮罩開啟中，點按或按空白鍵揭開畫面">
+              <span id="reference-recall-cue" class="recall-cue">聽音樂</span>
+              <span id="reference-recall-sub" class="recall-sub">盲練抽考中</span>
+              <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
+            </button>
+          </div>
+        </div>
         <div class="follow-tools"><button type="button" id="reference-follow" disabled>框選老師並自動跟隨</button>
           <label class="check-label"><input type="checkbox" id="reference-follow-enabled" disabled>啟用老師跟隨裁切</label><button type="button" id="reference-follow-clear" disabled>清除老師選框</button>
           <p id="reference-follow-status" class="hint" role="status">尚未框選，使用完整畫面。</p></div>
@@ -229,7 +238,28 @@
       <p id="beat-status" class="hint" role="status">未設定拍點。</p>
       <p class="hint">拍數倒數依上方錄影速度放慢，老師停在 A 等倒數完成；不會自動移動 A 或改原片。錄影前請先保存或取消編輯。</p>
     </details>
-    <canvas id="practice-canvas" width="960" height="540" hidden aria-label="鏡像練習畫面"></canvas>
+    <fieldset id="recall-controls" class="recall-controls">
+      <legend>盲練遮罩（記憶抽考）</legend>
+      <div class="actions recall-modes">
+        <button type="button" data-recall-mode="off" aria-pressed="true">關閉</button>
+        <button type="button" data-recall-mode="alternate" aria-pressed="false">輪替抽考</button>
+        <button type="button" data-recall-mode="half-eight" aria-pressed="false">後半八拍遮罩</button>
+        <button type="button" data-recall-mode="audio-only" aria-pressed="false">全遮純聽音樂</button>
+        <button type="button" id="recall-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+      </div>
+      <p id="recall-status" class="hint" role="status" aria-live="polite" aria-atomic="true">盲練遮罩已關閉。</p>
+      <p class="hint">僅在練習播放時遮住示範畫面並保留原音訊，不計算分數或評價；暫停、點擊畫面或按空白鍵會立即揭開。錄影與匯出 VS 期間會自動停用。</p>
+    </fieldset>
+    <div class="practice-stage">
+      <canvas id="practice-canvas" width="960" height="540" hidden aria-label="鏡像練習畫面"></canvas>
+      <div id="practice-recall-curtain" class="recall-curtain recall-curtain-canvas" hidden>
+        <button type="button" id="practice-recall-reveal" class="recall-curtain-button" aria-label="盲練遮罩開啟中，點按或按空白鍵揭開鏡像畫面">
+          <span id="practice-recall-cue" class="recall-cue">聽音樂</span>
+          <span id="practice-recall-sub" class="recall-sub">盲練抽考中</span>
+          <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
+        </button>
+      </div>
+    </div>
     <div class="actions"><button type="button" id="set-a">當下設為 A</button><button type="button" id="set-b">當下設為 B</button><button type="button" id="loop">開始 A–B 循環</button><button type="button" id="mark">標記當下時間</button></div>
     <p id="loop-status" class="hint">A–B 使用上方片段起訖；練習不限制影片長度，錄影最多 60 秒。</p>
     <form id="marker-form" hidden><label>標記標題<input id="marker-title" maxlength="500" required></label><div class="settings"><label>起點（秒）<input id="marker-start" type="number" min="0" step="0.001" required></label><label>終點（可留空）<input id="marker-end" type="number" min="0" step="0.001"></label></div><label>所屬動作<select id="marker-move"><option value="">不連結動作</option></select></label><label>筆記<textarea id="marker-note" maxlength="20000" rows="3"></textarea></label><button type="submit">儲存標記</button><button id="cancel-marker" type="button">取消編輯</button></form>

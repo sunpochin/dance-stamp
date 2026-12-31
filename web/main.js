@@ -5,6 +5,7 @@ import { validateBackup, parseBackup, planBackupImport, createShare, mediaInvent
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
+import { createRecallState, setRecallMode, resetRecallLoop, advanceRecallLoop, setRecallPeek, toggleRecallPeek, evaluateRecallMask } from './recall-mask.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { createFollowUI } from './follow-ui.js';
@@ -77,6 +78,7 @@ let metadataVideoId;
 let beatEditorVideoId, beatDirty = false;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
+let recallState = createRecallState(), lastRecallStatus = '', lastRecallReason = '', lastRecallCue = '';
 
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
@@ -551,6 +553,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   self.pause(); self.removeAttribute('src'); self.load();
   const previous = urls.get('self'); if (previous) URL.revokeObjectURL(previous); urls.delete('self');
   currentVideoId = videoId; sessionMedia.set(assetId, selected.file);
+  recallState = resetRecallLoop(recallState); renderRecallMask();
   $('video-title').value = requireCurrentVideo().title; renderLibrary();
   status(`示範影片已載入：${reference.videoWidth}×${reference.videoHeight}，${(selected.duration / 1000).toFixed(1)} 秒。請選右邊練習影片，對齊同一個動作。`);
 }));
@@ -967,6 +970,7 @@ function resetBeatEditor() {
   $('beat-count-in').value = String(grid?.countInBeats || 0);
   $('beat-status').textContent = grid ? `已保存：原速 ${grid.bpm} BPM，第一拍 ${grid.firstBeatMs / 1000} 秒；${grid.countInBeats ? `${grid.countInBeats} 拍提示音倒數` : '使用秒倒數'}。` : '未設定拍點；使用秒數與秒倒數。';
   renderBeatPosition();
+  renderRecallMask();
 }
 for (const id of /** @type {const} */ (['beat-bpm', 'beat-first', 'beat-count-in'])) $(id).addEventListener('input', () => {
   beatDirty = true; $('beat-status').textContent = '拍點輸入尚未保存，現有拍點與倒數設定仍保留。';
@@ -1148,6 +1152,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
     clearDeletedPlayer('reference', ['reference', 'reference-download']); $('reference-download').hidden = true;
     currentVideoId = null; pendingLinkId = null; referenceDurationMs = 0; currentReferenceFile = null; $('confirm-link').hidden = true;
     clearMarkerEditor(); $('video-title').value = '';
+    recallState = resetRecallLoop(recallState); renderRecallMask();
   }
   if ((activeTakeId && !state.data.takes.some(t => t.id === activeTakeId)) || (pendingTakeId && !state.data.takes.some(t => t.id === pendingTakeId))) {
     clearDeletedPlayer('self', ['self', 'take-download']); $('take-download').hidden = true;
@@ -1457,6 +1462,7 @@ async function openVideoNotes(id, signal) {
   }
   // 重開筆記與新選片使用相同預設；指定 take 仍由 openTakeUnlocked 還原原配方。
   // 重連短片必須能練完整的實際媒體；舊筆記片長／超界標記仍保留，缺片時才顯示原筆記範圍。
+  recallState = resetRecallLoop(recallState); renderRecallMask();
   $('start').value = '0'; $('end').value = String((referenceDurationMs || video.durationMs) / 1000); renderLibrary();
   return true;
 }
@@ -1690,9 +1696,56 @@ function clearPracticeWatch() {
   }
   practiceFrame = undefined;
 }
+function renderRecallMask() {
+  const grid = state && currentVideo()?.beatGrid;
+  // 與拍號顯示同樣取整到毫秒，避免畫面秒數、拍號與後半八拍遮罩切換點不一致。
+  const sourceMs = Math.round(reference.currentTime * 1000);
+  const view = evaluateRecallMask(recallState, {
+    sourceMs,
+    beatGrid: grid,
+    paused: reference.paused,
+    looping,
+    // 錄影（beginTake）、匯出 VS 與比較播放皆持有 active 鎖；期間自動隔離遮罩避免誤導或影響操作。
+    suspended: !!active,
+  });
+  for (const button of $('recall-controls').querySelectorAll('button[data-recall-mode]')) {
+    button.setAttribute('aria-pressed', String(button.getAttribute('data-recall-mode') === view.mode));
+  }
+  const showRef = view.masked && referenceDurationMs > 0;
+  const showPractice = showRef && !$('practice-canvas').hidden;
+  const subText = view.beatText || (view.mode === 'alternate' ? `第 ${view.round} 輪 · 盲練抽考` : '盲練抽考中');
+  const cueKey = `${view.bigCue}|${subText}`;
+  if (cueKey !== lastRecallCue) {
+    lastRecallCue = cueKey;
+    $('reference-recall-cue').textContent = view.bigCue;
+    $('reference-recall-sub').textContent = subText;
+    $('practice-recall-cue').textContent = view.bigCue;
+    $('practice-recall-sub').textContent = subText;
+  }
+  $('reference-recall-curtain').hidden = !showRef;
+  $('practice-recall-curtain').hidden = !showPractice;
+  const peekButton = $('recall-peek');
+  peekButton.hidden = !view.canPeek || !referenceDurationMs;
+  peekButton.setAttribute('aria-pressed', String(recallState.peeking));
+  peekButton.textContent = recallState.peeking ? '重新遮住畫面' : '暫時揭開畫面';
+  // 僅在狀態原因或文案變化時更新 aria-live，避免影格迴圈連續洗版讀屏器。
+  if (view.reason !== lastRecallReason || view.label !== lastRecallStatus) {
+    lastRecallReason = view.reason;
+    lastRecallStatus = view.label;
+    $('recall-status').textContent = view.label;
+  }
+}
+function toggleRecallPeekUI(moveFocus = false) {
+  if (active || recallState.mode === 'off' || reference.paused) return;
+  recallState = toggleRecallPeek(recallState);
+  renderRecallMask();
+  // 點擊布幕揭曉後布幕會隱藏；把焦點交給仍可見的切換鈕，避免鍵盤焦點掉回 body。
+  if (moveFocus && !$('recall-peek').hidden) $('recall-peek').focus();
+}
 function stopPractice() {
   looping = false; practiceStarting = false; clearPracticeWatch(); practiceController?.abort(); practiceController = null; practiceSeek = null;
-  reference.pause(); $('loop').textContent = '開始 A–B 循環'; updateStopControl();
+  recallState = setRecallPeek(recallState, false);
+  reference.pause(); $('loop').textContent = '開始 A–B 循環'; renderRecallMask(); updateStopControl();
 }
 function applyPracticeSettings() {
   const rate = Number($('practice-rate').value);
@@ -1705,25 +1758,31 @@ function applyPracticeSettings() {
 }
 function drawPractice() {
   renderBeatPosition();
+  renderRecallMask();
   if (!$('practice-mirror').checked || reference.readyState < 2) return;
   const c = $('practice-canvas'), ctx = drawingContext(c), rect = contain(reference.videoWidth, reference.videoHeight, c.width, c.height);
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, c.width, c.height); ctx.save(); ctx.translate(c.width, 0); ctx.scale(-1, 1); ctx.drawImage(reference, rect.x, rect.y, rect.width, rect.height); ctx.restore();
 }
-async function rewindPractice(seconds, signal) {
+async function rewindPractice(seconds, signal, advanceLoop = false) {
   // tick 與 ended 可能同時抵達尾端；共用進行中的 seek，不排入第二次回捲。
   if (practiceSeek) return practiceSeek;
   // 取消等待不會取消原生 seek；新 owner 先等舊跳轉結束，避免重啟時重疊。
   const pending = (async () => {
     if (reference.seeking) await mediaAction(reference, 'seeked', () => {}, signal);
     await seek(reference, seconds, signal);
+    // 只在實際回捲完成且仍處於 A–B 循環時推進輪次，避免中止或 tick／ended 雙重計數。
+    if (advanceLoop && looping && !active && !signal.aborted) {
+      recallState = advanceRecallLoop(recallState);
+      renderRecallMask();
+    }
   })(); practiceSeek = pending;
   try { await pending; } finally { if (practiceSeek === pending) practiceSeek = null; }
 }
-async function playLoopFromA(controller) {
+async function playLoopFromA(controller, advanceLoop = false) {
   practiceStarting = true; updateStopControl();
   try {
     const { a } = practiceRange(); reference.pause();
-    await rewindPractice(a, controller.signal); controller.signal.throwIfAborted();
+    await rewindPractice(a, controller.signal, advanceLoop); controller.signal.throwIfAborted();
     applyPracticeSettings();
     // 開始就持有可取消的 owner；晚到的 seek／play 不能在使用者停止後重新啟動。
     await mediaAction(reference, 'playing', () => reference.play(), controller.signal);
@@ -1749,8 +1808,9 @@ function watchPractice() {
     if (looping && !reference.seeking) {
       try {
         const { a, b } = practiceRange();
-        // 循環中改 A 也要重新定位，不能繼續播放新起點之前的畫面。
-        if (reference.currentTime >= b || reference.currentTime < a - 0.15) await rewindPractice(a, owner.signal);
+        // 抵達 B 才算完成一輪盲練；若只是手動往回改 A，不能誤計為多跑一輪。
+        if (reference.currentTime >= b) await rewindPractice(a, owner.signal, true);
+        else if (reference.currentTime < a - 0.15) await rewindPractice(a, owner.signal, false);
       } catch (caught) {
         if (owner !== practiceController || token !== practiceToken) return;
         const error = caught instanceof Error ? caught : new Error(String(caught)); if (error.name !== 'AbortError') status(error.message); stopPractice(); return;
@@ -1764,10 +1824,30 @@ function watchPractice() {
   };
   schedule();
 }
+for (const button of $('recall-controls').querySelectorAll('button[data-recall-mode]')) {
+  button.addEventListener('click', () => {
+    if (active) return;
+    recallState = setRecallMode(recallState, button.getAttribute('data-recall-mode'));
+    renderRecallMask();
+  });
+}
+$('recall-peek').addEventListener('click', () => toggleRecallPeekUI(false));
+$('reference-recall-reveal').addEventListener('click', () => toggleRecallPeekUI(true));
+$('practice-recall-reveal').addEventListener('click', () => toggleRecallPeekUI(true));
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.code !== 'Space' && event.key !== ' ') return;
+  if (active || recallState.mode === 'off' || reference.paused || document.querySelector('dialog[open]')) return;
+  // 不搶佔原生互動元件或影片控制列的空白鍵，避免與點擊布幕揭曉重複切換。
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest('button, a, input, select, textarea, summary, video, [contenteditable="true"]')) return;
+  event.preventDefault();
+  toggleRecallPeekUI(false);
+});
 $('practice-rate').addEventListener('change', () => { if (!active) applyPracticeSettings(); });
 $('practice-mirror').addEventListener('change', () => { $('practice-canvas').hidden = !$('practice-mirror').checked; if (!active) drawPractice(); });
 reference.addEventListener('seeked', () => { if (!active) drawPractice(); });
-reference.addEventListener('timeupdate', renderBeatPosition);
+reference.addEventListener('timeupdate', () => { renderBeatPosition(); renderRecallMask(); });
 reference.addEventListener('seeking', () => {
   if (!active && looping && !practiceSeek) { stopPractice(); status('已手動跳轉並停止 A–B；重新開始會從 A 校正。'); }
 });
@@ -1778,7 +1858,8 @@ $('loop').addEventListener('click', async () => {
   if (looping) { stopPractice(); return; }
   clearPracticeWatch(); practiceController?.abort();
   const controller = new AbortController(); practiceController = controller;
-  looping = true; $('loop').textContent = '停止 A–B 循環';
+  recallState = resetRecallLoop(recallState);
+  looping = true; $('loop').textContent = '停止 A–B 循環'; renderRecallMask();
   try { await playLoopFromA(controller); if (controller === practiceController) status('A–B 循環練習中。'); }
   catch (caught) {
     if (controller !== practiceController) return;
@@ -1795,20 +1876,21 @@ reference.addEventListener('play', async () => {
     applyPracticeSettings();
     // 接過 Web Audio 的 video 不會自動回到原生出聲路徑；一般播放與循環都需恢復同一 context。
     if (audio) await prepareAudio();
-    if (!active && !reference.paused) watchPractice();
+    if (!active && !reference.paused) { renderRecallMask(); watchPractice(); }
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); reference.pause(); status(error.message); }
 });
 reference.addEventListener('pause', () => {
   if (!active && reference.paused && !practiceStarting) {
     if (reference.ended && looping) clearPracticeWatch(); else stopPractice();
   }
+  renderRecallMask();
   // 練習暫停也要釋放音訊運算；合成中的暫停由 operation 統一清理。
   if (!active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
 });
 reference.addEventListener('ended', async () => {
   const owner = practiceController;
   if (looping && !active && owner) {
-    try { await playLoopFromA(owner); }
+    try { await playLoopFromA(owner, true); }
     catch { if (owner === practiceController) stopPractice(); }
   }
 });
