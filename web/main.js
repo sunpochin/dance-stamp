@@ -4,6 +4,7 @@ import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record
 import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory } from './library.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
+import { createAudioMonitor, formatMonitorControlStatus, formatReferenceAudioStatus, normalizeMonitorMode } from './audio-monitor.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
@@ -29,6 +30,8 @@ const canvas = $('canvas'), context = drawingContext(canvas);
 const overlay = $('overlay-canvas'), overlayContext = drawingContext(overlay);
 const adjustedSide = $('adjusted-side-canvas'), adjustedSideContext = drawingContext(adjustedSide);
 const localAudio = safariAudio();
+// 監聽模組僅影響預覽；Safari 禁掛 element source 以免重觸發匯出與錄影的開頭漏音。
+const audioMonitor = createAudioMonitor({ reference, self, allowElementSource: !localAudio });
 // 只控制當前開放的介面；不改既有資料格式，也不刪除之後要恢復的功能。
 const comparisonOnly = document.body.hasAttribute('data-comparison-only');
 let camera, cameraWatch, active, referenceDurationMs = 0, selfDurationMs = 0, takeBlob, outputBlob;
@@ -62,7 +65,7 @@ const sourceTimelines = [
 // File 只保留在本次頁面；不為了重開配方而暗中複製使用者的原片。
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
-let operationTrigger, operationFocus, comparisonPlayback;
+let operationTrigger, operationFocus, comparisonPlayback, exportingVs = false;
 /** @type {{ file: File, revision: number } | null} */
 let shareDraft = null;
 let shareSending = false;
@@ -222,6 +225,8 @@ function updateOverlayControls() {
     if (sources !== overlaySources) { overlaySources = sources; resetOverlayLayout(false); resetAdjustedSide(false); }
   }
   $('export-controls').disabled = !available || !!active || storageUnconfirmed();
+  $('audio-monitor-controls').disabled = !available || storageUnconfirmed() || (!!active && !comparisonPlayback);
+  updateAudioMonitorUI();
   if (available && !active) { const value = recipe(); drawOverlay(value); drawAdjustedSide(value); }
   updateContactSheetControls(available);
 }
@@ -384,7 +389,8 @@ async function operation(task) {
     diagnostics.lastError = storageUnconfirmed() ? 'storage-unconfirmed' : error.name === 'AbortError' ? 'cancelled' : error.name === 'QuotaExceededError' ? 'storage-full' : 'operation-failed';
   } finally {
     reference.pause(); self.pause();
-    if (monitor) monitor.gain.value = 1;
+    // 離開共同預覽或匯出後恢復單片練習監聽（老師 100%、自己靜音），並還原 Safari 原生音量快照。
+    audioMonitor.apply({ exporting: false, practicing: true });
     if (audio?.state === 'running') await audio.suspend().catch(() => {});
     active = null; comparisonPlayback = null; $('controls').disabled = false; $('pause-comparison').hidden = true;
     // 比較結束先收起暫停控制，再恢復練習速度，避免下一次播放沿用合成設定。
@@ -436,6 +442,8 @@ async function prepareAudio() {
       // 同一個 video 一生只能掛一個來源節點；重試匯出時重用，避免第二次無聲或拋錯。
       audioSource.connect(monitor).connect(audio.destination);
       audioSource.connect(audioDestination);
+      // 交給監聽控制器接管已建立的單例節點，絕不再次對 reference 呼叫 createMediaElementSource。
+      audioMonitor.attach({ context: audio, referenceSource: audioSource, referenceGain: monitor });
     }
   }
   await audio.resume();
@@ -497,7 +505,10 @@ async function align(value, elapsedMs, signal, waitForFrame = false) {
 async function timeline(value, signal, exporting, captureFrame = () => {}, startOutput = () => {}, outputAudioTime = () => NaN, render = () => draw(value, !exporting)) {
   const { durationMs } = comparison(value);
   const first = positions(value, 0);
-  reference.playbackRate = value.rate; self.playbackRate = 1; self.muted = true;
+  reference.playbackRate = value.rate; self.playbackRate = 1;
+  // 匯出強制鎖定老師單軌輸出並靜音監聽；共同預覽才套用使用者所選的監聽模式並同步最新實際狀態。
+  audioMonitor.apply({ exporting, practicing: false });
+  if (!exporting) updateAudioMonitorUI();
   const starting = new AbortController(), cancelStart = () => starting.abort(signal.reason);
   signal.addEventListener('abort', cancelStart, { once: true }); if (signal.aborted) cancelStart();
   try {
@@ -1154,7 +1165,10 @@ $('export').addEventListener('click', () => operation(async signal => {
   const muted = reference.muted;
   await saveCurrentRecipe(value, signal);
   try {
+    exportingVs = true;
+    updateAudioMonitorUI();
     if (localAudio) {
+      audioMonitor.apply({ exporting: true, practicing: false });
       status('正在逐格合成，請保持此頁在前景；取消後原片與前次 VS 保留。');
       // 原配方先保存，再把本輪 Blob／空間與跟隨快照交給自己的 Worker；失敗不默退已知失步聲路。
       let result;
@@ -1183,7 +1197,7 @@ $('export').addEventListener('click', () => operation(async signal => {
         reference.muted = true;
       }
       await align(value, 0, signal); abortIfNeeded(signal);
-      monitor.gain.value = 0;
+      audioMonitor.apply({ exporting: true, practicing: false });
       /** @type {CanvasCaptureMediaStreamTrack | undefined} */
       let canvasTrack;
       status('正在準備比較畫面，請保持此頁在前景。');
@@ -1246,6 +1260,7 @@ $('export').addEventListener('click', () => operation(async signal => {
       status(storageUnconfirmed() ? `VS 已成檔可下載。${storageUnconfirmedMessage}` : `VS 已成檔但無法保存到此瀏覽器：${error.message} 請立即下載；原片仍保留。`);
     }
   } finally {
+    exportingVs = false;
     reference.pause(); self.pause();
     reference.muted = muted;
     // 取消、背景或原生錯誤立即停聲並放開 PCM，不能等編碼收尾才釋放來源。
@@ -2206,11 +2221,39 @@ $('copy-self').addEventListener('click', () => operation(async signal => {
   }, { id: take.cameraAssetId, blob }, signal);
   status('已保存我的影片副本；JSON 仍不含影片，請另行下載備份。');
 }));
+function updateAudioMonitorUI() {
+  const monitorState = audioMonitor.getState();
+  $('monitor-mode').value = monitorState.mode;
+  $('monitor-blend-controls').hidden = monitorState.mode !== 'blend';
+  const refPct = Math.round(monitorState.blendReference * 100);
+  const selfPct = Math.round(monitorState.blendSelf * 100);
+  $('monitor-ref-gain').value = String(refPct);
+  $('monitor-ref-gain-value').textContent = `${refPct}%`;
+  $('monitor-self-gain').value = String(selfPct);
+  $('monitor-self-gain-value').textContent = `${selfPct}%`;
+  const plan = audioMonitor.plan({ exporting: exportingVs, practicing: false });
+  $('monitor-status').textContent = formatMonitorControlStatus(plan);
+  if (referenceDurationMs) updateAudioStatus();
+}
+function onMonitorChange() {
+  audioMonitor.setState({
+    mode: normalizeMonitorMode($('monitor-mode').value),
+    blendReference: Number($('monitor-ref-gain').value) / 100,
+    blendSelf: Number($('monitor-self-gain').value) / 100,
+  });
+  // 共同預覽播放中即時套用聲道與音量；待機只更新狀態，不提前建立 AudioContext。
+  if (comparisonPlayback) audioMonitor.apply({ exporting: false, practicing: false });
+  updateAudioMonitorUI();
+}
+$('monitor-mode').addEventListener('change', onMonitorChange);
+$('monitor-ref-gain').addEventListener('input', onMonitorChange);
+$('monitor-self-gain').addEventListener('input', onMonitorChange);
 function updateAudioStatus() {
   // 有些瀏覽器不提供音軌資訊；未知時不冒稱有聲，最後仍須重播輸出確認。
   const video = /** @type {HTMLVideoElement & {audioTracks?: {length: number}, webkitAudioDecodedByteCount?: number, mozHasAudio?: boolean}} */ (reference);
   const hasAudio = video.audioTracks ? video.audioTracks.length > 0 : (video.webkitAudioDecodedByteCount ?? 0) > 0 ? true : video.mozHasAudio;
-  $('audio-status').textContent = hasAudio === false ? '老師影片未偵測到音軌，將輸出無聲影片；我的影片不混音。' : hasAudio === true ? '只播放老師影片的聲音，我的影片靜音。' : '只使用老師影片音訊；沒有音軌時輸出無聲。請下載後重播確認聲音。';
+  const plan = audioMonitor.plan({ exporting: exportingVs, practicing: false });
+  $('audio-status').textContent = formatReferenceAudioStatus(plan, hasAudio);
 }
 // 雲端沿用同一個取消／儲存鎖，避免下載套用期間與選片或合成互相覆寫。
 const cloud = createCloudUI({
