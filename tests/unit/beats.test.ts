@@ -1,6 +1,6 @@
 /* 檔案用途：來源拍點、慢速倒數及 v1 備份相容回歸。所在層：純資料測試。主要關聯：beats.js、library.js。 */
 import { expect, test } from 'bun:test'
-import { validateBeatGrid, beatPosition, beatTimestampMs, formatBeatLabel, countInPlan, scheduleCountIn } from '../../web/beats.js'
+import { validateBeatGrid, beatPosition, beatTimestampMs, formatBeatLabel, countInPlan, scheduleCountIn, shiftBeatGridPhase, scaleBeatGridBpm } from '../../web/beats.js'
 import { newLibrary, validateBackup, parseBackup, planBackupImport } from '../../web/library.js'
 import { positions } from '../../web/timeline.js'
 const grid = { bpm: 120, firstBeatMs: 1250, countInBeats: 8 }
@@ -123,4 +123,64 @@ test('舊 v1 沒拍點仍能重讀；新 metadata 備份、重匯與衝突副本
   incoming.takes[0].beatGrid!.firstBeatMs = 20001
   expect(() => validateBackup(incoming)).toThrow('拍點')
   expect(JSON.stringify(restored)).toBe(before)
+})
+test('相位平移支援 Salsa 1↔5 對調、半拍與負偏移正規化且不修改原物件', () => {
+  const base = Object.freeze({ bpm: 120, firstBeatMs: 1250, countInBeats: 8 })
+  // +4 拍後原第 5 拍（3250ms）應精確轉為第 1 拍，原第 2 個八拍第 1 拍（5250ms）轉為第 5 拍。
+  expect(beatPosition(base, 3250)).toEqual({ eight: 1, beat: 5 })
+  expect(beatPosition(base, 5250)).toEqual({ eight: 2, beat: 1 })
+  const swapped = shiftBeatGridPhase(base, 4)!
+  expect(swapped).toEqual({ bpm: 120, firstBeatMs: 3250, countInBeats: 8 })
+  expect(swapped).not.toBe(base)
+  expect(beatPosition(swapped, 3250)).toEqual({ eight: 1, beat: 1 })
+  expect(beatPosition(swapped, 5250)).toEqual({ eight: 1, beat: 5 })
+  // ±1 拍、±0.5 拍與 0 拍皆不 mutate 原物件。
+  expect(shiftBeatGridPhase(base, 1)?.firstBeatMs).toBe(1750)
+  expect(shiftBeatGridPhase(base, -1)?.firstBeatMs).toBe(750)
+  expect(shiftBeatGridPhase(base, 0.5)?.firstBeatMs).toBe(1500)
+  expect(shiftBeatGridPhase(base, -0.5)?.firstBeatMs).toBe(1000)
+  const zeroShift = shiftBeatGridPhase(base, 0)!
+  expect(zeroShift).toEqual(base)
+  expect(zeroShift).not.toBe(base)
+  // 負偏移以完整 8 拍週期向後正規化至 >= 0，維持 1↔5 相位。
+  const early = Object.freeze({ bpm: 120, firstBeatMs: 500, countInBeats: 4 })
+  const negSwapped = shiftBeatGridPhase(early, -4)!
+  expect(negSwapped.firstBeatMs).toBe(2500)
+  expect(beatPosition(early, 2500)).toEqual({ eight: 1, beat: 5 })
+  expect(beatPosition(negSwapped, 2500)).toEqual({ eight: 1, beat: 1 })
+  expect(shiftBeatGridPhase({ bpm: 120, firstBeatMs: 100, countInBeats: 8 }, -0.5)?.firstBeatMs).toBe(3850)
+  // 整除負週期與非整數 BPM 不得因浮點誤差多加一輪 8 拍或產生 -0。
+  const exactNegCycle = shiftBeatGridPhase({ bpm: 130, firstBeatMs: 0, countInBeats: 8 }, -24)!
+  expect(exactNegCycle.firstBeatMs).toBe(0)
+  expect(Object.is(exactNegCycle.firstBeatMs, 0)).toBe(true)
+  // 提供 durationMs 時，超出或等於影片長度須回傳 null。
+  expect(shiftBeatGridPhase(early, -4, 2500)).toBeNull()
+  expect(shiftBeatGridPhase(early, -4, 2501)?.firstBeatMs).toBe(2500)
+  expect(shiftBeatGridPhase(base, 4, 3250)).toBeNull()
+  expect(shiftBeatGridPhase(base, 4, 3251)?.firstBeatMs).toBe(3250)
+  // 非法輸入須明確拒絕。
+  for (const badOffset of [NaN, Infinity, -Infinity]) expect(() => shiftBeatGridPhase(base, badOffset)).toThrow()
+  expect(() => Reflect.apply(shiftBeatGridPhase, undefined, [base, '4'])).toThrow()
+  for (const badDuration of [0, -100, NaN, Infinity]) expect(() => shiftBeatGridPhase(base, 1, badDuration)).toThrow()
+  expect(() => shiftBeatGridPhase({ ...base, bpm: 10 }, 1)).toThrow()
+  expect(base).toEqual({ bpm: 120, firstBeatMs: 1250, countInBeats: 8 })
+})
+test('BPM 倍速／半速在 20–300 範圍外採 fail-closed 回傳 null 且不修改原物件', () => {
+  const salsaHalf = Object.freeze({ bpm: 95, firstBeatMs: 1250, countInBeats: 8 })
+  const doubled = scaleBeatGridBpm(salsaHalf, 2)!
+  expect(doubled).toEqual({ bpm: 190, firstBeatMs: 1250, countInBeats: 8 })
+  expect(doubled).not.toBe(salsaHalf)
+  expect(salsaHalf).toEqual({ bpm: 95, firstBeatMs: 1250, countInBeats: 8 })
+  // 邊界含括與超過 20..300 安全拒絕。
+  expect(scaleBeatGridBpm({ bpm: 150, firstBeatMs: 0, countInBeats: 0 }, 2)?.bpm).toBe(300)
+  expect(scaleBeatGridBpm({ bpm: 40, firstBeatMs: 0, countInBeats: 0 }, 0.5)?.bpm).toBe(20)
+  expect(scaleBeatGridBpm({ bpm: 180, firstBeatMs: 500, countInBeats: 8 }, 2)).toBeNull()
+  expect(scaleBeatGridBpm({ bpm: 30, firstBeatMs: 500, countInBeats: 8 }, 0.5)).toBeNull()
+  expect(scaleBeatGridBpm({ bpm: 39.99, firstBeatMs: 0, countInBeats: 8 }, 0.5)).toBeNull()
+  expect(scaleBeatGridBpm({ bpm: 150.01, firstBeatMs: 0, countInBeats: 8 }, 2)).toBeNull()
+  expect(scaleBeatGridBpm({ bpm: 137.5, firstBeatMs: 100, countInBeats: 4 }, 0.5)?.bpm).toBe(68.75)
+  // 非法倍率與非法 grid 處理。
+  for (const badFactor of [0, -0.5, NaN, Infinity]) expect(scaleBeatGridBpm(salsaHalf, badFactor)).toBeNull()
+  expect(Reflect.apply(scaleBeatGridBpm, undefined, [salsaHalf, '2'])).toBeNull()
+  expect(() => scaleBeatGridBpm({ ...salsaHalf, firstBeatMs: -1 }, 2)).toThrow()
 })
