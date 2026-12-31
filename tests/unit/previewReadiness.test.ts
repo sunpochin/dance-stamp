@@ -118,7 +118,7 @@ test('拒絕 SW manifest 雜湊竄改、版本漂移與二進位指紋異常', (
     writeFileSync(modelPath, new Uint8Array([0, 1, 2, 3]))
     const badModel = auditPreviewDist(scratch.dist)
     expect(badModel.ok).toBe(false)
-    expect(badModel.errors.some(err => err.includes('二進位資產指紋不符：person-model.tflite'))).toBe(true)
+    expect(badModel.errors.some(err => err.includes('固定資產指紋不符：person-model.tflite'))).toBe(true)
   } finally {
     scratch.cleanup()
   }
@@ -192,8 +192,7 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   const unexpectedVendorUrl = auditExternalUrls('vision-bundle.js', '"https://www.googleapis.com/upload/v1/track"', ["'self'", 'https://www.googleapis.com'])
   expect(unexpectedVendorUrl.errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
 
-  const unexpectedWasmUrl = auditExternalUrls('vision-wasm.js', 'fetch("https://www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com'])
-  expect(unexpectedWasmUrl.errors.some(err => err.includes('WASM loader 出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-wasm.js', 'fetch("https://www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
 
   const htmlInlineCssUrl = auditExternalUrls('index.html', '<div style="background:url(https://tracker.example.net/p.png)"></div>', ["'self'"])
   expect(htmlInlineCssUrl.errors.some(err => err.includes('未核准外部網址'))).toBe(true)
@@ -216,7 +215,9 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   expect(auditExternalUrls('index.html', '<script src="/main.js?x=1"></script>', ["'self'"], known).errors).toEqual([])
 
   expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
-  expect(auditExternalUrls('vision-wasm.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('WASM loader'))).toBe(true)
+  expect(auditExternalUrls('vision-wasm.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('mediabunny.js', 'fetch("https://www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('mediabunny.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   expect(auditExternalUrls('main.js', "fetch('//t.example.net/a'); import('//t.example.net/a.js')", ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('style.css', '@import "//t.example.net/a.css";', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
 

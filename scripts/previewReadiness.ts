@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { readAllowed } from './package-web'
 import { publicProblems } from './publicSafety'
-import { binaryAssetHashes, notices, pagesHeaders, webFiles, webHeaders } from './web-assets'
+import { binaryAssetHashes, mediabunnyAssetHashes, notices, pagesHeaders, webFiles, webHeaders } from './web-assets'
 
 // 2026-11-02 已查核的 Cloudflare Free 靜態資產上限；發布前仍須依 docs/RELEASE.md 重查官方公告。
 export const PREVIEW_LIMITS = {
@@ -24,7 +24,7 @@ const ALLOWED_USER_LINK_ORIGINS = [
   'https://myaccount.google.com',
 ] as const
 
-const VENDOR_SCRIPT_FILES = new Set(['vision-bundle.js', 'vision-wasm.js', 'vision-simd.js'])
+const VENDOR_SCRIPT_FILES = new Set(['vision-bundle.js', 'vision-wasm.js', 'vision-simd.js', 'mediabunny.js'])
 const MEDIAPIPE_DORMANT_LOG_URL = 'https://odml.pa.googleapis.com/v1/log'
 const MEDIAPIPE_DORMANT_LOG_ORIGIN = 'https://odml.pa.googleapis.com'
 // Emscripten runtime 註解內既有的標準規格／issue 參考來源；不允許任何可通過 connect-src 的執行期端點。
@@ -41,6 +41,22 @@ const EMSCRIPTEN_COMMENT_ORIGINS = new Set([
   'https://webkit.org',
   'https://bugzil.la',
   'https://www.khronos.org',
+])
+// Mediabunny 官方 bundle 註解／MPL-2.0 授權內的標準規格與參考來源；不允許任何可通過 connect-src 的端點。
+const MEDIABUNNY_COMMENT_ORIGINS = new Set([
+  'https://aomediacodec.github.io',
+  'https://bugs.chromium.org',
+  'https://developer.mozilla.org',
+  'https://exiftool.org',
+  'https://github.com',
+  'https://issues.chromium.org',
+  'https://mozilla.org',
+  'https://mp4workshop.com',
+  'https://stackoverflow.com',
+  'https://udn.realityripple.com',
+  'https://www.rfc-editor.org',
+  'https://www.w3.org',
+  'https://www.webmproject.org',
 ])
 
 const TRACKING_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
@@ -440,10 +456,11 @@ export function auditExternalUrls(
         }
       }
     } else {
+      const commentOrigins = file === 'mediabunny.js' ? MEDIABUNNY_COMMENT_ORIGINS : EMSCRIPTEN_COMMENT_ORIGINS
       for (const url of urls) {
         const origin = originOf(url)
-        if (!origin || !EMSCRIPTEN_COMMENT_ORIGINS.has(origin) || cspAllowsHost(connectSrc, origin)) {
-          errors.push(`${file}: WASM loader 出現未核准或可連線的外部網址：${url}`)
+        if (!origin || !commentOrigins.has(origin) || cspAllowsHost(connectSrc, origin)) {
+          errors.push(`${file}: 第三方套件出現未核准或可連線的外部網址：${url}`)
         }
       }
     }
@@ -554,9 +571,9 @@ export function auditPreviewDist(distDir: string, options: AuditOptions = {}): P
     totalBytes += bytes.length
     if (!largestFile || bytes.length > largestFile.bytes) largestFile = { name: file, bytes: bytes.length }
     if (bytes.length > maxFileBytes) errors.push(`檔案 ${file}（${bytes.length} bytes）超過單檔上限 ${maxFileBytes} bytes`)
-    const expectedBinary = binaryAssetHashes[file]
-    if (expectedBinary && sha256Hex(bytes) !== expectedBinary) {
-      errors.push(`二進位資產指紋不符：${file}`)
+    const expectedAssetHash = binaryAssetHashes[file] ?? mediabunnyAssetHashes[file]
+    if (expectedAssetHash && sha256Hex(bytes) !== expectedAssetHash) {
+      errors.push(`固定資產指紋不符：${file}`)
     }
   }
 
