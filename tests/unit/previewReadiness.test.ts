@@ -618,10 +618,26 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'fetch("//a,b.example/x")',
     'fetch("//a;b.example/x")',
     'fetch("//a\'b.example/x")',
+    'fetch("//a\\"b.example/x")',
+    'fetch("//a`b.example/x")',
+    'fetch("//a{b.example/x")',
+    'fetch("//a}b.example/x")',
+    'fetch("http:a{b.example/x")',
+    'class C { catch(await) {} }\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'class C { static catch(await) {} } await /`/; fetch(`\\x68ttps://example.net/x`);',
+    'const o = { catch(await) {} };\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'function outer() { const f = async () => (1 + 2)\n<!-- c\n&& await /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'function outer() { const f = async () => (1 + 2)\n--> c\n&& await /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'const s = \'<iframe srcdoc="&lt;img src=&quot;//evil.example/a.png&quot;&gt;"></iframe>\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=//evil.example/">\';',
+    'const s = \'style="background:url(&#x2f;&#x2f;evil.example/p.png)"\';',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
   expect(auditExternalUrls('index.html', '<!-- <link rel="manifest" href="/m.json"> -->', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<link rel="not-manifest" href="/m.json">', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<link rel="manifest">', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<svg><link rel="manifest" href="/m.json"></svg>', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(true)
   expect(auditExternalUrls('index.html', '<link rel=manifest href=/m.json>', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(false)
   expect(auditExternalUrls('mediabunny.js', `fetch("${['https://github.com\x0b', 'www.googleapis.com/exfil'].join('@')}");`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   expect(auditExternalUrls('mediabunny.js', 'fetch("//www\u3002googleapis\u3002com/exfil");', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)

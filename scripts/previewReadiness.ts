@@ -474,24 +474,37 @@ function readJsIdentifier(content: string, start: number): { word: string; nextI
   return { word: out, nextIndex: pos }
 }
 
-function skipJsWsAndComments(content: string, start: number): number {
+function skipJsWsAndComments(content: string, start: number, initialAtLineStart = false): number {
   const len = content.length
   let pos = start
+  let atLineStart = initialAtLineStart
   while (pos < len) {
     const ch = content[pos]
     const code = content.charCodeAt(pos)
-    if (isJsLineTerminator(code) || isJsWhitespace(ch, code)) {
+    if (isJsLineTerminator(code)) {
+      atLineStart = true
       pos++
       continue
     }
-    if (ch === '/' && content[pos + 1] === '/') {
-      pos += 2
+    if (isJsWhitespace(ch, code)) {
+      pos++
+      continue
+    }
+    if ((ch === '/' && content[pos + 1] === '/') || content.startsWith('<!--', pos) || (atLineStart && content.startsWith('-->', pos))) {
+      pos += ch === '/' ? 2 : ch === '<' ? 4 : 3
       while (pos < len && !isJsLineTerminator(content.charCodeAt(pos))) pos++
       continue
     }
     if (ch === '/' && content[pos + 1] === '*') {
       const end = content.indexOf('*/', pos + 2)
-      pos = end === -1 ? len : end + 2
+      if (end === -1) return len
+      for (let k = pos + 2; k < end; k++) {
+        if (isJsLineTerminator(content.charCodeAt(k))) {
+          atLineStart = true
+          break
+        }
+      }
+      pos = end + 2
       continue
     }
     break
@@ -654,7 +667,7 @@ function extractJsStringLiterals(content: string): string[] {
   }
 
   const isConciseAsyncContinuation = (startPos: number): boolean => {
-    const nextPos = skipJsWsAndComments(content, startPos)
+    const nextPos = skipJsWsAndComments(content, startPos, true)
     if (nextPos >= len) return false
     const nc = content[nextPos]
     if (nc === '+' && content[nextPos + 1] === '+') return false
@@ -689,7 +702,7 @@ function extractJsStringLiterals(content: string): string[] {
       if (ch === '$' && content[pos + 1] === '{') {
         literals.push(parts.join(''))
         const scope = currentScopeFlags()
-        openers.push({ type: 'brace', kind: 'template', ternaryDepth: 0, ...scope, isClassBody: false, inDeclBindingPattern: false, inDefaultRhs: false })
+        openers.push({ type: 'brace', kind: 'template', ternaryDepth: 0, ...scope, isClassBody: false, inDeclBindingPattern: false, inDefaultRhs: false, inPropValue: false })
         canStartRegex = true
         lastToken = 'exprOp'
         atLineStart = false
@@ -1269,7 +1282,7 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'catch') {
         afterExport = false
         afterExportDefault = false
-        if (!scope.inFunction && content[skipJsWsAndComments(content, i)] === '(') {
+        if (!scope.inFunction && !inClassHere && currentBraceKind() !== 'expr' && !pendingAsyncHere && content[skipJsWsAndComments(content, i)] === '(') {
           pendingCatchParam = true
         }
         canStartRegex = false
@@ -1481,7 +1494,7 @@ function stripJsControlAndContinuations(content: string): string {
 const HOST_DOT_SEP = '(?:\\.|%2e|\\u3002|\\uff0e|\\uff61)'
 const buildHostCorePattern = (includeLiteralSubDelims: boolean): string => {
   const labelChar = includeLiteralSubDelims
-    ? "(?:[a-z0-9_~!$&'()*+,;=-]+|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])"
+    ? "(?:[a-z0-9_~!$&'()*+,;=\"{}`-]+|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])"
     : '(?:[a-z0-9_~!$&*+,;=-]+|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])'
   return `(?:\\[[0-9a-f:.]+\\]|localhost${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|\\d+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|0x[0-9a-f]+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|(?:[a-z0-9-]|%[0-9a-f]{2})*%[0-9a-f]{2}(?:[a-z0-9-]|%[0-9a-f]{2})*${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|${labelChar}+(?:${HOST_DOT_SEP}${labelChar}+)+${HOST_DOT_SEP}?)`
 }
@@ -1567,7 +1580,7 @@ function extractJsExternalUrls(content: string): string[] {
   const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
   const literalAuthRegex = new RegExp(`^(?:\\/\\/+|(?:\\/|\\\\){2,})(${LITERAL_PROTOCOL_RELATIVE_AUTHORITY})`, 'i')
   const embeddedHtmlAttrRegex =
-    /(?:^|[\s<"'`])(srcset|imagesrcset|ping|xlink:href|src|href|poster|data|action|formaction|background|codebase)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
+    /(?:^|[\s<"'`])(srcset|imagesrcset|ping|style|srcdoc|xlink:href|src|href|poster|data|action|formaction|background|codebase)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
   const pushEmbeddedTarget = (rawTarget: string): void => {
     const trimmedTarget = trimControlAndSpace(rawTarget).replace(/[\t\n\r]+/g, '')
     if (!trimmedTarget) return
@@ -1600,6 +1613,51 @@ function extractJsExternalUrls(content: string): string[] {
     }
     urls.push(...extractHttpUrls(decodedCode, true))
   }
+  const scanEmbeddedHtml = (htmlSource: string, depth: number): void => {
+    for (const { tag, attrs, body } of scanHtmlTags(htmlSource)) {
+      if (tag === 'style' && body) scanEmbeddedCss(body)
+      if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
+        const refreshContent = attrs.get('content') ?? ''
+        const refreshMatch = /;\s*url\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))/i.exec(refreshContent)
+        const refreshTarget = refreshMatch?.[1] ?? refreshMatch?.[2] ?? refreshMatch?.[3]
+        if (refreshTarget) {
+          pushEmbeddedTarget(refreshTarget)
+          urls.push(...extractHttpUrls(refreshTarget, true))
+        }
+      }
+      for (const attr of HTML_URL_ATTRS) {
+        const val = attrs.get(attr)
+        if (val) {
+          pushEmbeddedTarget(val)
+          urls.push(...extractHttpUrls(val, true))
+        }
+      }
+      for (const attr of ['srcset', 'imagesrcset'] as const) {
+        const val = attrs.get(attr)
+        if (val) {
+          for (const u of parseSrcsetUrls(val)) {
+            pushEmbeddedTarget(u)
+            urls.push(...extractHttpUrls(u, true))
+          }
+        }
+      }
+      const pingVal = attrs.get('ping')
+      if (pingVal) {
+        for (const u of pingVal.trim().split(/\s+/).filter(Boolean)) {
+          pushEmbeddedTarget(u)
+          urls.push(...extractHttpUrls(u, true))
+        }
+      }
+      const styleVal = attrs.get('style')
+      if (styleVal) scanEmbeddedCss(styleVal)
+      const srcdocVal = attrs.get('srcdoc')
+      if (srcdocVal) {
+        urls.push(...extractHttpUrls(srcdocVal, true))
+        if (depth >= 4) urls.push('https://srcdoc-depth-exceeded.invalid/')
+        else scanEmbeddedHtml(srcdocVal, depth + 1)
+      }
+    }
+  }
   for (const literal of extractJsStringLiterals(content)) {
     const compact = literal.replace(/[\t\n\r]+/g, '')
     urls.push(...extractHttpUrls(literal, true), ...extractHttpUrls(compact, true))
@@ -1611,40 +1669,18 @@ function extractJsExternalUrls(content: string): string[] {
     }
     for (const candidateSource of [literal, compact]) {
       if (/<[a-zA-Z]/.test(candidateSource)) {
-        for (const { tag, attrs, body } of scanHtmlTags(candidateSource)) {
-          if (tag === 'style' && body) scanEmbeddedCss(body)
-          for (const attr of HTML_URL_ATTRS) {
-            const val = attrs.get(attr)
-            if (val) {
-              pushEmbeddedTarget(val)
-              urls.push(...extractHttpUrls(val, true))
-            }
-          }
-          for (const attr of ['srcset', 'imagesrcset'] as const) {
-            const val = attrs.get(attr)
-            if (val) {
-              for (const u of parseSrcsetUrls(val)) {
-                pushEmbeddedTarget(u)
-                urls.push(...extractHttpUrls(u, true))
-              }
-            }
-          }
-          const pingVal = attrs.get('ping')
-          if (pingVal) {
-            for (const u of pingVal.trim().split(/\s+/).filter(Boolean)) {
-              pushEmbeddedTarget(u)
-              urls.push(...extractHttpUrls(u, true))
-            }
-          }
-          const styleVal = attrs.get('style')
-          if (styleVal) scanEmbeddedCss(styleVal)
-        }
+        scanEmbeddedHtml(candidateSource, 0)
       }
       for (const match of candidateSource.matchAll(embeddedHtmlAttrRegex)) {
         const attrName = match[1].toLowerCase()
         const decodedAttr = decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '', true)
         if (!decodedAttr) continue
-        if (attrName === 'srcset' || attrName === 'imagesrcset') {
+        if (attrName === 'style') {
+          scanEmbeddedCss(decodedAttr)
+        } else if (attrName === 'srcdoc') {
+          urls.push(...extractHttpUrls(decodedAttr, true))
+          if (/<[a-zA-Z]/.test(decodedAttr)) scanEmbeddedHtml(decodedAttr, 1)
+        } else if (attrName === 'srcset' || attrName === 'imagesrcset') {
           for (const u of parseSrcsetUrls(decodedAttr)) {
             pushEmbeddedTarget(u)
             urls.push(...extractHttpUrls(u, true))
@@ -2345,7 +2381,11 @@ export function auditExternalUrls(
   if (file.endsWith('.html')) {
     auditHtmlContent(file, content, connectSrc, knownFiles, 0, errors, warnings)
     const hasManifestLink = scanHtmlTags(content).some(
-      ({ tag, attrs }) => tag === 'link' && /\bmanifest\b/i.test(attrs.get('rel') ?? ''),
+      ({ tag, attrs, foreign }) =>
+        !foreign &&
+        tag === 'link' &&
+        Boolean(attrs.get('href')?.trim()) &&
+        (attrs.get('rel') ?? '').split(/[\t\n\f\r ]+/).some(t => t.toLowerCase() === 'manifest'),
     )
     if (!hasManifestLink && file === 'index.html') {
       warnings.push('index.html 尚未附 Web App Manifest（<link rel="manifest">），iPhone／Android 加入主畫面模式將缺少獨立圖示與顯示設定')
