@@ -318,6 +318,7 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
       beatGuideTimer: 0,
       beatGuideLastIndex: -1,
       beatGuideToken: 0,
+      beatGuideWaiting: false,
       beatGuideStops: new Set<() => void>(),
       currentVideo: () => (hasGrid ? { beatGrid: { bpm: 120, firstBeatMs: 0, countInBeats: 4 } } : undefined),
       storageUnconfirmed: () => unconfirmed,
@@ -354,6 +355,7 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
       getScheduledCues: () => scheduledCues,
       setUnconfirmed: (value: boolean) => { unconfirmed = value },
       setHasGrid: (value: boolean) => { hasGrid = value },
+      setWaiting: (value: boolean) => { vm.runInContext(`beatGuideWaiting = ${value ? 'true' : 'false'}`, context) },
     }
   }
 
@@ -382,6 +384,22 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
   expect(paused.created).toHaveLength(1)
   expect(paused.created[0].suspendCalls).toBe(1)
   expect(paused.created[0].closeCalls).toBe(0)
+
+  // 暫停暖機若 resume() 失敗，須立即顯示錯誤提示而非停留在「播放後將發聲」。
+  const pausedReject = createHarness({ rejectResume: true })
+  pausedReject.reference.paused = true
+  pausedReject.api.warmBeatGuideAudio()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(pausedReject.elements['beat-guide-status'].textContent).toContain('無法啟動微弱拍點引導')
+  expect(pausedReject.created[0].closeCalls).toBe(0)
+
+  // 儲存狀態未確認且未勾選時，文字不可誤稱「已暫停」。
+  const lockedUnchecked = createHarness()
+  lockedUnchecked.elements['beat-guide'].checked = false
+  lockedUnchecked.setUnconfirmed(true)
+  lockedUnchecked.api.refreshBeatGuideStatus()
+  expect(lockedUnchecked.elements['beat-guide-status'].textContent).toContain('已鎖定')
+  expect(lockedUnchecked.elements['beat-guide-status'].textContent).not.toContain('已暫停')
 
   // 播放中若音訊狀態離開 running，tick 須自停、不誤顯「播放中」，且 resetBeatGuideSchedule 在首輪自停時不掛 interval。
   const interrupted = createHarness({ initialState: 'suspended' })
@@ -436,4 +454,13 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
   seeking.reference.seeking = true
   expect(seeking.api.scheduleBeatGuideTick(seeking.created[0])).toBe(false)
   expect(seeking.getScheduledCues()).toBe(cuesBeforeSeek)
+
+  // 緩衝等待（waiting）期間不得啟動或排程拍點，避免緩衝中多敲一聲；且 main.js 須綁定 waiting/playing。
+  const buffering = createHarness({ initialState: 'suspended' })
+  buffering.setWaiting(true)
+  await buffering.api.startBeatGuide()
+  expect(buffering.getScheduledCues()).toBe(0)
+  expect(buffering.getIntervals()).toBe(0)
+  expect(mainJs).toContain("reference.addEventListener('waiting'")
+  expect(mainJs).toContain("reference.addEventListener('playing'")
 })

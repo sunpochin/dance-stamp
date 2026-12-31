@@ -33,7 +33,7 @@ let camera, cameraWatch, active, referenceDurationMs = 0, selfDurationMs = 0, ta
 let audio, audioSource, monitor, audioDestination;
 // 拍點引導使用獨立 AudioContext，絕不綁定 <video> 來源或混入匯出音軌，停止／離頁即可直接 close() 釋放資源。
 /** @type {AudioContext | undefined} */ let beatGuideAudio;
-let beatGuideTimer = 0, beatGuideLastIndex = -1, beatGuideToken = 0;
+let beatGuideTimer = 0, beatGuideLastIndex = -1, beatGuideToken = 0, beatGuideWaiting = false;
 /** @type {Set<() => void>} */ const beatGuideStops = new Set();
 const urls = new Map();
 const following = createFollowUI({ reference, self }, {
@@ -1711,7 +1711,7 @@ function clearPracticeWatch() {
   practiceFrame = undefined;
 }
 function beatGuideBlocked() {
-  return (typeof storageUnconfirmed === 'function' && storageUnconfirmed()) || !!reference.seeking;
+  return (typeof storageUnconfirmed === 'function' && storageUnconfirmed()) || !!reference.seeking || beatGuideWaiting;
 }
 function beatGuideGrid() {
   return state && referenceDurationMs ? currentVideo()?.beatGrid : undefined;
@@ -1720,7 +1720,10 @@ function refreshBeatGuideStatus(message) {
   if (message) { $('beat-guide-status').textContent = message; return; }
   // 儲存狀態未確認時控制項已被鎖定，狀態列須如實提示暫停並保持 VM 抽測相容。
   if (typeof storageUnconfirmed === 'function' && storageUnconfirmed()) {
-    $('beat-guide-status').textContent = '儲存狀態尚未確認，已暫停微弱拍點引導並鎖定控制。';
+    // 未勾選時控制項僅被鎖定而非中斷播放，文字須如實區分以免誤導使用者。
+    $('beat-guide-status').textContent = $('beat-guide').checked
+      ? '儲存狀態尚未確認，已暫停微弱拍點引導並鎖定控制。'
+      : '儲存狀態尚未確認，已鎖定微弱拍點引導控制。';
     return;
   }
   if (!$('beat-guide').checked) {
@@ -1753,6 +1756,7 @@ function clearBeatGuideQueue() {
 /** @param {{ close?: boolean, message?: string }} [options] */
 function stopBeatGuide({ close = true, message } = {}) {
   beatGuideToken++;
+  beatGuideWaiting = false;
   clearBeatGuideQueue();
   if (close && beatGuideAudio) {
     // 先摘除參考再 close，避免關閉期間另一道 async 啟動誤關新的 AudioContext。
@@ -1767,9 +1771,9 @@ function stopBeatGuide({ close = true, message } = {}) {
 function scheduleBeatGuideTick(ctx) {
   const grid = beatGuideGrid();
   const storageLocked = typeof storageUnconfirmed === 'function' && storageUnconfirmed();
-  if (!grid || !$('beat-guide').checked || active || storageLocked || reference.seeking || reference.paused || document.hidden || ctx.state !== 'running') {
+  if (!grid || !$('beat-guide').checked || active || storageLocked || reference.seeking || beatGuideWaiting || reference.paused || document.hidden || ctx.state !== 'running') {
     // 影片仍在播放但音訊系統中斷時給明確訊息，避免 stopBeatGuide() 後誤顯示「播放中」。
-    const interrupted = grid && $('beat-guide').checked && !active && !storageLocked && !reference.seeking && !reference.paused && !document.hidden && ctx.state !== 'running';
+    const interrupted = grid && $('beat-guide').checked && !active && !storageLocked && !reference.seeking && !beatGuideWaiting && !reference.paused && !document.hidden && ctx.state !== 'running';
     stopBeatGuide({
       close: !$('beat-guide').checked,
       message: interrupted ? '微弱拍點引導已中斷（音訊暫停），請重新播放影片重試。' : undefined,
@@ -1818,7 +1822,12 @@ function warmBeatGuideAudio() {
       if (beatGuideAudio === ctx && (active || beatGuideBlocked() || reference.paused || !beatGuideGrid() || document.hidden)) {
         ctx.suspend().catch(() => {});
       }
-    }).catch(() => {});
+    }).catch(() => {
+      // 暫停暖機時若 resume() 失敗也要即時告知，避免狀態列仍誤寫「播放老師影片後將發聲」。
+      if (beatGuideAudio === ctx && $('beat-guide').checked) {
+        refreshBeatGuideStatus('無法啟動微弱拍點引導，請確認瀏覽器允許聲音後重試。');
+      }
+    });
   } catch {
     stopBeatGuide({ close: true });
     refreshBeatGuideStatus('無法啟動微弱拍點引導，請確認瀏覽器允許聲音後重試。');
@@ -1838,9 +1847,9 @@ async function startBeatGuide(preparedCtx, preparedResume) {
     const ctx = preparedCtx && beatGuideAudio === preparedCtx && preparedCtx.state !== 'closed' ? preparedCtx : beatGuideAudio;
     // 沿用暖機手勢建立的 resume Promise，避免重複呼叫 ctx.resume()。
     await (preparedCtx === ctx && preparedResume ? preparedResume : ctx.resume());
-    // 等待 resume 期間若儲存鎖定或開始 seek，必須立刻停止並掛起音訊，不可在鎖定或跳轉中偷排拍點。
+    // 等待 resume 期間若儲存鎖定、跳轉或緩衝等待，必須立刻擋下不可偷排拍點；僅非緩衝阻擋才掛起音訊，避免短暫緩衝反覆 suspend/resume。
     if (token !== beatGuideToken || !$('beat-guide').checked || active || beatGuideBlocked() || !beatGuideGrid() || reference.paused || document.hidden || beatGuideAudio !== ctx) {
-      if (token === beatGuideToken && beatGuideAudio === ctx && (beatGuideBlocked() || active || reference.paused || document.hidden)) stopBeatGuide({ close: false });
+      if (token === beatGuideToken && beatGuideAudio === ctx && !beatGuideWaiting && (beatGuideBlocked() || active || reference.paused || document.hidden)) stopBeatGuide({ close: false });
       return;
     }
     if (ctx.state !== 'running') { refreshBeatGuideStatus('音訊尚未啟動，請再次播放影片重試。'); return; }
@@ -1946,6 +1955,16 @@ reference.addEventListener('seeking', () => {
   if ($('beat-guide').checked) { beatGuideToken++; clearBeatGuideQueue(); }
   if (!active && looping && !practiceSeek) { stopPractice(); status('已手動跳轉並停止 A–B；重新開始會從 A 校正。'); }
 });
+reference.addEventListener('waiting', () => {
+  // 媒體緩衝暫停推進時清掉預排拍點並使待決啟動失效，避免緩衝期間多敲一聲。
+  beatGuideWaiting = true;
+  if ($('beat-guide').checked) { beatGuideToken++; clearBeatGuideQueue(); }
+});
+reference.addEventListener('playing', () => {
+  if (!beatGuideWaiting) return;
+  beatGuideWaiting = false;
+  if (!active && !reference.paused && $('beat-guide').checked) resetBeatGuideSchedule();
+});
 $('set-a').addEventListener('click', () => { if (!active && !selfDurationMs) $('start').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 A。'); });
 $('set-b').addEventListener('click', () => { if (!active && !selfDurationMs) $('end').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 B。'); });
 $('loop').addEventListener('click', async () => {
@@ -1978,7 +1997,7 @@ reference.addEventListener('play', async () => {
 });
 reference.addEventListener('pause', () => {
   if (!active && reference.paused && !practiceStarting) {
-    if (reference.ended && looping) { clearPracticeWatch(); clearBeatGuideQueue(); } else stopPractice();
+    if (reference.ended && looping) { beatGuideWaiting = false; clearPracticeWatch(); clearBeatGuideQueue(); } else stopPractice();
   }
   // 練習暫停也要釋放音訊運算；合成中的暫停由 operation 統一清理。
   if (!active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
