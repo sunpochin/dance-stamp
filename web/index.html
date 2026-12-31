@@ -41,7 +41,7 @@
         <!-- 選片文案不限定儲存位置；明列容器副檔名以相容系統選檔，實際能否播放仍由解碼驗證。 -->
         <button type="button" id="select-video" class="primary">選擇影片（MOV／MP4 等）</button><input id="reference-file" type="file" aria-label="選擇示範影片" accept=".mov,.mp4,.m4v,.webm,.mkv,video/*" hidden>
         <p id="reference-file-hint" class="hint">支援 MOV／MP4 等；選片不會自動上傳。</p></details>
-        <div class="reference-stage">
+        <div id="reference-stage" class="reference-stage">
           <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
           <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
           <div id="reference-recall-curtain" class="recall-curtain recall-curtain-video" hidden>
@@ -246,6 +246,7 @@
         <button type="button" data-recall-mode="half-eight" aria-pressed="false">後半八拍遮罩</button>
         <button type="button" data-recall-mode="audio-only" aria-pressed="false">全遮純聽音樂</button>
         <button type="button" id="recall-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+        <button type="button" id="recall-fullscreen" hidden>全螢幕盲練（含遮罩）</button>
       </div>
       <p id="recall-status" class="hint" role="status" aria-live="polite" aria-atomic="true">盲練遮罩已關閉。</p>
       <p class="hint">僅在練習播放時遮住示範畫面並保留原音訊，不計算分數或評價；暫停、點擊畫面或按空白鍵會立即揭開。錄影與匯出 VS 期間會自動停用。</p>

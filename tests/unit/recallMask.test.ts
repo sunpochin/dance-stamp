@@ -128,6 +128,14 @@ test('全遮純聽音樂支援暫時揭曉、暫停即揭曉與錄影／匯出�
     expect(suspendedView.canPeek).toBe(false)
   }
 
+  // 示範輪、缺拍點、第一拍前與後半八拍的前 4 拍即使帶 peeking=true 仍不可揭曉（canPeek=false）。
+  const peekedHalf = setRecallPeek(createRecallState('half-eight'), true)
+  expect(evaluateRecallMask(peekedHalf, { sourceMs: 1250, beatGrid: grid, paused: false })).toMatchObject({ reason: 'cue-beats', canPeek: false, masked: false })
+  expect(evaluateRecallMask(peekedHalf, { sourceMs: 500, beatGrid: grid, paused: false })).toMatchObject({ reason: 'before-first-beat', canPeek: false, masked: false })
+  expect(evaluateRecallMask(peekedHalf, { sourceMs: 3500, beatGrid: undefined, paused: false })).toMatchObject({ reason: 'missing-beat-grid', canPeek: false, masked: false })
+  expect(evaluateRecallMask(peekedHalf, { sourceMs: 3500, beatGrid: grid, paused: false })).toMatchObject({ reason: 'peek', canPeek: true, masked: false })
+  expect(evaluateRecallMask(setRecallPeek(createRecallState('alternate'), true), { sourceMs: 2000, paused: false, looping: true })).toMatchObject({ reason: 'demo-loop', canPeek: false, masked: false })
+
   // off 模式與異常輸入皆採安全回退，不拋例外也不誤遮蔽。
   expect(setRecallPeek(createRecallState('off'), true).peeking).toBe(false)
   const badState = { mode: 'alternate' as const, loopIndex: -3, peeking: false }
@@ -138,15 +146,23 @@ test('靜態接線保留減少動態、無障礙宣告與既有 #practice detail
   const html = readFileSync(resolve(root, 'web/index.html'), 'utf8')
   const css = readFileSync(resolve(root, 'web/style.css'), 'utf8')
   const assets = readFileSync(resolve(root, 'scripts/web-assets.ts'), 'utf8')
+  const main = readFileSync(resolve(root, 'web/main.js'), 'utf8')
 
   expect(assets).toContain("'recall-mask.js'")
   expect(html).toContain('id="recall-controls"')
   expect(html).toContain('id="recall-status"')
   expect(html).toContain('role="status"')
   expect(html).toContain('aria-pressed="true"')
+  expect(html).toContain('id="reference-stage"')
+  expect(html).toContain('id="recall-fullscreen"')
   expect(html).toContain('id="reference-recall-curtain"')
   expect(html).toContain('id="practice-recall-curtain"')
   expect(css).toContain('prefers-reduced-motion: reduce')
+  expect(css).toContain('.reference-stage:fullscreen')
+  expect(main).toContain('disablePictureInPicture')
+  expect(main).toContain('enterpictureinpicture')
+  expect(main).toContain('fullscreenchange')
+  expect(main).toContain('if (!currentRecallView().canPeek) return;')
 
   // tests/browser/beats.js 會點選 #practice details summary，不可在 #practice 內新增第二個 details。
   const practiceBlock = html.slice(html.indexOf('<fieldset id="practice"'), html.indexOf('<section id="library-panel"'))

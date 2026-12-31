@@ -31,6 +31,7 @@ export interface Elements {
   "beat-clear": HTMLButtonElement;
   "beat-status": HTMLParagraphElement;
   "beat-position": HTMLParagraphElement;
+  "reference-stage": HTMLDivElement;
   "reference-recall-curtain": HTMLDivElement;
   "reference-recall-reveal": HTMLButtonElement;
   "reference-recall-cue": HTMLSpanElement;
@@ -41,6 +42,7 @@ export interface Elements {
   "practice-recall-sub": HTMLSpanElement;
   "recall-controls": HTMLFieldSetElement;
   "recall-peek": HTMLButtonElement;
+  "recall-fullscreen": HTMLButtonElement;
   "recall-status": HTMLParagraphElement;
 
   "offline-status": HTMLParagraphElement;

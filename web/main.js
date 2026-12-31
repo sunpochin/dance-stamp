@@ -1696,11 +1696,11 @@ function clearPracticeWatch() {
   }
   practiceFrame = undefined;
 }
-function renderRecallMask() {
+function currentRecallView() {
   const grid = state && currentVideo()?.beatGrid;
   // 與拍號顯示同樣取整到毫秒，避免畫面秒數、拍號與後半八拍遮罩切換點不一致。
   const sourceMs = Math.round(reference.currentTime * 1000);
-  const view = evaluateRecallMask(recallState, {
+  return evaluateRecallMask(recallState, {
     sourceMs,
     beatGrid: grid,
     paused: reference.paused,
@@ -1708,6 +1708,34 @@ function renderRecallMask() {
     // 錄影（beginTake）、匯出 VS 與比較播放皆持有 active 鎖；期間自動隔離遮罩避免誤導或影響操作。
     suspended: !!active,
   });
+}
+function syncRecallMediaGuards() {
+  const guardMedia = recallState.mode !== 'off' && !active;
+  // 盲練開啟時阻擋單一影片的子母畫面與原生全螢幕，避免布幕被留在原頁面而露出示範畫面。
+  if ('disablePictureInPicture' in reference) reference.disablePictureInPicture = guardMedia;
+  if (guardMedia) reference.setAttribute('controlslist', 'nofullscreen');
+  else reference.removeAttribute('controlslist');
+  if (guardMedia && document.pictureInPictureElement === reference) {
+    document.exitPictureInPicture().catch(() => {});
+    status('盲練遮罩開啟中已離開子母畫面，以免遮罩失效；若需子母畫面請先關閉盲練遮罩。');
+  }
+  if (guardMedia && document.fullscreenElement === reference) {
+    document.exitFullscreen().catch(() => {});
+    status('已離開單一影片全螢幕，請改用「全螢幕盲練（含遮罩）」以免遮罩失效。');
+  }
+  const stage = $('reference-stage'), fsButton = $('recall-fullscreen');
+  const canStageFullscreen = !!document.fullscreenEnabled && typeof stage.requestFullscreen === 'function';
+  fsButton.hidden = !guardMedia || !referenceDurationMs || !canStageFullscreen;
+  fsButton.textContent = document.fullscreenElement === stage ? '離開全螢幕盲練' : '全螢幕盲練（含遮罩）';
+}
+function renderRecallMask() {
+  let view = currentRecallView();
+  // 離開可揭曉區間（如進入下一組八拍前 4 拍、缺拍點回退或輪替示範輪）即清掉 peeking，確保下次盲練照常遮罩。
+  if (recallState.peeking && !view.canPeek) {
+    recallState = setRecallPeek(recallState, false);
+    view = currentRecallView();
+  }
+  syncRecallMediaGuards();
   for (const button of $('recall-controls').querySelectorAll('button[data-recall-mode]')) {
     button.setAttribute('aria-pressed', String(button.getAttribute('data-recall-mode') === view.mode));
   }
@@ -1737,6 +1765,8 @@ function renderRecallMask() {
 }
 function toggleRecallPeekUI(moveFocus = false) {
   if (active || recallState.mode === 'off' || reference.paused) return;
+  // 僅於目前確實處於可揭曉盲練狀態時切換，防止前 4 拍或示範輪誤觸空白鍵提前解除後續遮罩。
+  if (!currentRecallView().canPeek) return;
   recallState = toggleRecallPeek(recallState);
   renderRecallMask();
   // 點擊布幕揭曉後布幕會隱藏；把焦點交給仍可見的切換鈕，避免鍵盤焦點掉回 body。
@@ -1832,6 +1862,14 @@ for (const button of $('recall-controls').querySelectorAll('button[data-recall-m
   });
 }
 $('recall-peek').addEventListener('click', () => toggleRecallPeekUI(false));
+$('recall-fullscreen').addEventListener('click', () => {
+  if (active || recallState.mode === 'off' || !referenceDurationMs) return;
+  const stage = $('reference-stage');
+  if (document.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
+  else if (typeof stage.requestFullscreen === 'function') stage.requestFullscreen().catch(() => { status('瀏覽器未允許進入全螢幕盲練。'); });
+});
+reference.addEventListener('enterpictureinpicture', syncRecallMediaGuards);
+document.addEventListener('fullscreenchange', syncRecallMediaGuards);
 $('reference-recall-reveal').addEventListener('click', () => toggleRecallPeekUI(true));
 $('practice-recall-reveal').addEventListener('click', () => toggleRecallPeekUI(true));
 document.addEventListener('keydown', event => {
@@ -1841,6 +1879,8 @@ document.addEventListener('keydown', event => {
   // 不搶佔原生互動元件或影片控制列的空白鍵，避免與點擊布幕揭曉重複切換。
   const target = event.target instanceof Element ? event.target : null;
   if (target?.closest('button, a, input, select, textarea, summary, video, [contenteditable="true"]')) return;
+  // 前 4 拍或示範輪不允許預先切換暫時揭曉，也不吞掉非盲練時段的空白鍵。
+  if (!currentRecallView().canPeek) return;
   event.preventDefault();
   toggleRecallPeekUI(false);
 });
@@ -1874,6 +1914,7 @@ reference.addEventListener('play', async () => {
   if (active) return;
   try {
     applyPracticeSettings();
+    renderRecallMask();
     // 接過 Web Audio 的 video 不會自動回到原生出聲路徑；一般播放與循環都需恢復同一 context。
     if (audio) await prepareAudio();
     if (!active && !reference.paused) { renderRecallMask(); watchPractice(); }
