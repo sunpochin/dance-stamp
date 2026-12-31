@@ -49,7 +49,7 @@ test('八拍只跟來源時間走；三速度對應相同第一拍及八拍邊�
   expect(beatPosition(fractional, 1250 + 8 * 60000 / 137.5)).toEqual({ eight: 2, beat: 1 })
   expect(countInPlan({ ...grid, bpm: 20 }, 0.5).durationMs).toBe(48000)
 })
-test('beatTimestampMs 與 formatBeatLabel 往返三速度與小數 BPM，並拒絕越界與無效輸入', () => {
+test('beatTimestampMs 與 formatBeatLabel 往返三速度與小數 BPM，並拒絕無效 BeatGrid 與越界輸入', () => {
   for (const bpm of [60, 120, 137.5]) {
     const testGrid = { bpm, firstBeatMs: 1250, countInBeats: 8 }
     for (const rate of [0.5, 0.75, 1]) {
@@ -57,8 +57,6 @@ test('beatTimestampMs 與 formatBeatLabel 往返三速度與小數 BPM，並拒�
       for (let eight = 1; eight <= 3; eight++) {
         for (let beat = 1; beat <= 8; beat++) {
           const sourceMs = beatTimestampMs(testGrid, eight, beat)
-          expect(sourceMs).not.toBeNull()
-          if (sourceMs === null) continue
           expect(beatPosition(testGrid, sourceMs)).toEqual({ eight, beat })
           expect(formatBeatLabel(beatPosition(testGrid, sourceMs))).toBe(`8×${eight} · ${beat}`)
           if (sourceMs <= recipe.endMs) {
@@ -69,21 +67,15 @@ test('beatTimestampMs 與 formatBeatLabel 往返三速度與小數 BPM，並拒�
       }
     }
   }
-  // 片長邊界採半開區間 [0, durationMs)：剛好落在片尾或超過片長回傳 null。
-  expect(beatTimestampMs(grid, 1, 1, 1250)).toBeNull()
-  expect(beatTimestampMs(grid, 1, 1, 1251)).toBe(1250)
-  expect(beatTimestampMs(grid, 2, 1, 5250)).toBeNull()
-  expect(beatTimestampMs(grid, 2, 1, 5251)).toBe(5250)
-  expect(beatTimestampMs(grid, 1, 1, 0)).toBeNull()
-  expect(beatTimestampMs(grid, 1, 1, -100)).toBeNull()
-  expect(beatTimestampMs(grid, 1, 1, NaN)).toBeNull()
-  // 無效拍點設定、非正整數八拍或越界拍號皆安全回傳 null。
-  expect(beatTimestampMs(undefined, 1, 1)).toBeNull()
-  expect(beatTimestampMs({ bpm: 19, firstBeatMs: 0, countInBeats: 8 }, 1, 1)).toBeNull()
-  expect(beatTimestampMs({ bpm: 301, firstBeatMs: 0, countInBeats: 8 }, 1, 1)).toBeNull()
-  expect(beatTimestampMs({ bpm: 120, firstBeatMs: -1, countInBeats: 8 }, 1, 1)).toBeNull()
-  for (const badEight of [0, -1, 1.5, NaN]) expect(beatTimestampMs(grid, badEight, 1)).toBeNull()
-  for (const badBeat of [0, 9, -2, 2.5, NaN]) expect(beatTimestampMs(grid, 1, badBeat)).toBeNull()
+  // 沿用 main 既有拋錯契約與 validateBeatGrid 限制：拒絕無效 BPM、非整數／負數 firstBeatMs、非法 countInBeats 與越界拍號。
+  expect(() => beatTimestampMs(/** @type {any} */ (undefined), 1, 1)).toThrow()
+  expect(() => beatTimestampMs({ bpm: 19, firstBeatMs: 0, countInBeats: 8 }, 1, 1)).toThrow()
+  expect(() => beatTimestampMs({ bpm: 301, firstBeatMs: 0, countInBeats: 8 }, 1, 1)).toThrow()
+  expect(() => beatTimestampMs({ bpm: 120, firstBeatMs: -1, countInBeats: 8 }, 1, 1)).toThrow()
+  expect(() => beatTimestampMs({ bpm: 120, firstBeatMs: 1.5, countInBeats: 8 }, 1, 1)).toThrow()
+  expect(() => beatTimestampMs({ bpm: 120, firstBeatMs: 0, countInBeats: 1 }, 1, 1)).toThrow()
+  for (const badEight of [0, -1, 1.5, NaN]) expect(() => beatTimestampMs(grid, badEight, 1)).toThrow()
+  for (const badBeat of [0, 9, -2, 2.5, NaN]) expect(() => beatTimestampMs(grid, 1, badBeat)).toThrow()
   // formatBeatLabel 明確契約：有效位置回傳 `8×{eight} · {beat}`，null 或異常欄位回傳 null。
   expect(formatBeatLabel({ eight: 2, beat: 5 })).toBe('8×2 · 5')
   expect(formatBeatLabel(null)).toBeNull()
