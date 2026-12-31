@@ -145,7 +145,7 @@ test('真正 check-staged 拒絕受保護分支、detached HEAD、敏感檔、�
     writeFileSync(join(fixture, 'notes.md'), 'initial\n')
     expect(git(['init', '--quiet', '-b', 'chore/trial']).exitCode).toBe(0)
     expect(git(['add', '--all']).exitCode).toBe(0)
-    expect(git(['commit', '--quiet', '--no-verify', '-m', 'init']).exitCode).toBe(0)
+    expect(git(['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'init']).exitCode).toBe(0)
 
     // 乾淨任務分支且無部分暫存應放行。
     writeFileSync(join(fixture, 'notes.md'), 'clean update\n')

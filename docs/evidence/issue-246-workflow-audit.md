@@ -23,10 +23,10 @@
 | 合併提交與時間 | `d77cea14d8c75f2af0b1e3868d7ba0dd4009ca27`（head `809ce22d1f585e63e4b52173e8b1e2099da5d818`），合併時間 `2026-11-03T04:50:09Z`（台北 `12:50:09`） |
 | 七日觀察最早滿期 | `2026-11-10T04:50:09Z`（台北 `12:50:09`） |
 | 本次稽核時間與基線 | `2026-12-31T15:19Z`（距合併 **58 日 10 小時**，逾七日滿期 51 日）；`origin/main` `22b13a5`，合併後共 **102** 個 commits |
-| 原 PR #250 程式／測試／證據 19 檔差異 | `git diff --stat d77cea14..HEAD -- scripts/check-harness.ts tests/unit/harness.test.ts docs/evidence/issue-249-spec-kit-lean.md docs/evidence/spec-kit-lean-249/` → **0 檔變動**（exit 0） |
+| 原 PR #250 程式／測試／證據 19 檔差異 | `git diff --stat d77cea14d8c75f2af0b1e3868d7ba0dd4009ca27..22b13a52523044aef2b6dacabbf7957d2f27821a -- scripts/check-harness.ts tests/unit/harness.test.ts docs/evidence/issue-249-spec-kit-lean.md docs/evidence/spec-kit-lean-249/` → **0 檔變動**（exit 0） |
 | `vendor/agent-work-methods/` 與 lock 差異 | 同期 **0 檔變動**，固定副本與入口未漂移或被升版覆蓋 |
 | `TECHNICAL.md` 索引保留 | 原 #249 條目仍完整保留（合併時 `d77cea14` 位於第 405 行、`origin/main` `22b13a5` 位於第 463 行、本 PR 新增 4 行後位於第 467 行） |
-| 回歸／revert／熱修搜尋 | `git log d77cea14..HEAD` 訊息檢索 `revert/249/250/drift/漂移/spec-kit/lean` → **無相關 revert 或熱修**（僅見後續測試整併與匯出原型提交） |
+| 回歸／revert／熱修搜尋 | `git log d77cea14..22b13a5` 訊息檢索 `revert/249/250/drift/漂移/spec-kit/lean` → **無相關 revert 或熱修**（僅見後續測試整併與匯出原型提交） |
 | 同步觀察到的主線流程演進 | 主線另新增 `.coderabbit.yaml`（#300）、`reviewlatch.json` 與 `scripts/pr-cli.ts`、跨聊天自動續跑邊界（#291／#292）、AI 開票建議層級（#324／#325）；均未推翻或破壞 #250 提示與護欄 |
 
 **結論**：PR #250 的合併後存續與回歸檢查**通過**。小修正維持零回歸，不需要 revert 或補丁。
@@ -80,8 +80,8 @@
 ## 7. 重現與驗證命令
 
 ```sh
-# 1. 核對 PR #250 合併後原 19 檔無回歸或修改
-git diff --stat d77cea14d8c75f2af0b1e3868d7ba0dd4009ca27..HEAD -- \
+# 1. 核對 PR #250 合併至本次稽核基線（22b13a5）期間原 19 檔無回歸或修改
+git diff --stat d77cea14d8c75f2af0b1e3868d7ba0dd4009ca27..22b13a52523044aef2b6dacabbf7957d2f27821a -- \
   scripts/check-harness.ts tests/unit/harness.test.ts \
   docs/evidence/issue-249-spec-kit-lean.md docs/evidence/spec-kit-lean-249/
 
