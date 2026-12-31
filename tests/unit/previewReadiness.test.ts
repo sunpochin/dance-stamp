@@ -725,6 +725,31 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   expect(auditExternalUrls('main.js', "fetch('//t.example.net/a'); import('//t.example.net/a.js')", ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('style.css', '@import "//t.example.net/a.css";', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
 
+  for (const jsCase of [
+    'let a\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'var a\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'let x = 1, a\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'let a\nif (x) await /`/; fetch(`\\x68ttps://example.net/x`);',
+    'let a\n/* comment */\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'let a\nawait /"/; fetch("\\x68ttps://example.net/x");',
+    'let a\nawait /\'/; fetch(\'\\x68ttps://example.net/x\');',
+    'function outer() { const await = 1; const f = async () => () => await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'function outer() { const await = 1; const f = async () => x => await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'function outer() { const await = 1; const f = async () => `a${() => await / 2}`; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'function outer() { const await = 1; const y = cond ? async () => x : await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'function outer() { const await = 1; const y = a ? b ? async () => 1 : await / 2 : 3; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'function outer() { const await = 1; const o = { a: cond ? async () => 1 : await / 2 }; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'function outer() { const await = 1; switch (k) { case async () => 1: await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    'const f = async () => () => 1\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
+    'const g = () => await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'function* gen() { const g = () => yield / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+  ]) {
+    expect(auditExternalUrls('main.js', jsCase, ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  }
+  expect(auditExternalUrls('vision-bundle.js', 'let a\nawait /`/; fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`);', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'function outer() { const await = 1; const f = async () => () => await / 2; fetch("\\x68ttps://www.googleapis.com/upload/v1/track"); const z = 4 / 2; }', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'let a\n= 1; const f = async () => cond ? await /x/ : 1; const g = async () => () =>\nawait / 2;', ["'self'"]).errors).toEqual([])
+
   const scratch = makeScratchDist()
   try {
     const mainPath = join(scratch.dist, 'main.js')

@@ -534,6 +534,11 @@ function extractJsStringLiterals(content: string): string[] {
     inFunction: boolean
     isClassBody: boolean
   }
+  interface ConciseArrowState {
+    openerLen: number
+    isAsync: boolean
+    startTernaryDepth: number
+  }
   let lastToken: LexToken = 'semiOrBlockEnd'
   let canStartRegex = true
   let atLineStart = true
@@ -555,8 +560,14 @@ function extractJsStringLiterals(content: string): string[] {
   const pendingGeneratorByDepth = new Set<number>()
   const pendingBraceByDepth = new Map<number, PendingBraceState[]>()
   const pendingArrowAsyncByDepth = new Set<number>()
-  const conciseAsyncOpenerLens = new Set<number>()
+  const conciseArrowStack: ConciseArrowState[] = []
   let i = 0
+
+  const popConciseArrowsAtOrAbove = (depth: number): void => {
+    while (conciseArrowStack.length > 0 && conciseArrowStack[conciseArrowStack.length - 1].openerLen >= depth) {
+      conciseArrowStack.pop()
+    }
+  }
 
   const currentScopeFlags = () => {
     let lastBraceIdx = -1
@@ -569,10 +580,10 @@ function extractJsStringLiterals(content: string): string[] {
         break
       }
     }
-    for (const conciseLen of conciseAsyncOpenerLens) {
-      if (conciseLen > lastBraceIdx) {
-        return { ...braceFlags, inAsync: true }
-      }
+    const topConcise = conciseArrowStack[conciseArrowStack.length - 1]
+    if (topConcise && topConcise.openerLen > lastBraceIdx) {
+      // 最內層簡潔箭頭建立獨立函式邊界（非 generator，且同步箭頭會將外層 async 遮蔽回 false）。
+      return { inAsync: topConcise.isAsync, inGenerator: false, inFunction: true }
     }
     return braceFlags
   }
@@ -635,7 +646,7 @@ function extractJsStringLiterals(content: string): string[] {
     for (const key of pendingGeneratorByDepth) if (key > depth) pendingGeneratorByDepth.delete(key)
     for (const key of pendingBraceByDepth.keys()) if (key > depth) pendingBraceByDepth.delete(key)
     for (const key of pendingArrowAsyncByDepth) if (key > depth) pendingArrowAsyncByDepth.delete(key)
-    for (const key of conciseAsyncOpenerLens) if (key > depth) conciseAsyncOpenerLens.delete(key)
+    popConciseArrowsAtOrAbove(depth + 1)
   }
 
   const resetPendingStatementFlags = () => {
@@ -715,30 +726,57 @@ function extractJsStringLiterals(content: string): string[] {
     return len
   }
 
+  const handleLineTerminator = (resumePos: number): void => {
+    const depth = openers.length
+    // ECMAScript [no LineTerminator here]：換行會切斷待接續的 async / arrow，並觸發 return/yield/break/continue 與未續接宣告之 ASI。
+    pendingAsyncByDepth.delete(depth)
+    pendingArrowAsyncByDepth.delete(depth)
+    if (!isInClassBody() && currentBraceKind() !== 'expr') {
+      justClosedNormalParen = false
+    }
+    const nextPos = skipJsWsAndComments(content, resumePos, true)
+    if (!canStartRegex && conciseArrowStack.some(entry => entry.openerLen >= depth) && !isConciseAsyncContinuation(nextPos)) {
+      popConciseArrowsAtOrAbove(depth)
+    }
+    if (asiOnNewline) {
+      lastToken = 'semiOrBlockEnd'
+      canStartRegex = true
+      asiOnNewline = false
+      labelAsiPending = false
+      if (topLevelDeclDepth !== null && depth === topLevelDeclDepth) {
+        topLevelDeclDepth = null
+        inTopLevelDeclInit = false
+      }
+      return
+    }
+    // 未初始化之 let/var 宣告（例如 `let a\nawait /x/`）若下一行非 `,`、`=` 或 `for` 的 `in`/`of`，即因 ASI 結束；已進入初始值時若無二元/成員續接亦同。
+    if (topLevelDeclDepth !== null && depth === topLevelDeclDepth) {
+      const nextCh = content[nextPos]
+      const nextIsAssign = nextCh === '=' && content[nextPos + 1] !== '=' && content[nextPos + 1] !== '>'
+      if (!inTopLevelDeclInit) {
+        const nextWord = innermostParenKind() === 'for' ? readJsIdentifier(content, nextPos)?.word : undefined
+        const canContinueDecl = nextCh === ',' || nextIsAssign || nextWord === 'in' || nextWord === 'of'
+        if (lastToken !== 'declKw' && !justSawComma && !canContinueDecl) {
+          topLevelDeclDepth = null
+          inTopLevelDeclInit = false
+          lastToken = 'semiOrBlockEnd'
+          canStartRegex = true
+        }
+      } else if (!canStartRegex && nextCh !== ',' && !isConciseAsyncContinuation(nextPos)) {
+        topLevelDeclDepth = null
+        inTopLevelDeclInit = false
+        lastToken = 'semiOrBlockEnd'
+        canStartRegex = true
+      }
+    }
+  }
+
   while (i < len) {
     const ch = content[i]
     const code = content.charCodeAt(i)
     if (isJsLineTerminator(code)) {
       atLineStart = true
-      // ECMAScript [no LineTerminator here]：換行會切斷待接續的 async / arrow，並觸發 return/yield/break/continue 之 ASI。
-      pendingAsyncByDepth.delete(openers.length)
-      pendingArrowAsyncByDepth.delete(openers.length)
-      if (!isInClassBody() && currentBraceKind() !== 'expr') {
-        justClosedNormalParen = false
-      }
-      if (!canStartRegex && conciseAsyncOpenerLens.has(openers.length) && !isConciseAsyncContinuation(i + 1)) {
-        conciseAsyncOpenerLens.delete(openers.length)
-      }
-      if (asiOnNewline) {
-        lastToken = 'semiOrBlockEnd'
-        canStartRegex = true
-        asiOnNewline = false
-        labelAsiPending = false
-        if (topLevelDeclDepth !== null && openers.length === topLevelDeclDepth) {
-          topLevelDeclDepth = null
-          inTopLevelDeclInit = false
-        }
-      }
+      handleLineTerminator(i + 1)
       i++
       continue
     }
@@ -763,24 +801,7 @@ function extractJsStringLiterals(content: string): string[] {
         }
       }
       if (hadNewline) {
-        pendingAsyncByDepth.delete(openers.length)
-        pendingArrowAsyncByDepth.delete(openers.length)
-        if (!isInClassBody() && currentBraceKind() !== 'expr') {
-          justClosedNormalParen = false
-        }
-        if (!canStartRegex && conciseAsyncOpenerLens.has(openers.length) && !isConciseAsyncContinuation(end + 2)) {
-          conciseAsyncOpenerLens.delete(openers.length)
-        }
-        if (asiOnNewline) {
-          lastToken = 'semiOrBlockEnd'
-          canStartRegex = true
-          asiOnNewline = false
-          labelAsiPending = false
-          if (topLevelDeclDepth !== null && openers.length === topLevelDeclDepth) {
-            topLevelDeclDepth = null
-            inTopLevelDeclInit = false
-          }
-        }
+        handleLineTerminator(end + 2)
       }
       i = end + 2
       continue
@@ -975,7 +996,9 @@ function extractJsStringLiterals(content: string): string[] {
           inPropValue: false,
         })
       } else if (lastToken === 'arrow') {
-        conciseAsyncOpenerLens.delete(depth)
+        if (conciseArrowStack.length > 0 && conciseArrowStack[conciseArrowStack.length - 1].openerLen === depth) {
+          conciseArrowStack.pop()
+        }
         pendingMethodAsyncByDepth.delete(depth)
         pendingGeneratorByDepth.delete(depth)
         openers.push({
@@ -1067,7 +1090,15 @@ function extractJsStringLiterals(content: string): string[] {
     }
     if (ch === ':') {
       clearNonArrowPendingAtCurrentDepth()
-      if (getTernaryDepth() > 0) {
+      const depth = openers.length
+      const prevTernaryDepth = getTernaryDepth()
+      // 三元條件的 `:`（未比箭頭起始層更深）或 `switch` `case:` 皆會結束該層簡潔箭頭主體。
+      while (conciseArrowStack.length > 0) {
+        const topConcise = conciseArrowStack[conciseArrowStack.length - 1]
+        if (topConcise.openerLen !== depth || prevTernaryDepth > topConcise.startTernaryDepth) break
+        conciseArrowStack.pop()
+      }
+      if (prevTernaryDepth > 0) {
         decTernaryDepth()
         lastToken = 'exprOp'
       } else {
@@ -1131,7 +1162,11 @@ function extractJsStringLiterals(content: string): string[] {
       lastToken = 'arrow'
       resetPendingStatementFlags()
       arrowIsAsync = wasArrowAsync
-      if (wasArrowAsync) conciseAsyncOpenerLens.add(depth)
+      conciseArrowStack.push({
+        openerLen: depth,
+        isAsync: wasArrowAsync,
+        startTernaryDepth: getTernaryDepth(),
+      })
       i += 2
       continue
     }
@@ -1476,7 +1511,7 @@ function extractJsStringLiterals(content: string): string[] {
       const depth = openers.length
       clearNonArrowPendingAtCurrentDepth()
       pendingBraceByDepth.delete(depth)
-      conciseAsyncOpenerLens.delete(depth)
+      popConciseArrowsAtOrAbove(depth)
       if (topLevelDeclDepth !== null && depth === topLevelDeclDepth) {
         topLevelDeclDepth = null
         inTopLevelDeclInit = false
@@ -1490,7 +1525,7 @@ function extractJsStringLiterals(content: string): string[] {
     if (ch === ',') {
       const depth = openers.length
       clearNonArrowPendingAtCurrentDepth()
-      conciseAsyncOpenerLens.delete(depth)
+      popConciseArrowsAtOrAbove(depth)
       if (topLevelDeclDepth !== null) {
         if (depth === topLevelDeclDepth) inTopLevelDeclInit = false
         else if (depth > topLevelDeclDepth) {

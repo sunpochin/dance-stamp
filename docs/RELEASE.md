@@ -88,7 +88,7 @@ CI 沿用完整 check，另執行相同 package／check:package。只建立及�
 
 固定main `7dede9f` 的本輪建置有25檔（含`_headers`），最大為14,466,654bytes的WASM；檔數與每檔大小均低於上述Free靜態限制。這只核對此版公開程式資產，不能證明帳戶的共用額度或帳單。
 
-2026-12-29 部署前整備盤點（以 `e86ec22` 基底建置靜態版本 `56183fbb2bd528b1`）：目前 `dist/web/` 共 **39 檔**、**33,296,859 bytes（31.75 MiB）**，其中 SW manifest 涵蓋 **37 檔**（不含 `sw.js` 與 `_headers`），最大單檔仍為 `vision-simd.wasm`（14,466,654 bytes / 13.80 MiB），低於 Cloudflare Free 的 20,000 檔／單檔 25 MiB 上限。現階段主要缺口如下（保留現行政策，不擅自修改帳戶或執行正式部署）：
+2026-12-29 部署前整備盤點（以 `e86ec22` 基底建置靜態版本 `56183fbb2bd528b1`）：當時 `dist/web/` 共 **39 檔**、**33,296,859 bytes（31.75 MiB）**，其中 SW manifest 涵蓋 **37 檔**（不含 `sw.js` 與 `_headers`），最大單檔仍為 `vision-simd.wasm`（14,466,654 bytes / 13.80 MiB），低於 Cloudflare Free 的 20,000 檔／單檔 25 MiB 上限。現階段主要缺口如下（保留現行政策，不擅自修改帳戶或執行正式部署）：
 
 - **Workers vs Pages 設定差異**：`wrangler.jsonc` 為 **Workers Static Assets**（`assets.directory: "./dist/web"`、`previews: {}`、`build.command: "bun run build"`、無 `main` 與 `run_worker_first`）；不含 Pages 專用的 `pages_build_output_dir`。若改用 Cloudflare Pages 須以 CLI 明確指定 `dist/web`。
 - **乾淨網址轉址與 `.tflite` MIME**：未明設 `assets.html_handling`（預設 `auto-trailing-slash` 會把 `/metronome.html` 307 轉址至 `/metronome`，目前靠 `web/sw.js` 的 `navigationResponse` 緩和）；`person-model.tflite` 未於 `_headers` 指定 `Content-Type: application/octet-stream`（`issue-15-hosted-preview.md` 曾實測託管站缺 MIME，且若改用分路徑規則須同步檢核 `web/sw.js`）。
