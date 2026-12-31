@@ -328,9 +328,10 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
 
 function extractHttpUrls(content: string): string[] {
   const urls: string[] = []
-  for (const match of content.matchAll(/https?:\/\/[^\s'"`<>)]+/g)) {
+  // 大小寫不敏感比對 http(s):// 與 ws(s)://，避免以 HTTPS:// 或 WebSocket 字面量繞過靜態盤點。
+  for (const match of content.matchAll(/(?:https?|wss?):\/\/[^\s'"`<>)]+/gi)) {
     // 移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col，確保 URL 解析出真實 origin。
-    const cleaned = match[0].replace(/[.,;]+$/, '').replace(/^(https?:\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+    const cleaned = match[0].replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
     urls.push(cleaned)
   }
   return urls
@@ -355,15 +356,32 @@ function parseHtmlAttributes(attrs: string): Map<string, string> {
   return map
 }
 
-function resolveLocalHtmlTarget(file: string, target: string): string | null {
-  if (!target || target.startsWith('#') || /^(?:data|blob|mailto|tel|javascript):/i.test(target)) return null
+type HtmlTargetClassification =
+  | { kind: 'ignored' }
+  | { kind: 'local'; path: string }
+  | { kind: 'external'; origin: string | null }
+
+const HTML_URL_ATTRS = ['src', 'href', 'poster', 'data', 'action', 'formaction'] as const
+const LOCAL_RESOURCE_TAGS = new Set(['link', 'img', 'iframe', 'source', 'video', 'audio', 'embed', 'object', 'track'])
+
+function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassification {
+  const target = rawTarget.trim()
+  if (!target || target.startsWith('#') || /^(?:data|blob|mailto|tel|javascript):/i.test(target)) {
+    return { kind: 'ignored' }
+  }
   try {
+    // 先依 HTML 文件位置正規化 URL 再判斷 origin，避免前置空白或相對寫法繞過外部來源檢查。
     const resolved = new URL(target, `https://local.invalid/${file}`)
-    if (resolved.origin !== 'https://local.invalid') return null
+    if (resolved.origin !== 'https://local.invalid') {
+      return { kind: 'external', origin: resolved.origin === 'null' ? null : resolved.origin }
+    }
     const pathname = resolved.pathname.replace(/^\/+/, '')
-    return pathname || 'index.html'
+    return { kind: 'local', path: pathname || 'index.html' }
   } catch {
-    return null
+    if (/^(?:[a-z][a-z\d+.-]*:)?\/\//i.test(target)) {
+      return { kind: 'external', origin: null }
+    }
+    return { kind: 'ignored' }
   }
 }
 
@@ -387,41 +405,52 @@ export function auditExternalUrls(
       if (body.length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
       const src = attrs.get('src')
       if (src) {
-        if (/^(?:https?:)?\/\//i.test(src)) errors.push(`${file}: 禁止載入外部 script：${src}`)
-        else {
-          const localPath = resolveLocalHtmlTarget(file, src)
-          if (knownFiles && localPath && !knownFiles.has(localPath)) errors.push(`${file}: 找不到本機 script 目標：${src}`)
+        const classified = classifyHtmlTarget(file, src)
+        if (classified.kind === 'external') errors.push(`${file}: 禁止載入外部 script：${src}`)
+        else if (classified.kind === 'local' && knownFiles && !knownFiles.has(classified.path)) {
+          errors.push(`${file}: 找不到本機 script 目標：${src}`)
         }
       }
     }
-    for (const match of content.matchAll(/<(link|img|iframe|source|video|audio)\b([^>]*)>/gi)) {
+    for (const match of content.matchAll(/<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*)>/g)) {
       const tag = match[1].toLowerCase()
+      if (tag === 'script') continue
       const attrs = parseHtmlAttributes(match[2])
-      const targets = [attrs.get('src'), attrs.get('href'), attrs.get('poster')].filter((v): v is string => Boolean(v))
+      const entries: Array<{ attr: string; target: string }> = []
+      for (const attr of HTML_URL_ATTRS) {
+        const value = attrs.get(attr)
+        if (value) entries.push({ attr, target: value })
+      }
       const srcset = attrs.get('srcset')
       if (srcset) {
         for (const candidate of srcset.split(',')) {
           const urlPart = candidate.trim().split(/\s+/)[0]
-          if (urlPart) targets.push(urlPart)
+          if (urlPart) entries.push({ attr: 'srcset', target: urlPart })
         }
       }
-      for (const target of targets) {
-        if (/^(?:https?:)?\/\//i.test(target)) errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
-        else {
-          const localPath = resolveLocalHtmlTarget(file, target)
-          if (knownFiles && localPath && !knownFiles.has(localPath)) errors.push(`${file}: 找不到本機資源目標：${target}`)
+      for (const { attr, target } of entries) {
+        const classified = classifyHtmlTarget(file, target)
+        if (tag === 'a' && attr === 'href') {
+          if (classified.kind === 'external') {
+            if (!classified.origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === classified.origin)) {
+              errors.push(`${file}: <a> 包含未核准外部連結：${target}`)
+            }
+          }
+          continue
+        }
+        if (classified.kind === 'external') {
+          errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
+        } else if (
+          classified.kind === 'local' &&
+          knownFiles &&
+          LOCAL_RESOURCE_TAGS.has(tag) &&
+          !knownFiles.has(classified.path)
+        ) {
+          errors.push(`${file}: 找不到本機資源目標：${target}`)
         }
       }
     }
-    for (const match of content.matchAll(/<a\b([^>]*)>/gi)) {
-      const href = parseHtmlAttributes(match[1]).get('href')
-      if (!href || !/^(?:https?:)?\/\//i.test(href)) continue
-      const origin = originOf(href.startsWith('//') ? `https:${href}` : href)
-      if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
-        errors.push(`${file}: <a> 包含未核准外部連結：${href}`)
-      }
-    }
-    // 額外掃描整份 HTML 所有 http(s) 與 CSS url(//...)，防堵未加引號屬性、inline style 或 srcset 夾帶外部請求。
+    // 額外掃描整份 HTML 所有 http(s)/ws(s) 與 CSS url(//...)，防堵未加引號屬性、inline style 或 srcset 夾帶外部請求。
     for (const url of extractHttpUrls(content)) {
       const origin = originOf(url)
       if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {

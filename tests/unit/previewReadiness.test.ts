@@ -213,6 +213,24 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   expect(auditExternalUrls('index.html', '<script src="missing.js"></script>', ["'self'"], known).errors.some(err => err.includes('找不到本機 script'))).toBe(true)
   expect(auditExternalUrls('index.html', '<link rel="stylesheet" href="missing.css">', ["'self'"], known).errors.some(err => err.includes('找不到本機資源'))).toBe(true)
   expect(auditExternalUrls('index.html', '<script src="/main.js?x=1"></script>', ["'self'"], known).errors).toEqual([])
+  expect(auditExternalUrls('index.html', '<script src=" //accounts.google.com/gsi/client"></script>', ["'self'"], known).errors.some(err => err.includes('外部 script'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<img src=" //evil.example/a.png">', ["'self'"], known).errors.some(err => err.includes('外部資源'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<a href=" //evil.example/x">x</a>', ["'self'"], known).errors.some(err => err.includes('未核准外部連結'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<a href="https://drive.google.com/">Drive</a>', ["'self'"], known).errors).toEqual([])
+
+  for (const html of [
+    '<input type=image src="//evil.example/x">',
+    '<embed src="//evil.example/x">',
+    '<object data="//evil.example/x"></object>',
+    '<form action="//evil.example/x">',
+    '<button formaction="//evil.example/x">go</button>',
+  ]) {
+    expect(auditExternalUrls('index.html', html, ["'self'"]).errors.some(err => err.includes('外部資源'))).toBe(true)
+  }
+
+  expect(auditExternalUrls('main.js', 'fetch("HTTPS://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-wasm.js', 'new WebSocket("ws://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
 
   expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-wasm.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
