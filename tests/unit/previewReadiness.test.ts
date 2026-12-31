@@ -739,6 +739,17 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<noscript><div title="</noscript><img src=//evil.example/x.png>"></div></noscript>',
     '<noscript><noscript><!--</noscript><script src="//evil.example/x.js"></script></noscript>',
     '<meta http-equiv="refresh" content="0.5foo,url=//evil.example/">',
+    '<img alt="x\0src=/&#9;/evil.example/a.png"><noscript><!--</noscript><img alt="x" src="/&#9;/evil.example/a.png">',
+    '<meta name="x\0http-equiv=refresh\0content=0.5foo,url=/&#9;/evil.example/"><noscript><!--</noscript><meta name="x" http-equiv="refresh" content="0.5foo,url=/&#9;/evil.example/">',
+    '<div data-a="1\0style=background:url(\\2f\\2f evil.example/a.png)"></div><noscript><!--</noscript><div data-a="1" style="background:url(\\2f\\2f evil.example/a.png)"></div>',
+    '<iframe data-a="1\0srcdoc=&lt;img src=&quot;/&#9;/evil.example/x.png&quot;&gt;"></iframe><noscript><!--</noscript><iframe data-a="1" srcdoc="&lt;img src=&quot;/&#9;/evil.example/x.png&quot;&gt;"></iframe>',
+    '<noscript><!--</noscript a="><!--"><script src="/&#9;/evil.example/x.js"></script>-->',
+    '<noscript><!--</noscript a=\'><!--\'><img src="/&#9;/evil.example/x.png">-->',
+    '<noscript><!--</noscript a="><!--"><meta http-equiv="refresh" content="0;url=/&#9;/evil.example/">-->',
+    '<style></style a="><!--"><script src="/&#9;/evil.example/x.js"></script>-->',
+    '<script><!--</script a="><!--"><img src="//evil.example/x.png">-->',
+    '<svg><foreignObject><noscript><!--</noscript a="><!--"><script src="/&#9;/evil.example/x.js"></script>--></foreignObject></svg>',
+    '<iframe srcdoc="&lt;noscript&gt;&lt;!--&lt;/noscript a=&quot;&gt;&lt;!--&quot;&gt;&lt;img src=&quot;/&amp;#9;/evil.example/x.png&quot;&gt;--&gt;"></iframe>',
   ]) {
     expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
   }
@@ -830,6 +841,8 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'let a = 1 ? () => {}\n: 2, [await] = []; await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
     'let a = x => y => {}\n, [await] = []; await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
     'let a = 1 ? () => {}\n: () => {}\n, await; await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'const s = "<meta name=\\"x\\x00http-equiv=refresh\\x00content=0.5foo,url=//evil.example/\\"><noscript><!--</noscript><meta name=\\"x\\" http-equiv=\\"refresh\\" content=\\"0.5foo,url=//evil.example/\\">";',
+    'const s = `<noscript><!--</noscript a="><!--"><meta http-equiv=refresh content="0.5foo,url=//evil.example/">--></noscript>`;',
   ]) {
     expect(auditExternalUrls('main.js', jsCase, ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   }
@@ -843,6 +856,9 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   expect(auditExternalUrls('vision-bundle.js', 'async function f() { class C { a = x => y => {}\n[await /`/]() { fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`); } } }', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'async function f() { class C { a = 1 ? () => {}\n: await / 2; } fetch("\\x68ttps://www.googleapis.com/upload/v1/track"); const z = 4 / 2; }', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'let a = () => {}\n, await; await / 2; fetch("\\x68ttps://www.googleapis.com/upload/v1/track"); const z = 4 / 2;', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'const s = "<meta name=\\"x\\x00http-equiv=refresh\\x00content=0.5foo,url=//www.googleapis.com/upload/v1/track\\"><noscript><!--</noscript><meta name=\\"x\\" http-equiv=\\"refresh\\" content=\\"0.5foo,url=//www.googleapis.com/upload/v1/track\\">";', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'const s = `<noscript><!--</noscript a="><!--"><meta http-equiv=refresh content="0.5foo,url=//www.googleapis.com/upload/v1/track">-->`;', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<noscript><link rel="manifest" href="/manifest.json"></noscript>', ["'self'"], new Set(['index.html', 'manifest.json'])).warnings.some(warn => warn.includes('Web App Manifest'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'const s = "<noscript><meta http-equiv=refresh content=0;url=/&#9;/www.googleapis.com/upload/v1/track></noscript>";', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'let a\nawait /`/; fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`);', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'function outer() { const await = 1; const f = async () => () => await / 2; fetch("\\x68ttps://www.googleapis.com/upload/v1/track"); const z = 4 / 2; }', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)

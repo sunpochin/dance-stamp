@@ -2147,6 +2147,57 @@ function findHtmlCommentEnd(content: string, afterOpener: number): number {
   return normalEnd + 3
 }
 
+function scanHtmlTagAttributes(
+  content: string,
+  startPos: number,
+  attrs: Map<string, string> | null,
+): { nextPos: number; selfClosing: boolean } {
+  const len = content.length
+  let pos = startPos
+  let selfClosing = false
+  // 採狀態機解析屬性（雙引號、單引號、無引號各自獨立），僅以 HTML5 ASCII 空白分隔，避免 \u00a0 誤切屬性或引號內 `>` 提早結束起始／結束標籤。
+  while (pos < len) {
+    while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
+    if (pos >= len) break
+    if (content[pos] === '>') {
+      pos++
+      break
+    }
+    if (content[pos] === '/' && content[pos + 1] === '>') {
+      selfClosing = true
+      pos += 2
+      break
+    }
+    const attrStart = pos
+    while (pos < len && !/[\t\n\f\r =/>]/.test(content[pos])) pos++
+    const rawName = content.slice(attrStart, pos)
+    if (!rawName) {
+      pos++
+      continue
+    }
+    const key = attrs ? rawName.toLowerCase() : ''
+    while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
+    let rawVal = ''
+    if (pos < len && content[pos] === '=') {
+      pos++
+      while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
+      if (pos < len && (content[pos] === '"' || content[pos] === "'")) {
+        const quote = content[pos++]
+        const valStart = pos
+        while (pos < len && content[pos] !== quote) pos++
+        if (attrs) rawVal = content.slice(valStart, pos)
+        if (pos < len && content[pos] === quote) pos++
+      } else {
+        const valStart = pos
+        while (pos < len && !/[\t\n\f\r >]/.test(content[pos])) pos++
+        if (attrs) rawVal = content.slice(valStart, pos)
+      }
+    }
+    if (attrs && !attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal, true))
+  }
+  return { nextPos: pos, selfClosing }
+}
+
 function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
   const isRawTextTag = (tag: string): boolean => RAW_HTML_TEXT_TAGS.has(tag) || (rawNoscript && tag === 'noscript')
   const tags: ScannedHtmlTag[] = []
@@ -2257,8 +2308,12 @@ function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
           }
         }
       }
-      const closeGt = content.indexOf('>', lt + 2)
-      i = closeGt === -1 ? len : closeGt + 1
+      if (closeName) {
+        i = scanHtmlTagAttributes(content, lt + 2 + closeName[1].length, null).nextPos
+      } else {
+        const closeGt = content.indexOf('>', lt + 2)
+        i = closeGt === -1 ? len : closeGt + 1
+      }
       continue
     }
     TAG_NAME_STICKY.lastIndex = lt + 1
@@ -2272,48 +2327,9 @@ function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
     }
     const tag = nameMatch[1].toLowerCase()
     const attrs = new Map<string, string>()
-    let pos = lt + 1 + nameMatch[1].length
-    let selfClosing = false
-    // 採狀態機解析屬性（雙引號、單引號、無引號各自獨立），僅以 HTML5 ASCII 空白分隔，避免 \u00a0 誤切屬性或提早結束標籤。
-    while (pos < len) {
-      while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
-      if (pos >= len) break
-      if (content[pos] === '>') {
-        pos++
-        break
-      }
-      if (content[pos] === '/' && content[pos + 1] === '>') {
-        selfClosing = true
-        pos += 2
-        break
-      }
-      const attrStart = pos
-      while (pos < len && !/[\t\n\f\r =/>]/.test(content[pos])) pos++
-      const rawName = content.slice(attrStart, pos)
-      if (!rawName) {
-        pos++
-        continue
-      }
-      const key = rawName.toLowerCase()
-      while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
-      let rawVal = ''
-      if (pos < len && content[pos] === '=') {
-        pos++
-        while (pos < len && /[\t\n\f\r ]/.test(content[pos])) pos++
-        if (pos < len && (content[pos] === '"' || content[pos] === "'")) {
-          const quote = content[pos++]
-          const valStart = pos
-          while (pos < len && content[pos] !== quote) pos++
-          rawVal = content.slice(valStart, pos)
-          if (pos < len && content[pos] === quote) pos++
-        } else {
-          const valStart = pos
-          while (pos < len && !/[\t\n\f\r >]/.test(content[pos])) pos++
-          rawVal = content.slice(valStart, pos)
-        }
-      }
-      if (!attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal, true))
-    }
+    const parsedStart = scanHtmlTagAttributes(content, lt + 1 + nameMatch[1].length, attrs)
+    let pos = parsedStart.nextPos
+    const selfClosing = parsedStart.selfClosing
     if (inForeignContent() && (HTML_FOREIGN_BREAKOUT_TAGS.has(tag) || (tag === 'font' && (attrs.has('color') || attrs.has('face') || attrs.has('size'))))) {
       popForeignToIntegrationPoint()
     }
@@ -2376,8 +2392,7 @@ function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
           }
           if (ch === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
             body = content.slice(pos, p)
-            const gt = content.indexOf('>', p + 8)
-            pos = gt === -1 ? len : gt + 1
+            pos = scanHtmlTagAttributes(content, p + 8, null).nextPos
             break
           }
           p++
@@ -2397,8 +2412,7 @@ function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
           if (ch === '<') {
             if (content[p + 1] === '/' && matchesScriptTag(p + 2)) {
               body = content.slice(pos, p)
-              const gt = content.indexOf('>', p + 8)
-              pos = gt === -1 ? len : gt + 1
+              pos = scanHtmlTagAttributes(content, p + 8, null).nextPos
               break
             }
             if (matchesScriptTag(p + 1)) {
@@ -2435,11 +2449,11 @@ function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
       }
     } else if (!currentlyForeign && isRawTextTag(tag)) {
       const rest = content.slice(pos)
-      const closePattern = new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])[^>]*>`, 'i')
+      const closePattern = new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])`, 'i')
       const closeMatch = closePattern.exec(rest)
       if (closeMatch) {
         body = rest.slice(0, closeMatch.index)
-        pos += closeMatch.index + closeMatch[0].length
+        pos = scanHtmlTagAttributes(content, pos + closeMatch.index + 2 + tag.length, null).nextPos
       } else {
         body = rest
         pos = len
@@ -2466,10 +2480,9 @@ function scanHtmlTagsForAudit(content: string): ScannedHtmlTag[] {
   // `<noscript>` 在停用腳本時為一般 HTML 容器、啟用腳本時為 rawtext；雙模式並掃且去重，避免任一模式遭屬性/註解內的 `</noscript>` 截斷繞過。
   const normalTags = scanHtmlTags(content, false)
   if (!/<noscript(?=[\t\n\f\r />])/i.test(content)) return normalTags
-  const tagKey = (entry: ScannedHtmlTag): string => {
-    const attrParts = [...entry.attrs.entries()].map(([k, v]) => `${k}=${v}`).join('\0')
-    return `${entry.tag}\0${entry.foreign ? '1' : '0'}\0${entry.body ?? ''}\0${attrParts}`
-  }
+  const tagKey = (entry: ScannedHtmlTag): string =>
+    // 採 JSON 序列化所有結構欄位，避免屬性值含 NUL 位元組時與其他標籤發生鍵值碰撞而漏掃。
+    JSON.stringify([entry.tag, Boolean(entry.foreign), entry.body ?? null, [...entry.attrs.entries()]])
   const seen = new Set(normalTags.map(tagKey))
   for (const entry of scanHtmlTags(content, true)) {
     if (entry.tag === 'noscript') continue
@@ -2808,7 +2821,7 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.html')) {
     auditHtmlContent(file, content, connectSrc, knownFiles, 0, errors, warnings)
-    const hasManifestLink = scanHtmlTags(content).some(
+    const hasManifestLink = scanHtmlTags(content, true).some(
       ({ tag, attrs, foreign }) =>
         !foreign &&
         tag === 'link' &&
