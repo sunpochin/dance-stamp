@@ -759,4 +759,91 @@ describe('手勢遙控相機隱私與資源釋放', () => {
     expect(await second).toEqual({ ok: false, aborted: true });
     expect(lastStatus).toBe('已停止');
   });
+
+  test('推論失敗與缺幀不清除冷卻與釋放鎖，且 pending 指令在冷卻到期後仍保留執行中狀態', async () => {
+    // 1. 空幀／遮擋不等於放手：lockedGesture 必須保留直到觀測到完整自然姿勢。
+    const machine = createGestureStateMachine({ minHoldMs: 1500, cooldownMs: 2500 });
+    for (const f of makeSequence('raise_right_hand', 0, 1500)) machine.push(f);
+    expect(machine.getState().status).toBe('triggered');
+    const lost = machine.push({ timeMs: 1600, landmarks: [] });
+    expect(lost.status).toBe('cooldown');
+    expect(lost.awaitingRelease).toBe(true);
+    const retriggeredWithoutRelease = makeSequence('raise_right_hand', 4100, 1600)
+      .map(f => machine.push(f).event)
+      .filter(Boolean);
+    expect(retriggeredWithoutRelease).toEqual([]);
+    // 完整觀測到自然姿勢後才解除鎖定，並於下一次停留 1.5 秒正常觸發。
+    machine.push({ timeMs: 5800, landmarks: makeNeutralPose() });
+    const afterRelease = makeSequence('raise_right_hand', 5900, 1500)
+      .map(f => machine.push(f).event)
+      .filter(Boolean);
+    expect(afterRelease.length).toBe(1);
+
+    // 2. frame loop 推論失敗保留冷卻與鎖定（不可在 t=3600ms 誤重觸發），且恢復後未放手仍不觸發。
+    let nowMs = 0;
+    let shouldFail = false;
+    let latestMessage = '';
+    const scheduler = createFakeScheduler();
+    let actionCalls = 0;
+    const ctrl = createGestureRemoteController({
+      isSecureContext: true,
+      now: () => nowMs,
+      scheduleFrame: scheduler.schedule,
+      cancelFrame: scheduler.cancel,
+      attachPreview: async () => {},
+      mediaDevices: { getUserMedia: async () => createMockStream(1) },
+      estimateLandmarks: async () => {
+        if (shouldFail) throw new Error('synthetic pose error');
+        return makeStaticPose('raise_right_hand');
+      },
+      onAction: () => {
+        actionCalls++;
+        return { ok: true };
+      },
+      onStateChange: ui => { latestMessage = ui.message; },
+      minHoldMs: 1500,
+      cooldownMs: 2500,
+      inferenceErrorBackoffMs: 100,
+    });
+    expect(await ctrl.enable()).toBe(true);
+    const step = async (t: number) => {
+      nowMs = t;
+      scheduler.flushOne();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    for (let t = 0; t <= 1500; t += 150) await step(t);
+    expect(actionCalls).toBe(1);
+    shouldFail = true;
+    await step(1600);
+    expect(latestMessage).toContain('暫時失敗');
+    shouldFail = false;
+    for (let t = 2100; t <= 4200; t += 150) await step(t);
+    expect(actionCalls).toBe(1);
+    ctrl.disable();
+
+    // 3. pending async onAction 跨越冷卻到期（t=4000ms 仍持續舉手）時，不得覆蓋為「再試一次手勢」。
+    const pendingAction = createDeferred<{ ok: boolean }>();
+    let pendingMessage = '';
+    const pendingCtrl = createGestureRemoteController({
+      isSecureContext: true,
+      now: () => nowMs,
+      scheduleFrame: scheduler.schedule,
+      cancelFrame: scheduler.cancel,
+      attachPreview: async () => {},
+      mediaDevices: { getUserMedia: async () => createMockStream(1) },
+      onAction: () => pendingAction.promise,
+      onStateChange: ui => { pendingMessage = ui.message; },
+      minHoldMs: 1500,
+      cooldownMs: 2500,
+    });
+    expect(await pendingCtrl.enable()).toBe(true);
+    for (const f of makeSequence('raise_right_hand', 0, 1500)) pendingCtrl.processLandmarks(f.landmarks, f.timeMs);
+    expect(pendingMessage).toContain('正在執行');
+    pendingCtrl.processLandmarks(makeStaticPose('raise_right_hand'), 4000);
+    expect(pendingMessage).toContain('正在執行');
+    pendingAction.resolve({ ok: true });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(pendingMessage).toContain('已執行');
+    pendingCtrl.disable();
+  });
 });

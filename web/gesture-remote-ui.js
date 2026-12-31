@@ -147,6 +147,7 @@ export function createGestureRemoteController(deps = {}) {
   let inferenceBusy = false;
   let poseErrorActive = false;
   let nextInferenceAtMs = 0;
+  let actionPending = false;
   let lastActionSucceeded = false;
   /** @type {string | null} */
   let lastActionLabel = null;
@@ -197,6 +198,7 @@ export function createGestureRemoteController(deps = {}) {
     inferenceBusy = false;
     poseErrorActive = false;
     nextInferenceAtMs = 0;
+    actionPending = false;
     lastActionSucceeded = false;
     machine.reset();
     if (hadSession || reason !== '手勢遙控已關閉，相機已釋放。') {
@@ -223,10 +225,12 @@ export function createGestureRemoteController(deps = {}) {
     }
     const seq = ++actionSeq;
     const token = sessionToken;
+    actionPending = false;
     lastActionSucceeded = false;
     /** @param {unknown} rawResult */
     const applyOutcome = rawResult => {
       if (seq !== actionSeq || token !== sessionToken) return;
+      actionPending = false;
       const outcome = normalizeActionResult(rawResult);
       if (outcome.ok) {
         lastActionSucceeded = true;
@@ -255,6 +259,7 @@ export function createGestureRemoteController(deps = {}) {
     if (raw && typeof (/** @type {{ then?: unknown }} */ (raw).then) === 'function') {
       // 若自訂 onAction 在回傳 Promise 前已同步呼叫 disable()，不可用「正在執行：…」蓋掉關閉訊息。
       if (seq === actionSeq && token === sessionToken) {
+        actionPending = true;
         message = `正在執行：${actionLabel}…`;
         emit();
       }
@@ -296,10 +301,13 @@ export function createGestureRemoteController(deps = {}) {
       }
     } else if (snapshot.status === 'cooldown') {
       if (snapshot.awaitingRelease && snapshot.cooldownRemainingMs <= 0) {
-        // 上次動作若失敗或取消，冷卻結束仍要求放手時不可誤報「動作已執行」。
-        message = lastActionSucceeded
-          ? '動作已執行，請先放下雙手回到自然姿勢再做下一次手勢。'
-          : '請先放下雙手回到自然姿勢，再試一次手勢。';
+        // 非同步指令尚未完成時保留「正在執行：…」提示，避免冷卻到期先誤導使用者重試。
+        if (!actionPending) {
+          // 上次動作若失敗或取消，冷卻結束仍要求放手時不可誤報「動作已執行」。
+          message = lastActionSucceeded
+            ? '動作已執行，請先放下雙手回到自然姿勢再做下一次手勢。'
+            : '請先放下雙手回到自然姿勢，再試一次手勢。';
+        }
       } else if (prev.status !== 'cooldown' && prev.status !== 'triggered') {
         // 保留剛觸發幀寫入的成功／失敗／執行中訊息，避免下一幀（約 16–66ms）立刻被冷卻提示蓋掉。
         message = '冷卻中，避免連續誤觸。';
@@ -330,9 +338,9 @@ export function createGestureRemoteController(deps = {}) {
           .then(result => {
             if (!active || token !== sessionToken || controller.signal.aborted) return;
             if (!result.ok) {
-              // 骨架推論失敗加入退避節流，且與 onAction 例外分離，避免每幀狂寫 live region 或誤報錯誤來源。
+              // 骨架推論失敗加入退避節流並保留冷卻／釋放鎖定，避免暫時錯誤洗掉防連發保護。
               nextInferenceAtMs = now() + inferenceErrorBackoffMs;
-              machine.reset();
+              machine.interruptHold('inference-error', frameTimeMs);
               if (!poseErrorActive) {
                 poseErrorActive = true;
                 message = '本機骨架偵測暫時失敗，已保留相機預覽與手動按鈕；影像不會上傳。';

@@ -61,17 +61,14 @@ function isVisiblePoint(point, minVisibility) {
 }
 
 /**
- * 依據 33 點 MediaPipe 相容骨架座標辨識單幀靜態手勢。
- * 只檢查關鍵關節幾何相對比例，避免受拍攝距離、身高與畫面平移影響。
+ * 確認 10 個關鍵關節皆可見且人體比例有效，避免遮擋或空幀被誤判為「已放下手解除鎖定」。
  * @param {ArrayLike<LandmarkPoint | undefined> | null | undefined} landmarks
- * @param {{ minVisibility?: number, minBodySpan?: number }} [options]
- * @returns {HandsFreeGestureType | null}
+ * @param {number} minVisibility
+ * @param {number} minBodySpan
+ * @returns {number | null}
  */
-export function classifyStaticGesture(landmarks, options = {}) {
+function readValidatedBodySpan(landmarks, minVisibility, minBodySpan) {
   if (!landmarks || landmarks.length < 29) return null;
-  const minVisibility = options.minVisibility ?? GESTURE_REMOTE_DEFAULTS.minVisibility;
-  const minBodySpan = options.minBodySpan ?? GESTURE_REMOTE_DEFAULTS.minBodySpan;
-
   const ls = landmarks[11];
   const rs = landmarks[12];
   const le = landmarks[13];
@@ -94,12 +91,35 @@ export function classifyStaticGesture(landmarks, options = {}) {
     || !isVisiblePoint(la, minVisibility)
     || !isVisiblePoint(ra, minVisibility)
   ) return null;
-
   const shoulderY = (ls.y + rs.y) / 2;
   const ankleY = (la.y + ra.y) / 2;
   const span = Math.abs(ankleY - shoulderY);
   // 人體比例過小時通常代表遠距截圖失敗或被遮擋，直接放棄判斷以免除數放大雜訊。
   if (!Number.isFinite(span) || span < minBodySpan) return null;
+  return span;
+}
+
+/**
+ * 依據 33 點 MediaPipe 相容骨架座標辨識單幀靜態手勢。
+ * 只檢查關鍵關節幾何相對比例，避免受拍攝距離、身高與畫面平移影響。
+ * @param {ArrayLike<LandmarkPoint | undefined> | null | undefined} landmarks
+ * @param {{ minVisibility?: number, minBodySpan?: number }} [options]
+ * @returns {HandsFreeGestureType | null}
+ */
+export function classifyStaticGesture(landmarks, options = {}) {
+  const minVisibility = options.minVisibility ?? GESTURE_REMOTE_DEFAULTS.minVisibility;
+  const minBodySpan = options.minBodySpan ?? GESTURE_REMOTE_DEFAULTS.minBodySpan;
+  const span = readValidatedBodySpan(landmarks, minVisibility, minBodySpan);
+  if (span === null || !landmarks) return null;
+
+  const ls = /** @type {LandmarkPoint} */ (landmarks[11]);
+  const rs = /** @type {LandmarkPoint} */ (landmarks[12]);
+  const le = /** @type {LandmarkPoint} */ (landmarks[13]);
+  const re = /** @type {LandmarkPoint} */ (landmarks[14]);
+  const lw = /** @type {LandmarkPoint} */ (landmarks[15]);
+  const rw = /** @type {LandmarkPoint} */ (landmarks[16]);
+  const lh = /** @type {LandmarkPoint} */ (landmarks[23]);
+  const rh = /** @type {LandmarkPoint} */ (landmarks[24]);
 
   const rightHigh = rw.y < rs.y - 0.14 * span;
   const leftHigh = lw.y < ls.y - 0.14 * span;
@@ -246,7 +266,8 @@ export function createGestureStateMachine(options = {}) {
     }
 
     const timeMs = frame.timeMs;
-    const gesture = classifyStaticGesture(frame.landmarks, { minVisibility, minBodySpan });
+    const bodyObserved = readValidatedBodySpan(frame.landmarks, minVisibility, minBodySpan) !== null;
+    const gesture = bodyObserved ? classifyStaticGesture(frame.landmarks, { minVisibility, minBodySpan }) : null;
     const wrists = gesture ? readWristPair(frame.landmarks, minVisibility) : null;
 
     if (lastTriggeredAtMs !== null) {
@@ -260,7 +281,8 @@ export function createGestureStateMachine(options = {}) {
       if (sinceTrigger < cooldownMs) {
         clearHold();
         prevWrist = wrists ? { timeMs, ...wrists } : null;
-        if (gesture !== lockedGesture) lockedGesture = null;
+        // 僅在真的觀測到完整骨架且非鎖定手勢時解除鎖定，避免缺幀或遮擋被誤當放手。
+        if (bodyObserved && gesture !== lockedGesture) lockedGesture = null;
         return publish('cooldown', gesture, 0, Math.ceil(cooldownMs - sinceTrigger), lockedGesture !== null, null, 'cooldown');
       }
       lastTriggeredAtMs = null;
@@ -269,8 +291,10 @@ export function createGestureStateMachine(options = {}) {
     if (!gesture || !wrists) {
       clearHold();
       prevWrist = null;
-      lockedGesture = null;
-      return publish('idle', null, 0, 0, false, null, null);
+      // 追蹤遺失（空陣列／遮擋／低可見度）不等於使用者已放下手，必須保留 lockedGesture 防止重連即誤觸。
+      if (bodyObserved) lockedGesture = null;
+      const locked = lockedGesture !== null;
+      return publish(locked ? 'cooldown' : 'idle', null, 0, 0, locked, null, bodyObserved ? null : 'body-lost');
     }
 
     if (gesture === lockedGesture) {
@@ -365,12 +389,36 @@ export function createGestureStateMachine(options = {}) {
     };
   }
 
+  /**
+   * 推論中斷或追蹤暫失時僅清空穩定停留連續性，保留冷卻與同次手勢釋放鎖，防止誤重觸發。
+   * @param {string} [reason]
+   * @param {number} [timeMs]
+   */
+  function interruptHold(reason = 'tracking-lost', timeMs = Number.NaN) {
+    clearHold();
+    prevWrist = null;
+    let remaining = 0;
+    if (lastTriggeredAtMs !== null && cooldownMs > 0) {
+      const sinceTrigger = timeMs - lastTriggeredAtMs;
+      if (Number.isFinite(sinceTrigger) && sinceTrigger >= cooldownMs) {
+        lastTriggeredAtMs = null;
+      } else {
+        remaining = Number.isFinite(sinceTrigger) && sinceTrigger >= 0
+          ? Math.ceil(cooldownMs - sinceTrigger)
+          : cooldownMs;
+      }
+    }
+    const locked = lockedGesture !== null;
+    const cooling = remaining > 0;
+    return publish(cooling || locked ? 'cooldown' : 'idle', null, 0, remaining, locked, null, reason);
+  }
+
   /** @returns {GestureMachineSnapshot} */
   function getState() {
     return { ...snapshot };
   }
 
-  return { push, reset, getState };
+  return { push, reset, interruptHold, getState };
 }
 
 /**
