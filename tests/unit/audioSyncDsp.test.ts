@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test';
 import {
   ALLOWED_RATES,
   FFT_FRAME_SIZE,
+  SYNC_THRESHOLDS,
   TARGET_SAMPLE_RATE,
   alignAudioEnvelopes,
   alignAudioPcm,
@@ -16,9 +17,11 @@ import {
 import {
   POSITIVE_CASES,
   buildNegativeCases,
+  createPrng,
   measureTypedArrayAllocation,
   runPositiveCase,
   runStress60x120,
+  shiftPcmByOffset,
   synthesizeSalsaTrack,
 } from '../../scripts/benchmark-audio-sync.js';
 
@@ -153,3 +156,73 @@ test('60s 老師 × 120s 自己極限對拍誤差 <= 20ms 且總 TypedArray 記�
   const probe = measureTypedArrayAllocation(() => new Float32Array(1024));
   expect(probe.allocatedBytes).toBe(4096);
 }, 30_000);
+
+test('擴充邊界：近零訊號、極短重疊、非法速率、0.5x 慢速及硬削波／高噪聲行為', () => {
+  const ref = synthesizeSalsaTrack({ durationSec: 15, bpm: 180, seed: 8101 });
+
+  // 1. 純靜音與低於 minSignalRms (1e-4) 的近零訊號都必須誠實拒絕。
+  const nearZero = new Float32Array(ref.length);
+  for (let i = 0; i < nearZero.length; i++) nearZero[i] = 1e-5 * Math.sin(i * 0.1);
+  const zeroRes = alignAudioPcm({ refPcm: ref, selfPcm: new Float32Array(ref.length), rate: 1 });
+  const nearZeroSelf = alignAudioPcm({ refPcm: ref, selfPcm: nearZero, rate: 1 });
+  const nearZeroRef = alignAudioPcm({ refPcm: nearZero, selfPcm: ref, rate: 1 });
+  for (const res of [zeroRes, nearZeroSelf, nearZeroRef]) {
+    expect(res.confident).toBe(false);
+    expect(res.offsetMs).toBeNull();
+    expect(res.reason).toBe('insufficient-onset-energy');
+  }
+  expect(nearZeroSelf.selfRms).toBeLessThan(SYNC_THRESHOLDS.minSignalRms);
+  expect(nearZeroSelf.selfOnsets).toBe(0);
+
+  // 2. 小於 minOverlapMs (3000ms) 的極短包絡或 0.5x 速率下不足 3 秒練習時長皆拒絕。
+  const shortEnv = new Float32Array(599).fill(0.5);
+  const longEnv = new Float32Array(1200).fill(0.5);
+  const shortEnvRes = alignAudioEnvelopes(shortEnv, longEnv, { rate: 1 });
+  expect(shortEnvRes.confident).toBe(false);
+  expect(shortEnvRes.reason).toBe('segment-too-short');
+
+  const ref1490Ms = synthesizeSalsaTrack({ durationSec: 1.49, bpm: 180, seed: 8102 });
+  const halfRateTooShort = alignAudioPcm({ refPcm: ref1490Ms, selfPcm: ref, rate: 0.5 });
+  expect(halfRateTooShort.confident).toBe(false);
+  expect(halfRateTooShort.reason).toBe('segment-too-short');
+
+  // 3. 明確驗證 0.5x 慢速在足夠練習時長下可高信心對準，且合約外速率一律拋錯。
+  const refSlow = synthesizeSalsaTrack({ durationSec: 12, bpm: 180, seed: 8103 });
+  const selfSlow = synthesizeSalsaTrack({ durationSec: 24, bpm: 180, seed: 8103, timeStretchRate: 0.5 });
+  const alignedHalf = alignAudioPcm({
+    refPcm: refSlow,
+    selfPcm: shiftPcmByOffset(selfSlow, 1600),
+    rate: 0.5,
+  });
+  expect(alignedHalf.confident).toBe(true);
+  expect(Math.abs((alignedHalf.offsetMs ?? 0) - 1600)).toBeLessThanOrEqual(10);
+
+  for (const badRate of [0, -0.5, 0.25, 0.6, 1.5, 2, NaN, Infinity]) {
+    expect(() => resampleEnvelope(longEnv, badRate)).toThrow();
+    expect(() => alignAudioEnvelopes(longEnv, longEnv, { rate: badRate })).toThrow();
+    expect(() => alignAudioPcm({ refPcm: ref, selfPcm: ref, rate: badRate })).toThrow();
+  }
+
+  // 4. 硬削波（hard-clipped）等距方波鼓點觸發週期歧義拒絕；硬削波高增益雜訊則觸發低相關拒絕。
+  const hardDrum = new Float32Array(15 * TARGET_SAMPLE_RATE);
+  for (let beat = 0; beat < 30; beat++) {
+    const start = beat * 4000;
+    for (let k = 0; k < 200 && start + k < hardDrum.length; k++) hardDrum[start + k] = k % 2 === 0 ? 1 : -1;
+  }
+  const clippedDrumRes = alignAudioPcm({
+    refPcm: hardDrum,
+    selfPcm: shiftPcmByOffset(hardDrum, 900),
+    rate: 1,
+  });
+  expect(clippedDrumRes.confident).toBe(false);
+  expect(clippedDrumRes.offsetMs).toBeNull();
+  expect(clippedDrumRes.reason).toBe('ambiguous-periodic-peaks');
+
+  const rand = createPrng(8104);
+  const clippedNoise = new Float32Array(ref.length);
+  for (let i = 0; i < clippedNoise.length; i++) clippedNoise[i] = Math.max(-1, Math.min(1, (rand() * 2 - 1) * 10));
+  const clippedNoiseRes = alignAudioPcm({ refPcm: ref, selfPcm: clippedNoise, rate: 1 });
+  expect(clippedNoiseRes.confident).toBe(false);
+  expect(clippedNoiseRes.offsetMs).toBeNull();
+  expect(clippedNoiseRes.reason).toBe('low-correlation');
+});
