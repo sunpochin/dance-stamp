@@ -10,6 +10,7 @@ import {
   planContactSheetFrames,
   resolveMaxEight,
   summarizeMarkerTitles,
+  trackCoversPlan,
   type ContactSheetLayout,
   type ContactSheetMode,
 } from '../../web/contact-sheet.js'
@@ -210,9 +211,33 @@ describe('beatTimestampMs 與八拍規劃', () => {
     ]
     expect(matchMarkersForBeat(markers, 1250, 500)).toBe('右轉起手 / 踩穩重心')
     expect(matchMarkersForBeat(markers, 1750, 500)).toBe('Cross Body / 踩穩重心')
+    // 終點剛好壓在下一拍邊界 1750ms 的區間標記不應重複出現於第 2 拍。
+    const boundaryMarker: Marker[] = [{ id: 'b', videoId: 'v', startMs: 1250, endMs: 1750, title: '收拍邊界', note: '', revision: 1 }]
+    expect(matchMarkersForBeat(boundaryMarker, 1250, 500)).toBe('收拍邊界')
+    expect(matchMarkersForBeat(boundaryMarker, 1750, 500)).toBe('')
     expect(summarizeMarkerTitles(['💃💃💃💃💃💃💃💃💃💃'], 6)).toBe('💃💃💃💃💃…')
     expect(buildContactSheetFilename('overlay', '2x4', 3)).toBe('dance-8count-2x4-overlay-e3.png')
     expect(buildContactSheetFilename('reference', '4x2', undefined)).toBe('dance-8count-4x2-reference.png')
+  })
+
+  test('僅老師示範模式反映鏡像標籤，且 trackCoversPlan 阻擋部分超出追蹤區間的跟隨裁切', () => {
+    const mirroredPlan = planContactSheetFrames({
+      mode: 'reference',
+      durationMs: 12000,
+      startMs: 1250,
+      endMs: 6000,
+      grid: sampleGrid,
+      comparisonValue: { ...baseComparison, referenceMirror: true, selfMirror: true },
+    })
+    expect(mirroredPlan.subtitle).toContain('老師鏡像')
+    expect(mirroredPlan.subtitle).not.toContain('自己鏡像')
+    expect(mirroredPlan.subtitle).not.toContain('示範 1×')
+
+    const coveredTrack = { start: 1.25, end: 5.0, held: 0, samples: [{ time: 1.25, x: 0.1, y: 0.1, width: 0.4, height: 0.8 }] }
+    const shortTrack = { start: 1.25, end: 3.0, held: 0, samples: [{ time: 1.25, x: 0.1, y: 0.1, width: 0.4, height: 0.8 }] }
+    expect(trackCoversPlan(coveredTrack, mirroredPlan)).toBe(true)
+    expect(trackCoversPlan(shortTrack, mirroredPlan)).toBe(false)
+    expect(trackCoversPlan(null, mirroredPlan)).toBe(false)
   })
 })
 

@@ -7,7 +7,7 @@ import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
-import { captureContactSheet, planContactSheetFrames, resolveMaxEight } from './contact-sheet.js';
+import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
 import { createFollowUI } from './follow-ui.js';
 import { createCloudUI } from './cloud-ui.js';
 
@@ -886,7 +886,11 @@ function updateIntersection() {
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); $('intersection').textContent = error.message; $('export').disabled = true; }
   updateOverlayControls(); updateSourceTimelines();
 }
-for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => { mirrors(); if (selfDurationMs) updateIntersection(); });
+for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => {
+  mirrors();
+  if (selfDurationMs) updateIntersection();
+  else updateContactSheetControls(false);
+});
 // 空間設定只留本頁並烘焙進新疊影；變更後須提示舊輸出不會跟著改。
 $('overlay-opacity').addEventListener('input', () => {
   $('overlay-opacity-value').textContent = `${$('overlay-opacity').value}%`;
@@ -947,9 +951,12 @@ $('contact-sheet-export').addEventListener('click', () => operation(async signal
     endMs,
     grid,
     eight,
-    comparisonValue: mode !== 'reference' ? compValue : undefined,
+    comparisonValue: compValue,
     markers,
   });
+  const rawReferenceTrack = following.track('reference');
+  const referenceTrackCovered = mode !== 'reference' || !rawReferenceTrack || trackCoversPlan(rawReferenceTrack, plan);
+  const referenceTrack = referenceTrackCovered ? rawReferenceTrack : null;
   const presentation = mode === 'overlay' ? overlayPresentation() : undefined;
   const aspectRatio = reference.videoWidth > 0 && reference.videoHeight > 0 ? reference.videoWidth / reference.videoHeight : 16 / 9;
   const expectedSource = urls.get('reference') || '';
@@ -961,7 +968,7 @@ $('contact-sheet-export').addEventListener('click', () => operation(async signal
     comparisonValue: compValue,
     presentation,
     videos: { reference, self: mode !== 'reference' ? self : undefined },
-    tracks: { reference: following.track('reference'), self: mode !== 'reference' ? following.track('self') : null },
+    tracks: { reference: referenceTrack, self: mode !== 'reference' ? following.track('self') : null },
     signal,
     onProgress: (done, total) => {
       $('contact-sheet-status').textContent = `正在逐格產生 8 拍小抄卡（${done}/${total}）…可隨時按「停止／取消」。`;
@@ -978,7 +985,8 @@ $('contact-sheet-export').addEventListener('click', () => operation(async signal
   previewImage.src = previewUrl;
   previewImage.hidden = false;
   const blankCount = plan.slots.filter(slot => slot.blank).length;
-  const detail = `已產生 ${result.width}×${result.height} PNG${blankCount ? `（含 ${blankCount} 格超出區間空白格）` : ''}；可直接下載或長按圖片存進相簿。`;
+  const fallbackNote = !referenceTrackCovered ? '；部分拍點超出跟隨範圍，已自動改用完整畫面' : '';
+  const detail = `已產生 ${result.width}×${result.height} PNG${blankCount ? `（含 ${blankCount} 格超出區間空白格）` : ''}${fallbackNote}；可直接下載或長按圖片存進相簿。`;
   $('contact-sheet-status').textContent = detail;
   status(`8 拍分解動作小抄卡已產生。${detail}`);
 }));

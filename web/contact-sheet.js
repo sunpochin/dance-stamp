@@ -59,14 +59,25 @@ export function matchMarkersForBeat(markers, slotStartMs, stepMs) {
   const matched = [];
   for (const marker of markers) {
     if (!marker || typeof marker.title !== 'string' || !Number.isFinite(marker.startMs)) continue;
-    // 點標記采半開區間避免剛好落在拍界線的標題重複出現在相鄰兩格；區間標記則看是否重疊本拍。
+    // 點標記與區間標記都採半開區間（含起點、排除剛好壓在下一拍邊界的終點），避免標題重複出現在相鄰兩格。
     if (marker.endMs === undefined) {
       if (marker.startMs >= slotStartMs - 0.5 && marker.startMs < slotEndMs - 0.5) matched.push(marker.title);
-    } else if (Number.isFinite(marker.endMs) && marker.startMs < slotEndMs - 0.5 && marker.endMs >= slotStartMs - 0.5) {
+    } else if (Number.isFinite(marker.endMs) && marker.startMs < slotEndMs - 0.5 && marker.endMs > slotStartMs + 0.5) {
       matched.push(marker.title);
     }
   }
   return summarizeMarkerTitles(matched);
+}
+
+/** @param {import('./follow').Track | null | undefined} track @param {ContactSheetPlan} plan */
+export function trackCoversPlan(track, plan) {
+  if (!track) return false;
+  const times = plan.slots
+    .filter(slot => !slot.blank && slot.referenceMs !== null)
+    .map(slot => (slot.referenceMs ?? 0) / 1000);
+  if (!times.length) return false;
+  // 若選到的八拍超出已分析的跟隨區間，沿用邊界裁切可能切掉人物；須全數涵蓋才啟用。
+  return times.every(time => time >= track.start - 0.05 && time <= track.end + 0.05);
 }
 
 /** @param {import('./types').BeatGrid | undefined} grid @param {number} durationMs */
