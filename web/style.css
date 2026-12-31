@@ -115,9 +115,38 @@ body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recov
 /* 長片會先被比較護欄拒絕；左片就緒就必須能縮短，不能等右片成功才提供解法。 */
 /* biome-ignore lint/complexity/noImportantStyles: 片段入口獨立於雙片完成階段，仍須覆蓋 fieldset 的版面規則。 */
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment-settings { display: none !important; }
+/* 盲練遮罩只覆蓋示範影像區，保留原音訊與底部原生播放列；不閃爍，減少動態偏好下停用轉場。 */
+.reference-stage { position: relative; margin: 10px 0; }
+.video-card .reference-stage video { margin: 0; display: block; }
+/* 讓容器全螢幕而非單一 video 全螢幕，盲練布幕才能一起放大覆蓋畫面。 */
+.reference-stage:fullscreen { width: 100vw; height: 100vh; margin: 0; background: #000; display: flex; align-items: center; justify-content: center; }
+.reference-stage:fullscreen video { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+.recall-fs-bar { display: none; }
+.reference-stage:fullscreen .recall-fs-bar { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 8px; }
+.practice-stage { position: relative; margin: 14px 0; }
+.practice-stage #practice-canvas { margin: 0; display: block; }
+.recall-curtain { position: absolute; inset: 0; z-index: 1; display: flex; }
+.recall-curtain-video { inset: 0 0 48px; }
+.recall-curtain-button { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 10px 12px; overflow: hidden; border: 2px solid #b9f2c8; border-radius: 8px; background: #141c20; color: #f4f2ee; text-align: center; }
+.recall-curtain-video .recall-curtain-button { border-radius: 8px 8px 0 0; }
+.recall-cue { font-size: clamp(2.1rem, 7vw, 3.6rem); font-weight: 700; line-height: 1.1; color: #b9f2c8; font-variant-numeric: tabular-nums; }
+.recall-curtain-video .recall-cue { font-size: clamp(1.6rem, 5vw, 2.8rem); }
+.recall-sub { font-size: 1rem; color: #f4f2ee; }
+.recall-hint { font-size: .84rem; color: #b6c1c5; }
+.recall-controls { margin: 14px 0; padding: 12px; border: 1px solid #455258; border-radius: 8px; background: #1b272c; }
+.recall-modes button[aria-pressed="true"] { background: #b9f2c8; color: #11251b; border-color: #b9f2c8; font-weight: 650; }
+@media (prefers-reduced-motion: reduce) {
+  .recall-curtain, .recall-curtain-button { transition: none; animation: none; }
+}
 /* 僅老師模式只需示範影片即可匯出 8 拍小抄卡；未載入示範時維持初始簡潔畫面。 */
 /* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 section 的版面規則。 */
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact-sheet-section { display: none !important; }
 .contact-sheet-preview { display: block; width: 100%; max-width: 720px; height: auto; margin-top: 12px; border: 1px solid #455258; border-radius: 8px; background: #090c0e; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 微弱拍點引導開關沿用原生 checkbox switch 語意與明確焦點外框，不依賴外部 polyfill。 */
+.beat-guide-bar { margin: 8px 0 14px; display: grid; gap: 4px; }
+.beat-guide-toggle { display: inline-flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; width: fit-content; }
+.beat-guide-toggle input[type="checkbox"][switch] { width: auto; min-width: 24px; min-height: 24px; margin: 0; padding: 0; accent-color: #b9f2c8; cursor: pointer; }
+.beat-guide-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
+#beat-guide-status { margin: 0; }
