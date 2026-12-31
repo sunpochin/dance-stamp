@@ -207,6 +207,19 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   const protoCssHtml = auditExternalUrls('index.html', '<div style="background:url(//cdn.example.net/p.png)"></div>', ["'self'"])
   expect(protoCssHtml.errors.some(err => err.includes('protocol-relative'))).toBe(true)
 
+  const dataSrcShadow = auditExternalUrls('index.html', '<script data-src="/main.js" src="//accounts.google.com/gsi/client"></script>', ["'self'"])
+  expect(dataSrcShadow.errors.some(err => err.includes('外部 script'))).toBe(true)
+
+  const known = new Set(['main.js', 'style.css'])
+  expect(auditExternalUrls('index.html', '<script src="missing.js"></script>', ["'self'"], known).errors.some(err => err.includes('找不到本機 script'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<link rel="stylesheet" href="missing.css">', ["'self'"], known).errors.some(err => err.includes('找不到本機資源'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<script src="/main.js?x=1"></script>', ["'self'"], known).errors).toEqual([])
+
+  expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-wasm.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('WASM loader'))).toBe(true)
+  expect(auditExternalUrls('main.js', "fetch('//t.example.net/a'); import('//t.example.net/a.js')", ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('style.css', '@import "//t.example.net/a.css";', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+
   const scratch = makeScratchDist()
   try {
     const mainPath = join(scratch.dist, 'main.js')

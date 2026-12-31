@@ -320,6 +320,37 @@ function extractHttpUrls(content: string): string[] {
   return urls
 }
 
+function extractProtocolRelativeUrls(content: string): string[] {
+  const urls: string[] = []
+  // 僅匹配帶引號／反引號的 //host... 字面量，避免誤判一般 // 單行註解。
+  for (const match of content.matchAll(/(['"`])\/\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[:/?#][^\s'"`<>)]*)?)\1/gi)) {
+    urls.push(`https://${match[2]}`)
+  }
+  return urls
+}
+
+function parseHtmlAttributes(attrs: string): Map<string, string> {
+  const map = new Map<string, string>()
+  // 使用固定正則解析完整屬性名稱，避免 \bsrc 誤抓 data-src，並符合 HTML 首個同名屬性生效規範。
+  for (const match of attrs.matchAll(/([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) {
+    const key = match[1].toLowerCase()
+    if (!map.has(key)) map.set(key, match[2] ?? match[3] ?? match[4] ?? '')
+  }
+  return map
+}
+
+function resolveLocalHtmlTarget(file: string, target: string): string | null {
+  if (!target || target.startsWith('#') || /^(?:data|blob|mailto|tel|javascript):/i.test(target)) return null
+  try {
+    const resolved = new URL(target, `https://local.invalid/${file}`)
+    if (resolved.origin !== 'https://local.invalid') return null
+    const pathname = resolved.pathname.replace(/^\/+/, '')
+    return pathname || 'index.html'
+  } catch {
+    return null
+  }
+}
+
 export function auditExternalUrls(
   file: string,
   content: string,
@@ -333,26 +364,25 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.html')) {
     if (/<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(content)) errors.push(`${file}: 不可包含 meta refresh 轉址`)
-    const readAttr = (attrs: string, name: string): string | undefined => {
-      const match = attrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s"'=<>` + '`' + `]+))`, 'i'))
-      return match?.[1] ?? match?.[2] ?? match?.[3]
-    }
     // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
     for (const match of content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-      const attrs = match[1]
+      const attrs = parseHtmlAttributes(match[1])
       const body = match[2].trim()
       if (body.length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
-      const src = readAttr(attrs, 'src')
+      const src = attrs.get('src')
       if (src) {
         if (/^(?:https?:)?\/\//i.test(src)) errors.push(`${file}: 禁止載入外部 script：${src}`)
-        else if (knownFiles && src.startsWith('/') && !knownFiles.has(src.slice(1))) errors.push(`${file}: 找不到本機 script 目標：${src}`)
+        else {
+          const localPath = resolveLocalHtmlTarget(file, src)
+          if (knownFiles && localPath && !knownFiles.has(localPath)) errors.push(`${file}: 找不到本機 script 目標：${src}`)
+        }
       }
     }
     for (const match of content.matchAll(/<(link|img|iframe|source|video|audio)\b([^>]*)>/gi)) {
       const tag = match[1].toLowerCase()
-      const attrs = match[2]
-      const targets = [readAttr(attrs, 'src'), readAttr(attrs, 'href'), readAttr(attrs, 'poster')].filter((v): v is string => Boolean(v))
-      const srcset = readAttr(attrs, 'srcset')
+      const attrs = parseHtmlAttributes(match[2])
+      const targets = [attrs.get('src'), attrs.get('href'), attrs.get('poster')].filter((v): v is string => Boolean(v))
+      const srcset = attrs.get('srcset')
       if (srcset) {
         for (const candidate of srcset.split(',')) {
           const urlPart = candidate.trim().split(/\s+/)[0]
@@ -360,13 +390,15 @@ export function auditExternalUrls(
         }
       }
       for (const target of targets) {
-        if (target.startsWith('data:') || target.startsWith('#')) continue
         if (/^(?:https?:)?\/\//i.test(target)) errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
-        else if (knownFiles && target.startsWith('/') && !knownFiles.has(target.slice(1))) errors.push(`${file}: 找不到本機資源目標：${target}`)
+        else {
+          const localPath = resolveLocalHtmlTarget(file, target)
+          if (knownFiles && localPath && !knownFiles.has(localPath)) errors.push(`${file}: 找不到本機資源目標：${target}`)
+        }
       }
     }
     for (const match of content.matchAll(/<a\b([^>]*)>/gi)) {
-      const href = readAttr(match[1], 'href')
+      const href = parseHtmlAttributes(match[1]).get('href')
       if (!href || !/^(?:https?:)?\/\//i.test(href)) continue
       const origin = originOf(href.startsWith('//') ? `https:${href}` : href)
       if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
@@ -389,8 +421,8 @@ export function auditExternalUrls(
     return { errors, warnings }
   }
   if (VENDOR_SCRIPT_FILES.has(file)) {
-    // 逐筆掃描第三方 vendor bundle 內全部 URL，而非整檔跳過，防止升級套件時夾帶被 connect-src 放行的端點。
-    const urls = extractHttpUrls(content)
+    // 逐筆掃描第三方 vendor bundle 內全部 http(s) 與 protocol-relative URL，防止升級套件時夾帶被 connect-src 放行的端點。
+    const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
     if (file === 'vision-bundle.js') {
       let sawDormantLog = false
       for (const url of urls) {
@@ -419,14 +451,13 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.js') || file.endsWith('.css')) {
     const allowedOrigins = [...ALLOWED_OPT_IN_ORIGINS, ...ALLOWED_USER_LINK_ORIGINS]
-    for (const match of content.matchAll(/https?:\/\/[^\s'"`<>)]+/g)) {
-      const url = match[0]
+    for (const url of [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]) {
       const origin = originOf(url)
       if (!origin || !allowedOrigins.some(allowed => allowed === origin)) {
         errors.push(`${file}: 包含未核准外部網址：${url}`)
       }
     }
-    // 同步攔截 protocol-relative 外部引用（如 //cdn.example.com/a.js）。
+    // 同步攔截 CSS url(//...) 未引號 protocol-relative 外部引用（如 url(//cdn.example.com/a.png)）。
     for (const match of content.matchAll(/\b(?:src|href)\s*=\s*["'](\/\/[^"']+)["']|url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
       errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1] || match[2]}`)
     }
