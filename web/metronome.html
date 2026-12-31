@@ -11,9 +11,29 @@
 <div class="tempo-number"><button id="slower" type="button" aria-label="慢 1 BPM">−</button><label>BPM<input id="bpm" type="number" min="20" max="300" step="0.1" value="120" inputmode="decimal"></label><button id="faster" type="button" aria-label="快 1 BPM">＋</button></div>
 <label class="sr-only" for="tempo-slider">調整速度</label><input id="tempo-slider" type="range" min="20" max="300" step="0.1" value="120">
 <div class="actions"><button id="half" type="button">÷ 2 半速</button><button id="double" type="button">× 2 倍速</button><button id="tap" type="button">跟著點拍（T）</button><button id="reset-taps" type="button">重新點拍</button></div><p id="tap-status" class="hint" role="status">跟著每一拍點至少 3 次；停超過 3 秒會重新計算。</p>
-<div id="pulse" aria-hidden="true">—</div><div id="beat-dots" class="beat-dots" aria-hidden="true"></div>
+<div id="pulse" aria-hidden="true">—</div>
+<fieldset class="indicator-group"><legend id="beat-dots-legend" class="sr-only">八拍視覺燈號</legend><ol id="beat-dots" class="beat-dots"></ol></fieldset>
+<fieldset id="clave-panel" class="indicator-group" hidden><legend id="clave-panel-legend" class="sr-only">Son Clave 兩小節八分音符槽位</legend><ol id="clave-grid" class="clave-grid"></ol></fieldset>
+<div class="rhythm-controls">
+  <fieldset class="control-group"><legend id="accent-label" class="group-label">重拍模式（On1／On2）</legend>
+    <div id="accent-mode" class="segmented">
+      <button type="button" data-accent-mode="standard" aria-pressed="true">標準重音</button>
+      <button type="button" data-accent-mode="on1" aria-pressed="false">Salsa On1（1・5）</button>
+      <button type="button" data-accent-mode="on2" aria-pressed="false">Salsa On2（2・6）</button>
+    </div>
+  </fieldset>
+  <fieldset class="control-group"><legend id="clave-label" class="group-label">Son Clave 節奏型</legend>
+    <div id="clave-pattern" class="segmented">
+      <button type="button" data-clave-pattern="none" aria-pressed="true">關閉</button>
+      <button type="button" data-clave-pattern="2-3" aria-pressed="false">2-3 Son Clave</button>
+      <button type="button" data-clave-pattern="3-2" aria-pressed="false">3-2 Son Clave</button>
+    </div>
+  </fieldset>
+  <label class="clave-only-toggle"><input id="clave-only" type="checkbox" disabled>僅播放 Clave 木棒聲（不播底拍）</label>
+</div>
+<p id="rhythm-status" class="hint" role="status">標準 8 拍循環。選擇 On1／On2 可標示踏步拍與休止拍 (4)、(8)。</p>
 <div class="settings"><label>重音循環<select id="meter"><option value="8">8 拍</option><option value="4">4 拍</option><option value="3">3 拍</option><option value="1">每拍相同</option></select></label><label>提示音量<input id="volume" type="range" min="0" max="100" value="50"></label></div>
-<button id="toggle" type="button" class="primary" aria-pressed="false">開始節拍器</button><p id="play-status" role="status">尚未開始。空白鍵可開始／停止；切到背景會自動停止。</p>
+<button id="toggle" type="button" class="primary" aria-pressed="false">開始節拍器</button><p id="play-status" role="status">尚未開始。空白鍵可開始／停止，↑／↓ 調整 1 BPM（加 Shift 調 5 BPM），T 點拍；切到背景會自動停止。</p>
 </section>
 <section aria-labelledby="detect-title"><h2 id="detect-title">從人聲數拍找 BPM</h2><p>選音訊或影片，拖到數拍清楚的位置，再分析最多 20 秒。檔案留在裝置，不會上傳。</p>
 <label>選擇本機音訊／影片<input id="source-file" type="file" accept="audio/*,video/*,.mov,.m4a,.mp4,.wav,.mp3"></label>
