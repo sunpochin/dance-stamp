@@ -328,29 +328,38 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
 
 function extractHttpUrls(content: string): string[] {
   const urls: string[] = []
-  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS \/ 跳脫或三斜線），避免以 HTTPS://、https:\/\/ 或 WebSocket 字面量繞過靜態盤點。
-  for (const match of content.matchAll(/(?:https?|wss?):(?:\\?\/|\\\\){2,}[^\s'"`<>)]+/gi)) {
-    // 正規化跳脫斜線並移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col，確保 URL 解析出真實 origin。
-    const normalized = match[0].replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/\\\//g, '/')
-    const cleaned = normalized.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
-    urls.push(cleaned)
+  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS \/、\t/\n/\r 跳脫、實體 Tab/CR/LF 與跨協定 ws:/wss:/ 單斜線），避免靜態盤點遭切斷或逃脫繞過。
+  const sep = '(?:[\\t\\r\\n]|\\\\[tnrf])*'
+  const wsPrefix = `w${sep}s(?:${sep}s)?${sep}:${sep}(?:\\\\?\\/|\\\\{1,2})+`
+  const httpPrefix = `h${sep}t${sep}t${sep}p(?:${sep}s)?${sep}:${sep}(?:\\\\?\\/|\\\\{1,2}){2,}`
+  const regex = new RegExp(`(?:${httpPrefix}|${wsPrefix})([^\\s'"\`<>)]+)`, 'gi')
+  for (const source of [content, content.replace(/[\t\r]|\\[tnrf]/g, '')]) {
+    for (const match of source.matchAll(regex)) {
+      // 正規化跳脫斜線與 scheme 內控制字元，並移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col。
+      const raw = match[0].replace(/[\t\r\n]|\\[tnrf]/g, '')
+      const normalized = raw.replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/\\\//g, '/')
+      const cleaned = normalized.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+      urls.push(cleaned)
+    }
   }
-  return urls
+  return [...new Set(urls)]
 }
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
-  // 匹配帶引號／反引號（含前置空白與 JS \/、\\、/// 跳脫）的網路路徑字面量（含 localhost、IPv6 [::1] 與整數／十六進位主機），避免誤判一般 // 單行註解。
+  // 匹配帶引號／反引號（含前置空白、JS \/、\\、/// 跳脫及尾端空白／路徑空白／括號）的網路路徑字面量（含 FQDN 尾點、localhost、IPv6 [::1] 與整數／十六進位主機）。
   const hostPattern =
-    '(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`])|\\d{4,}(?=$|[:/?#\\s\'"`])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+)'
+    '(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`\\\\])|\\d{4,}(?=$|[:/?#\\s\'"`\\\\])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`\\\\])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+\\.?)'
   const regex = new RegExp(
-    `(['"\`])[\\x00-\\x20]*(?:\\/\\/+|(?:\\\\?\\/|\\\\\\\\){2,}|\\/\\\\|\\\\\\/)(${hostPattern}(?:[:/?#][^\\s'"\`<>)]*)?)\\1`,
+    `(['"\`])[\\x00-\\x20]*(?:\\/\\/+|(?:\\\\?\\/|\\\\\\\\){2,}|\\/\\\\|\\\\\\/)(${hostPattern}(?::\\d+)?(?:[/?#][^\\s'"\`<>]*)?)(?=$|[:/?#\\s'"\`\\\\])`,
     'gi',
   )
-  for (const match of content.matchAll(regex)) {
-    urls.push(`https://${match[2].replace(/\\\//g, '/')}`)
+  for (const source of [content, content.replace(/[\t\r]|\\[tnrf]/g, '')]) {
+    for (const match of source.matchAll(regex)) {
+      urls.push(`https://${match[2].replace(/\\\//g, '/')}`)
+    }
   }
-  return urls
+  return [...new Set(urls)]
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -439,7 +448,7 @@ const HTML_VOID_TAGS = new Set([
 const HTML_SPECIAL_TAGS = new Set([
   'address', 'applet', 'area', 'article', 'aside', 'base', 'basefont', 'bgsound',
   'blockquote', 'body', 'br', 'button', 'caption', 'center', 'col', 'colgroup',
-  'dd', 'details', 'dir', 'div', 'dl', 'dt', 'embed', 'fieldset', 'figcaption',
+  'dd', 'details', 'dialog', 'dir', 'div', 'dl', 'dt', 'embed', 'fieldset', 'figcaption',
   'figure', 'footer', 'form', 'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5',
   'h6', 'head', 'header', 'hgroup', 'hr', 'html', 'iframe', 'img', 'input',
   'keygen', 'li', 'link', 'listing', 'main', 'marquee', 'menu', 'meta', 'nav',
@@ -510,13 +519,21 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       i = findHtmlCommentEnd(content, lt + 4)
       continue
     }
-    if (inForeignContent() && content.startsWith('<![CDATA[', lt)) {
+    const topAtLt = foreignStack.length > 0 ? foreignStack[foreignStack.length - 1] : null
+    if (topAtLt && topAtLt.ns !== 'html' && content.startsWith('<![CDATA[', lt)) {
+      // WHATWG §13.2.5.42：adjusted current node 非 HTML 命名空間時（含 integration point）<![CDATA[ 進入 CDATA 區段。
       const cdataEnd = content.indexOf(']]>', lt + 9)
       const innerEnd = cdataEnd === -1 ? len : cdataEnd
       if (foreignStyleBuffers.length > 0) {
         foreignStyleBuffers[foreignStyleBuffers.length - 1].chunks.push(content.slice(lt + 9, innerEnd))
       }
       i = cdataEnd === -1 ? len : cdataEnd + 3
+      continue
+    }
+    if (content[lt + 1] === '?' || content[lt + 1] === '!') {
+      // WHATWG §13.2.5.6 / §13.2.5.42：<?...>、<!DOCTYPE> 與非 CDATA 的 <!...> 皆消費至下一個 `>`，防止內含 </style> 提前結束外來樣式。
+      const gt = content.indexOf('>', lt + 2)
+      i = gt === -1 ? len : gt + 1
       continue
     }
     if (content[lt + 1] === '/') {
@@ -668,6 +685,10 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       if (closeMatch) {
         body = rest.slice(0, closeMatch.index)
         pos += closeMatch.index + closeMatch[0].length
+        // 外來內容內的 <script>...</script> 已在上方消費結束標籤，必須同步自 foreignStack 彈出，防止後續孤立 </script> 誤 pop 上層容器。
+        if (currentlyForeign && tag === 'script') {
+          foreignStack.pop()
+        }
       } else {
         body = rest
         pos = len
@@ -940,7 +961,11 @@ function auditHtmlContent(
           (tag === 'iframe' && attr === 'src') ||
           (tag === 'embed' && attr === 'src') ||
           (tag === 'object' && attr === 'data') ||
-          (tag === 'link' && attr === 'href' && /\bstylesheet\b/i.test(attrs.get('rel') ?? ''))) &&
+          (tag === 'link' &&
+            attr === 'href' &&
+            (/\bstylesheet\b/i.test(attrs.get('rel') ?? '') ||
+              (/\b(?:preload|modulepreload)\b/i.test(attrs.get('rel') ?? '') &&
+                /^(?:style|script)$/i.test(attrs.get('as')?.trim() ?? ''))))) &&
         /^(?:data|blob|javascript):/i.test(normalizedSchemeTarget)
       ) {
         errors.push(
