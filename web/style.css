@@ -107,7 +107,7 @@ body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not
 body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden]) { display: inline-flex !important; }
 /* 先只選片；沿用已提交來源的摘要標記，兩片就緒才顯示起點、比較與輸出，不另存 UI 狀態。 */
 /* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 fieldset／actions 的版面規則。 */
-body[data-comparison-only]:not(:has(#self-selection[data-source])) :is(.source-timeline, #compare, section[aria-labelledby="side-title"], section[aria-labelledby="overlay-title"], .video-card > .actions, #self-start) { display: none !important; }
+body[data-comparison-only]:not(:has(#self-selection[data-source])) :is(.source-timeline, #compare, #audio-monitor-section, section[aria-labelledby="side-title"], section[aria-labelledby="overlay-title"], .video-card > .actions, #self-start) { display: none !important; }
 /* 缺片時也可能保存未確認；救援下載區不可被「兩片尚未就緒」一併隱藏。 */
 /* biome-ignore lint/complexity/noImportantStyles: 只有正常選片階段收起輸出，救援時原片與已成檔連結必須可讀。 */
 body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recovery:not([hidden]))) #save-result { display: none !important; }
@@ -115,6 +115,10 @@ body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recov
 /* 長片會先被比較護欄拒絕；左片就緒就必須能縮短，不能等右片成功才提供解法。 */
 /* biome-ignore lint/complexity/noImportantStyles: 片段入口獨立於雙片完成階段，仍須覆蓋 fieldset 的版面規則。 */
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment-settings { display: none !important; }
+/* 僅老師模式只需示範影片即可匯出 8 拍小抄卡；未載入示範時維持初始簡潔畫面。 */
+/* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 section 的版面規則。 */
+body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact-sheet-section { display: none !important; }
+.contact-sheet-preview { display: block; width: 100%; max-width: 720px; height: auto; margin-top: 12px; border: 1px solid #455258; border-radius: 8px; background: #090c0e; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
 /* 手勢遙控採本機明確開關；窄螢幕與文字放大時按鈕換行不溢出。 */

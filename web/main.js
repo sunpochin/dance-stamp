@@ -4,9 +4,11 @@ import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record
 import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory } from './library.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
+import { createAudioMonitor, formatMonitorControlStatus, formatReferenceAudioStatus, normalizeMonitorMode } from './audio-monitor.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
+import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
 import { createFollowUI } from './follow-ui.js';
 import { exportExplicitPts } from './export-pts.js';
 import { createCloudUI } from './cloud-ui.js';
@@ -30,6 +32,8 @@ const canvas = $('canvas'), context = drawingContext(canvas);
 const overlay = $('overlay-canvas'), overlayContext = drawingContext(overlay);
 const adjustedSide = $('adjusted-side-canvas'), adjustedSideContext = drawingContext(adjustedSide);
 const localAudio = safariAudio();
+// 監聽模組僅影響預覽；Safari 禁掛 element source 以免重觸發匯出與錄影的開頭漏音。
+const audioMonitor = createAudioMonitor({ reference, self, allowElementSource: !localAudio });
 // 只控制當前開放的介面；不改既有資料格式，也不刪除之後要恢復的功能。
 const comparisonOnly = document.body.hasAttribute('data-comparison-only');
 let camera, cameraWatch, active, referenceDurationMs = 0, selfDurationMs = 0, takeBlob, outputBlob;
@@ -47,6 +51,7 @@ const following = createFollowUI({ reference, self }, {
   changed: () => { updateIntersection(); try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ } },
 });
 let overlaySources = '';
+let contactSheetReferenceSource = '';
 const overlayLayoutFields = /** @type {const} */ ([
   ['overlay-reference-scale', 'overlay-reference-scale-value'], ['overlay-reference-x', 'overlay-reference-x-value'], ['overlay-reference-y', 'overlay-reference-y-value'],
   ['overlay-self-scale', 'overlay-self-scale-value'], ['overlay-self-x', 'overlay-self-x-value'], ['overlay-self-y', 'overlay-self-y-value'],
@@ -62,7 +67,7 @@ const sourceTimelines = [
 // File 只保留在本次頁面；不為了重開配方而暗中複製使用者的原片。
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
-let operationTrigger, operationFocus, comparisonPlayback;
+let operationTrigger, operationFocus, comparisonPlayback, exportingVs = false;
 /** @type {{ file: File, revision: number } | null} */
 let shareDraft = null;
 let shareSending = false;
@@ -281,7 +286,107 @@ function updateOverlayControls() {
     if (sources !== overlaySources) { overlaySources = sources; resetOverlayLayout(false); resetAdjustedSide(false); }
   }
   $('export-controls').disabled = !available || !!active || storageUnconfirmed();
+  $('audio-monitor-controls').disabled = !available || storageUnconfirmed() || (!!active && !comparisonPlayback);
+  updateAudioMonitorUI();
   if (available && !active) { const value = recipe(); drawOverlay(value); drawAdjustedSide(value); }
+  updateContactSheetControls(available);
+}
+/** @param {string} value @returns {import('./contact-sheet').ContactSheetMode} */
+function contactSheetModeValue(value) {
+  return value === 'side-by-side' || value === 'overlay' ? value : 'reference';
+}
+/** @param {string} value @returns {import('./contact-sheet').ContactSheetLayout} */
+function contactSheetLayoutValue(value) {
+  return value === '4x2' ? '4x2' : '2x4';
+}
+/** @param {Blob} blob @returns {Promise<string>} */
+function blobToDataUrl(blob) {
+  // 站台 CSP 的 img-src 只允許 'self' data:；轉成 data URL 可維持原政策並支援手機長按存圖。
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('無法建立小抄卡預覽。'));
+    }, { once: true });
+    reader.addEventListener('error', () => reject(new Error('無法建立小抄卡預覽。')), { once: true });
+    reader.readAsDataURL(blob);
+  });
+}
+function clearContactSheetOutput() {
+  const previous = urls.get('contact-sheet-download');
+  if (previous) { URL.revokeObjectURL(previous); urls.delete('contact-sheet-download'); }
+  const link = $('contact-sheet-download'); link.hidden = true; link.removeAttribute('href');
+  const previewImage = $('contact-sheet-preview'); previewImage.hidden = true; previewImage.removeAttribute('src');
+}
+function referenceSegmentBounds() {
+  const startMs = Math.round(Number($('start').value) * 1000);
+  const rawEnd = $('end').value.trim();
+  const endMs = rawEnd ? Math.round(Number(rawEnd) * 1000) : referenceDurationMs;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs || endMs > referenceDurationMs) return null;
+  return { startMs, endMs };
+}
+function updateContactSheetControls(comparisonAvailable = false) {
+  const currentSource = urls.get('reference') || '';
+  if (currentSource !== contactSheetReferenceSource) {
+    contactSheetReferenceSource = currentSource;
+    clearContactSheetOutput();
+  }
+  const mode = contactSheetModeValue($('contact-sheet-mode').value);
+  const grid = state && currentVideo()?.beatGrid;
+  const eightSelect = $('contact-sheet-eight');
+  const hasRef = referenceDurationMs > 0;
+  if (grid && hasRef) {
+    const maxEight = resolveMaxEight(grid, referenceDurationMs);
+    const bounds = referenceSegmentBounds();
+    const defaultEight = bounds ? (beatPosition(grid, bounds.startMs)?.eight ?? 1) : 1;
+    const previousEight = Number(eightSelect.value);
+    const signature = `${grid.bpm}:${grid.firstBeatMs}:${maxEight}`;
+    if (eightSelect.dataset.gridSignature !== signature) {
+      eightSelect.dataset.gridSignature = signature;
+      eightSelect.replaceChildren();
+      for (let e = 1; e <= maxEight; e++) {
+        const option = document.createElement('option');
+        option.value = String(e);
+        option.textContent = `第 ${e} 組八拍`;
+        eightSelect.append(option);
+      }
+      eightSelect.value = String(Math.min(maxEight, Math.max(1, Number.isSafeInteger(previousEight) && previousEight >= 1 ? previousEight : defaultEight)));
+    }
+    eightSelect.disabled = !!active || storageUnconfirmed();
+  } else {
+    if (eightSelect.dataset.gridSignature !== 'even') {
+      eightSelect.dataset.gridSignature = 'even';
+      eightSelect.replaceChildren();
+      const option = document.createElement('option');
+      option.value = '1';
+      option.textContent = '無拍點（依區間等分 8 拍）';
+      eightSelect.append(option);
+    }
+    eightSelect.disabled = true;
+  }
+
+  const controlsDisabled = !hasRef || !!active || storageUnconfirmed();
+  $('contact-sheet-controls').disabled = controlsDisabled;
+  if (controlsDisabled) {
+    $('contact-sheet-export').disabled = true;
+    $('contact-sheet-status').textContent = storageUnconfirmed() ? storageUnconfirmedMessage : !hasRef ? '先選好示範影片，即可產生「僅老師示範」小抄卡；載入練習影片後開放並排與疊影模式。' : '正在處理中，完成後即可繼續匯出小抄卡。';
+    return;
+  }
+  if (mode !== 'reference' && !comparisonAvailable) {
+    $('contact-sheet-export').disabled = true;
+    $('contact-sheet-status').textContent = '並排與疊影模式需要先載入練習影片並確認有效的共同比較區間，或改選「僅老師示範」。';
+    return;
+  }
+  if (mode === 'reference' && !referenceSegmentBounds()) {
+    $('contact-sheet-export').disabled = true;
+    $('contact-sheet-status').textContent = '請先設定有效的開始與結束秒數（終點須晚於起點且不超過示範片長）。';
+    return;
+  }
+  $('contact-sheet-export').disabled = false;
+  if (!$('contact-sheet-download').hidden) return;
+  $('contact-sheet-status').textContent = grid
+    ? `將依已保存的 ${grid.bpm} BPM 拍點抓取第 ${eightSelect.value} 組八拍；超出區間的格會標示空白格，不會越界。`
+    : '尚未設定手動拍點，將依目前區間等分 8 格產生分解小抄卡。';
 }
 function updateSourceTimelines() {
   for (const entry of sourceTimelines) {
@@ -321,7 +426,7 @@ async function operation(task) {
   const controller = new AbortController(), trigger = document.activeElement;
   operationTrigger = trigger; operationFocus = null;
   active = controller; gestureRemote.disable(); updateStopControl();
-  for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel'])) $(id).setAttribute('aria-busy', 'true');
+  for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel', 'contact-sheet-section'])) $(id).setAttribute('aria-busy', 'true');
   for (const id of /** @type {const} */ (['inventory-controls', 'import-controls', 'relink-controls', 'delete-controls'])) $(id).disabled = true;
   $('share-controls').disabled = true;
   $('existing-mode').disabled = true;
@@ -345,13 +450,14 @@ async function operation(task) {
     diagnostics.lastError = storageUnconfirmed() ? 'storage-unconfirmed' : error.name === 'AbortError' ? 'cancelled' : error.name === 'QuotaExceededError' ? 'storage-full' : 'operation-failed';
   } finally {
     reference.pause(); self.pause();
-    if (monitor) monitor.gain.value = 1;
+    // 離開共同預覽或匯出後恢復單片練習監聽（老師 100%、自己靜音），並還原 Safari 原生音量快照。
+    audioMonitor.apply({ exporting: false, practicing: true });
     if (audio?.state === 'running') await audio.suspend().catch(() => {});
     active = null; comparisonPlayback = null; $('controls').disabled = false; $('pause-comparison').hidden = true;
     // 比較結束先收起暫停控制，再恢復練習速度，避免下一次播放沿用合成設定。
     applyPracticeSettings(); drawPractice();
     reference.controls = true; self.controls = true;
-    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel'])) $(id).setAttribute('aria-busy', 'false');
+    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel', 'contact-sheet-section'])) $(id).setAttribute('aria-busy', 'false');
     updateControls(); report();
     const current = document.activeElement, requested = operationFocus;
     operationTrigger = null; operationFocus = null;
@@ -397,6 +503,8 @@ async function prepareAudio() {
       // 同一個 video 一生只能掛一個來源節點；重試匯出時重用，避免第二次無聲或拋錯。
       audioSource.connect(monitor).connect(audio.destination);
       audioSource.connect(audioDestination);
+      // 交給監聽控制器接管已建立的單例節點，絕不再次對 reference 呼叫 createMediaElementSource。
+      audioMonitor.attach({ context: audio, referenceSource: audioSource, referenceGain: monitor });
     }
   }
   await audio.resume();
@@ -458,7 +566,10 @@ async function align(value, elapsedMs, signal, waitForFrame = false) {
 async function timeline(value, signal, exporting, captureFrame = () => {}, startOutput = () => {}, outputAudioTime = () => NaN, render = () => draw(value, !exporting)) {
   const { durationMs } = comparison(value);
   const first = positions(value, 0);
-  reference.playbackRate = value.rate; self.playbackRate = 1; self.muted = true;
+  reference.playbackRate = value.rate; self.playbackRate = 1;
+  // 匯出強制鎖定老師單軌輸出並靜音監聽；共同預覽才套用使用者所選的監聽模式並同步最新實際狀態。
+  audioMonitor.apply({ exporting, practicing: false });
+  if (!exporting) updateAudioMonitorUI();
   const starting = new AbortController(), cancelStart = () => starting.abort(signal.reason);
   signal.addEventListener('abort', cancelStart, { once: true }); if (signal.aborted) cancelStart();
   try {
@@ -985,7 +1096,11 @@ function updateIntersection() {
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); $('intersection').textContent = error.message; $('export').disabled = true; }
   updateOverlayControls(); updateSourceTimelines();
 }
-for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => { mirrors(); if (selfDurationMs) updateIntersection(); });
+for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => {
+  mirrors();
+  if (selfDurationMs) updateIntersection();
+  else updateContactSheetControls(false);
+});
 // 空間設定只留本頁並烘焙進新疊影；變更後須提示舊輸出不會跟著改。
 $('overlay-opacity').addEventListener('input', () => {
   $('overlay-opacity-value').textContent = `${$('overlay-opacity').value}%`;
@@ -1005,6 +1120,86 @@ for (const [input, output] of adjustedSideFields) $(input).addEventListener('inp
 });
 $('adjusted-side-reset').addEventListener('click', () => resetAdjustedSide());
 $('export-layout').addEventListener('change', updateIntersection);
+for (const id of /** @type {const} */ (['contact-sheet-mode', 'contact-sheet-layout', 'contact-sheet-eight'])) $(id).addEventListener('change', () => {
+  if (selfDurationMs) updateIntersection();
+  else updateOverlayControls();
+});
+$('contact-sheet-export').addEventListener('click', () => operation(async signal => {
+  if (!referenceDurationMs) throw new Error('請先選好示範影片。');
+  const mode = contactSheetModeValue($('contact-sheet-mode').value);
+  const layout = contactSheetLayoutValue($('contact-sheet-layout').value);
+  const video = state && currentVideo();
+  const grid = video?.beatGrid;
+  const markers = video ? state.data.markers.filter(m => m.videoId === video.id) : [];
+  const eight = grid ? Number($('contact-sheet-eight').value) : undefined;
+  /** @type {import('./types').Comparison} */
+  let compValue;
+  let startMs = 0;
+  let endMs = referenceDurationMs;
+  if (mode !== 'reference') {
+    following.assertCoverage();
+    compValue = recipe();
+  } else {
+    const bounds = referenceSegmentBounds();
+    if (!bounds) throw new Error('請先設定有效的開始與結束秒數。');
+    startMs = bounds.startMs;
+    endMs = bounds.endMs;
+    compValue = {
+      startMs,
+      endMs,
+      rate: 1,
+      offsetMs: 0,
+      selfDurationMs: referenceDurationMs,
+      referenceMirror: $('reference-mirror').checked,
+      selfMirror: false,
+    };
+  }
+  const plan = planContactSheetFrames({
+    mode,
+    durationMs: referenceDurationMs,
+    startMs,
+    endMs,
+    grid,
+    eight,
+    comparisonValue: compValue,
+    markers,
+  });
+  const rawReferenceTrack = following.track('reference');
+  const referenceTrackCovered = mode !== 'reference' || !rawReferenceTrack || trackCoversPlan(rawReferenceTrack, plan);
+  const referenceTrack = referenceTrackCovered ? rawReferenceTrack : null;
+  const presentation = mode === 'overlay' ? overlayPresentation() : undefined;
+  const aspectRatio = reference.videoWidth > 0 && reference.videoHeight > 0 ? reference.videoWidth / reference.videoHeight : 16 / 9;
+  const expectedSource = urls.get('reference') || '';
+  $('contact-sheet-status').textContent = '正在逐格產生 8 拍小抄卡（0/8）…可隨時按「停止／取消」。';
+  const result = await captureContactSheet({
+    plan,
+    layout,
+    aspectRatio,
+    comparisonValue: compValue,
+    presentation,
+    videos: { reference, self: mode !== 'reference' ? self : undefined },
+    tracks: { reference: referenceTrack, self: mode !== 'reference' ? following.track('self') : null },
+    signal,
+    onProgress: (done, total) => {
+      $('contact-sheet-status').textContent = `正在逐格產生 8 拍小抄卡（${done}/${total}）…可隨時按「停止／取消」。`;
+    },
+  });
+  const previewUrl = await blobToDataUrl(result.blob);
+  abortIfNeeded(signal);
+  if ((urls.get('reference') || '') !== expectedSource) return;
+  const link = $('contact-sheet-download');
+  link.href = urlFor('contact-sheet-download', result.blob);
+  link.download = result.filename;
+  link.hidden = false;
+  const previewImage = $('contact-sheet-preview');
+  previewImage.src = previewUrl;
+  previewImage.hidden = false;
+  const blankCount = plan.slots.filter(slot => slot.blank).length;
+  const fallbackNote = !referenceTrackCovered ? '；部分拍點超出跟隨範圍，已自動改用完整畫面' : '';
+  const detail = `已產生 ${result.width}×${result.height} PNG${blankCount ? `（含 ${blankCount} 格超出區間空白格）` : ''}${fallbackNote}；可直接下載或長按圖片存進相簿。`;
+  $('contact-sheet-status').textContent = detail;
+  status(`8 拍分解動作小抄卡已產生。${detail}`);
+}));
 $('scrub').addEventListener('change', () => operation(async signal => { await align(recipe(), Number($('scrub').value) * 1000, signal); status('已定位兩側畫面。'); }));
 // 兩區各有清楚入口，但共用操作鎖與時間映射，不能同時啟動兩套音訊或播放迴圈。
 for (const [id, label] of /** @type {const} */ ([['play', '左右比較'], ['overlay-play', '疊影比較']])) $(id).addEventListener('click', () => {
@@ -1031,7 +1226,10 @@ $('export').addEventListener('click', () => operation(async signal => {
   const muted = reference.muted;
   await saveCurrentRecipe(value, signal);
   try {
+    exportingVs = true;
+    updateAudioMonitorUI();
     if (localAudio) {
+      audioMonitor.apply({ exporting: true, practicing: false });
       status('正在逐格合成，請保持此頁在前景；取消後原片與前次 VS 保留。');
       // 原配方先保存，再把本輪 Blob／空間與跟隨快照交給自己的 Worker；失敗不默退已知失步聲路。
       let result;
@@ -1060,7 +1258,7 @@ $('export').addEventListener('click', () => operation(async signal => {
         reference.muted = true;
       }
       await align(value, 0, signal); abortIfNeeded(signal);
-      monitor.gain.value = 0;
+      audioMonitor.apply({ exporting: true, practicing: false });
       /** @type {CanvasCaptureMediaStreamTrack | undefined} */
       let canvasTrack;
       status('正在準備比較畫面，請保持此頁在前景。');
@@ -1123,6 +1321,7 @@ $('export').addEventListener('click', () => operation(async signal => {
       status(storageUnconfirmed() ? `VS 已成檔可下載。${storageUnconfirmedMessage}` : `VS 已成檔但無法保存到此瀏覽器：${error.message} 請立即下載；原片仍保留。`);
     }
   } finally {
+    exportingVs = false;
     reference.pause(); self.pause();
     reference.muted = muted;
     // 取消、背景或原生錯誤立即停聲並放開 PCM，不能等編碼收尾才釋放來源。
@@ -1191,6 +1390,7 @@ function resetBeatEditor() {
   $('beat-count-in').value = String(grid?.countInBeats || 0);
   $('beat-status').textContent = grid ? `已保存：原速 ${grid.bpm} BPM，第一拍 ${grid.firstBeatMs / 1000} 秒；${grid.countInBeats ? `${grid.countInBeats} 拍提示音倒數` : '使用秒倒數'}。` : '未設定拍點；使用秒數與秒倒數。';
   renderBeatPosition();
+  updateOverlayControls();
 }
 for (const id of /** @type {const} */ (['beat-bpm', 'beat-first', 'beat-count-in'])) $(id).addEventListener('input', () => {
   beatDirty = true; $('beat-status').textContent = '拍點輸入尚未保存，現有拍點與倒數設定仍保留。';
@@ -2153,11 +2353,39 @@ $('copy-self').addEventListener('click', () => operation(async signal => {
   }, { id: take.cameraAssetId, blob }, signal);
   status('已保存我的影片副本；JSON 仍不含影片，請另行下載備份。');
 }));
+function updateAudioMonitorUI() {
+  const monitorState = audioMonitor.getState();
+  $('monitor-mode').value = monitorState.mode;
+  $('monitor-blend-controls').hidden = monitorState.mode !== 'blend';
+  const refPct = Math.round(monitorState.blendReference * 100);
+  const selfPct = Math.round(monitorState.blendSelf * 100);
+  $('monitor-ref-gain').value = String(refPct);
+  $('monitor-ref-gain-value').textContent = `${refPct}%`;
+  $('monitor-self-gain').value = String(selfPct);
+  $('monitor-self-gain-value').textContent = `${selfPct}%`;
+  const plan = audioMonitor.plan({ exporting: exportingVs, practicing: false });
+  $('monitor-status').textContent = formatMonitorControlStatus(plan);
+  if (referenceDurationMs) updateAudioStatus();
+}
+function onMonitorChange() {
+  audioMonitor.setState({
+    mode: normalizeMonitorMode($('monitor-mode').value),
+    blendReference: Number($('monitor-ref-gain').value) / 100,
+    blendSelf: Number($('monitor-self-gain').value) / 100,
+  });
+  // 共同預覽播放中即時套用聲道與音量；待機只更新狀態，不提前建立 AudioContext。
+  if (comparisonPlayback) audioMonitor.apply({ exporting: false, practicing: false });
+  updateAudioMonitorUI();
+}
+$('monitor-mode').addEventListener('change', onMonitorChange);
+$('monitor-ref-gain').addEventListener('input', onMonitorChange);
+$('monitor-self-gain').addEventListener('input', onMonitorChange);
 function updateAudioStatus() {
   // 有些瀏覽器不提供音軌資訊；未知時不冒稱有聲，最後仍須重播輸出確認。
   const video = /** @type {HTMLVideoElement & {audioTracks?: {length: number}, webkitAudioDecodedByteCount?: number, mozHasAudio?: boolean}} */ (reference);
   const hasAudio = video.audioTracks ? video.audioTracks.length > 0 : (video.webkitAudioDecodedByteCount ?? 0) > 0 ? true : video.mozHasAudio;
-  $('audio-status').textContent = hasAudio === false ? '老師影片未偵測到音軌，將輸出無聲影片；我的影片不混音。' : hasAudio === true ? '只播放老師影片的聲音，我的影片靜音。' : '只使用老師影片音訊；沒有音軌時輸出無聲。請下載後重播確認聲音。';
+  const plan = audioMonitor.plan({ exporting: exportingVs, practicing: false });
+  $('audio-status').textContent = formatReferenceAudioStatus(plan, hasAudio);
 }
 // 雲端沿用同一個取消／儲存鎖，避免下載套用期間與選片或合成互相覆寫。
 const cloud = createCloudUI({
