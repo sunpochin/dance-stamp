@@ -4,11 +4,14 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createInstrumenter } from 'istanbul-lib-instrument'
 import { createCoverageMap } from 'istanbul-lib-coverage'
-import { isAppSourceFile, transpileWebTs } from '../../scripts/web-assets'
+import { assertNoDuplicateWebSources, isAppSourceFile, transpileWebTs } from '../../scripts/web-assets'
 
 export const root = resolve(import.meta.dir, '../..')
+const webNames = readdirSync(resolve(root, 'web')).filter(isAppSourceFile).sort()
+// 與 resolveWebSource 對齊採 fail-closed，避免同名 .js 與 .ts 同時進入分母並靜默遮蔽覆蓋率。
+assertNoDuplicateWebSources(webNames)
 // 從產品目錄列舉，未被測試 import 的 main／storage／SW 也必須以零分留在分母；支援 .js 與漸進遷移中的 .ts。
-export const appFiles = readdirSync(resolve(root, 'web')).filter(isAppSourceFile).sort().map(name => `web/${name}`)
+export const appFiles = webNames.map(name => `web/${name}`)
 export const sourceHashes = Object.fromEntries(appFiles.map(path => [path, createHash('sha256').update(readFileSync(resolve(root, path))).digest('hex')]))
 // 依請求的 .js 檔名對應實際來源路徑（web/*.ts 或 web/*.js），不讓覆蓋率與建置各自猜檔名。
 export function appSourcePath(file: string): string | undefined {

@@ -25,7 +25,27 @@ const webTsTranspiler = new Bun.Transpiler({ loader: 'ts', target: 'browser' })
 // 判斷 web/ 內是否為可執行的 App 原始碼；排除 .d.ts 型別宣告檔，供建置與覆蓋率共用同一口徑。
 export const isAppSourceFile = (name: string) => name.endsWith('.js') || (name.endsWith('.ts') && !name.endsWith('.d.ts'))
 // 單檔去型別轉譯為瀏覽器原生 ESM，維持零 runtime 相依與 1:1 檔案對應。
-export const transpileWebTs = (source: string) => webTsTranspiler.transformSync(source)
+export function transpileWebTs(source: string): string {
+  const output = webTsTranspiler.transformSync(source)
+  // tsconfig 使用 moduleResolution: "Bundler"，tsc 與 Bun.build 會放行無副檔名或 .ts 匯入，但瀏覽器原生 ESM 只認實際產出的 .js。
+  for (const item of webTsTranspiler.scanImports(output)) {
+    if ((item.path.startsWith('./') || item.path.startsWith('../') || item.path.startsWith('/')) && !item.path.endsWith('.js')) {
+      throw new Error(`web/*.ts 的執行期相對或根路徑匯入必須明確以 .js 結尾：${item.path}`)
+    }
+  }
+  return output
+}
+// 拒絕目錄中同名 .js 與 .ts 並存（排除 .d.ts），避免建置與覆蓋率分母各自選檔造成靜默遮蔽。
+export function assertNoDuplicateWebSources(names: string[]): void {
+  const seen = new Map<string, string>()
+  for (const name of names) {
+    if (!isAppSourceFile(name)) continue
+    const stem = name.slice(0, -3)
+    const prev = seen.get(stem)
+    if (prev && prev !== name) throw new Error(`web/${prev} 與 web/${name} 不可同時存在，請移除重複來源`)
+    seen.set(stem, name)
+  }
+}
 // 建置與輸出白名單仍維持瀏覽器請求的 .js 檔名；來源端透明解析 web/*.ts 或既有 web/*.js。
 export function resolveWebSource(root: string, file: string): { path: string, isTypeScript: boolean } {
   if (visionAssets[file]) return { path: resolve(root, visionAssets[file]), isTypeScript: false }

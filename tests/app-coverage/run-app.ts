@@ -156,8 +156,8 @@ try {
   worker = worker.replace('const files =', `Object.assign(manifest, ${JSON.stringify(manifest)});\nconst files =`)
   resources.set('/sw.js', worker)
   // 候選仍安裝真正資源／manifest；只換 worker 版號，不能以假 waiting 事件取代原生生命週期。
-  // 插樁會在賦值中加入計數器；改已知字串值，不依賴未插樁的宣告語法。
-  const nextWorker = worker.replace("'coverage-synthetic'", "'coverage-synthetic-next'")
+  // 插樁或 TS 轉譯器可能把單引號轉成雙引號；同時匹配兩種引號，不依賴未轉譯前的引號格式。
+  const nextWorker = worker.replace(/(['"])coverage-synthetic\1/, '$1coverage-synthetic-next$1')
   assert.notEqual(nextWorker, worker, 'SW 版號注入位置改變，拒絕無變更的更新演練')
   let updateMode = 'current', recoveryWorkerDelayed = false
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {

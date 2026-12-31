@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isAppSourceFile, resolveWebSource, transpileWebTs, webAssetBytes } from '../../scripts/web-assets'
+import { assertNoDuplicateWebSources, isAppSourceFile, resolveWebSource, transpileWebTs, webAssetBytes } from '../../scripts/web-assets'
 
 const tempDirs: string[] = []
 function makeTempRoot() {
@@ -63,5 +63,20 @@ describe('web/*.ts pipeline support', () => {
 
     expect(new TextDecoder().decode(webAssetBytes(root, 'style.css'))).toBe('body { margin: 0; }\n')
     expect(() => resolveWebSource(root, 'dup.js')).toThrow('不可同時存在')
+  })
+
+  test('transpileWebTs rejects non-.js relative or root-relative runtime specifiers', () => {
+    expect(() => transpileWebTs("import { value } from './dep'")).toThrow('.js 結尾')
+    expect(() => transpileWebTs("import { value } from '../up'")).toThrow('.js 結尾')
+    expect(() => transpileWebTs("import { value } from '/abs'")).toThrow('.js 結尾')
+    expect(() => transpileWebTs("import { value } from './dep.ts'")).toThrow('.js 結尾')
+    expect(() => transpileWebTs("export { value } from './dep'")).toThrow('.js 結尾')
+    expect(() => transpileWebTs("export const load = () => import('./lazy')")).toThrow('.js 結尾')
+    expect(transpileWebTs("export type { Shape } from './types'\nimport { ext } from 'https://example.com/lib.js'\n")).toContain('https://example.com/lib.js')
+  })
+
+  test('assertNoDuplicateWebSources allows .d.ts companions and rejects .js/.ts pairs', () => {
+    expect(() => assertNoDuplicateWebSources(['beats.js', 'beats.d.ts', 'tempo.ts', 'tempo.d.ts'])).not.toThrow()
+    expect(() => assertNoDuplicateWebSources(['beats.js', 'beats.ts'])).toThrow('不可同時存在')
   })
 })
