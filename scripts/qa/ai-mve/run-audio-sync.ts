@@ -1,6 +1,6 @@
 /* 檔案用途：執行 MVE-1 本機音訊自動對時（支援合成基準與真實本機檔案）。所在層：scripts/qa/ai-mve。主要關聯：audio-sync.ts、docs/evidence/ai-native-mve-benchmarks.md。 */
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { estimateAudioOffset } from './audio-sync';
 
@@ -79,27 +79,54 @@ function ffmpegTransform(args: string[]): void {
   assert.equal(result.exitCode, 0, `FFmpeg 失敗：${result.stderr.toString()}`);
 }
 
+function buildPeriodicClickTrack(seconds = 24, intervalSec = 0.5, sampleRate = SAMPLE_RATE): Float32Array {
+  const pcm = new Float32Array(seconds * sampleRate);
+  const step = Math.round(intervalSec * sampleRate);
+  const len = Math.floor(0.05 * sampleRate);
+  for (let start = Math.round(0.25 * sampleRate); start + len < pcm.length; start += step) {
+    for (let i = 0; i < len; i++) {
+      const dt = i / sampleRate;
+      pcm[start + i] = 0.7 * Math.exp(-dt * 45) * Math.sin(2 * Math.PI * 1000 * dt);
+    }
+  }
+  return pcm;
+}
+
 function runSyntheticSuite(outputDir: string): void {
   mkdirSync(outputDir, { recursive: true });
   const refWav = resolve(outputDir, 'ref.wav');
   const refPcm = buildSyntheticDanceTrack(24, SAMPLE_RATE);
   writeWav(refWav, refPcm, SAMPLE_RATE);
+  const clickWav = resolve(outputDir, 'periodic-ref.wav');
+  const clickPcm = buildPeriodicClickTrack(24, 0.5, SAMPLE_RATE);
+  writeWav(clickWav, clickPcm, SAMPLE_RATE);
 
-  const cases: Array<{ name: string; expectedRate: number; expectedOffsetMs: number; buildSelf: (wavPath: string) => void }> = [
+  const cases: Array<{
+    name: string;
+    ref?: Float32Array;
+    expectConfident: boolean;
+    expectedRate: number | null;
+    expectedOffsetMs: number | null;
+    maxAbsErrorMs?: number;
+    buildSelf: (wavPath: string) => void;
+  }> = [
     {
       name: 'clean-pos-offset',
+      expectConfident: true,
       expectedRate: 1,
       expectedOffsetMs: 3200,
       buildSelf: wav => ffmpegTransform(['-i', refWav, '-af', 'adelay=3200|3200', '-t', '22', '-ar', String(SAMPLE_RATE), '-ac', '1', wav]),
     },
     {
       name: 'clean-neg-offset',
+      expectConfident: true,
       expectedRate: 1,
       expectedOffsetMs: -2450,
       buildSelf: wav => ffmpegTransform(['-ss', '2.45', '-i', refWav, '-t', '18', '-ar', String(SAMPLE_RATE), '-ac', '1', wav]),
     },
     {
       name: 'reverb-noisy-room',
+      expectConfident: true,
       expectedRate: 1,
       expectedOffsetMs: 1850,
       buildSelf: wav =>
@@ -112,6 +139,7 @@ function runSyntheticSuite(outputDir: string): void {
     },
     {
       name: 'slow-0.75x-noisy',
+      expectConfident: true,
       expectedRate: 0.75,
       expectedOffsetMs: 1500,
       buildSelf: wav =>
@@ -122,17 +150,45 @@ function runSyntheticSuite(outputDir: string): void {
           '-t', '26', '-ar', String(SAMPLE_RATE), '-ac', '1', wav,
         ]),
     },
+    {
+      // 補齊 Issue #269 明確要求之 0.5× 慢速基準（24s 拉長為 48s，加上延遲需足夠雜訊長度）。
+      name: 'slow-0.5x-noisy',
+      expectConfident: true,
+      expectedRate: 0.5,
+      expectedOffsetMs: 1500,
+      maxAbsErrorMs: 60,
+      buildSelf: wav =>
+        ffmpegTransform([
+          '-i', refWav,
+          '-f', 'lavfi', '-i', 'anoisesrc=color=pink:amplitude=0.035:sample_rate=8000:duration=52',
+          '-filter_complex', '[0:a]atempo=0.5,adelay=1500|1500,highpass=f=180,lowpass=f=3500,aecho=0.8:0.7:40|85:0.3|0.18[sig];[sig][1:a]amix=inputs=2:duration=first:normalize=0',
+          '-t', '50', '-ar', String(SAMPLE_RATE), '-ac', '1', wav,
+        ]),
+    },
+    {
+      // 負向控制：固定等距節拍器缺乏唯一時間峰，必須誠實回傳 confident=false。
+      name: 'periodic-metronome-reject',
+      ref: clickPcm,
+      expectConfident: false,
+      expectedRate: null,
+      expectedOffsetMs: null,
+      buildSelf: wav => ffmpegTransform(['-i', clickWav, '-af', 'adelay=1500|1500', '-t', '22', '-ar', String(SAMPLE_RATE), '-ac', '1', wav]),
+    },
   ];
 
   const results = cases.map(item => {
     const selfWav = resolve(outputDir, `${item.name}.wav`);
     item.buildSelf(selfWav);
     const selfPcm = decodePcmViaFfmpeg(selfWav);
-    const res = estimateAudioOffset(refPcm, selfPcm, SAMPLE_RATE);
-    const errorMs = res.offsetMs - item.expectedOffsetMs;
-    const passed = res.confident && res.rate === item.expectedRate && Math.abs(errorMs) <= 40 && res.elapsedMs < 500;
+    const res = estimateAudioOffset(item.ref ?? refPcm, selfPcm, SAMPLE_RATE);
+    const errorMs = item.expectedOffsetMs === null ? null : res.offsetMs - item.expectedOffsetMs;
+    const maxErr = item.maxAbsErrorMs ?? 40;
+    const passed = item.expectConfident
+      ? res.confident && res.rate === item.expectedRate && errorMs !== null && Math.abs(errorMs) <= maxErr && res.elapsedMs < 500
+      : !res.confident && res.elapsedMs < 500;
     return {
       case: item.name,
+      expectConfident: item.expectConfident,
       expectedRate: item.expectedRate,
       detectedRate: res.rate,
       expectedOffsetMs: item.expectedOffsetMs,
@@ -151,13 +207,13 @@ function runSyntheticSuite(outputDir: string): void {
     scope: 'MVE-1 synthetic audio auto-sync benchmark (no real dance audio).',
     timestamp: new Date().toISOString(),
     sampleRate: SAMPLE_RATE,
-    thresholds: { maxAbsErrorMs: 40, maxDspElapsedMs: 500 },
+    thresholds: { maxAbsErrorMs: 40, slowHalfMaxAbsErrorMs: 60, maxDspElapsedMs: 500 },
     allPassed: results.every(r => r.passed),
     results,
   };
   writeFileSync(resolve(outputDir, 'run.json'), JSON.stringify(receipt, null, 2));
-  console.table(results.map(({ case: name, expectedRate, detectedRate, expectedOffsetMs, detectedOffsetMs, errorMs, correlation, confidenceRatio, elapsedMs, passed }) => ({
-    case: name, expectedRate, detectedRate, expectedOffsetMs, detectedOffsetMs, errorMs, correlation, confidenceRatio, elapsedMs, passed,
+  console.table(results.map(({ case: name, expectedRate, detectedRate, expectedOffsetMs, detectedOffsetMs, errorMs, correlation, confidenceRatio, confident, elapsedMs, passed }) => ({
+    case: name, expectedRate, detectedRate, expectedOffsetMs, detectedOffsetMs, errorMs, correlation, confidenceRatio, confident, elapsedMs, passed,
   })));
   console.log(`收據已寫入：${outputDir}/run.json`);
   if (!receipt.allPassed) process.exitCode = 1;
@@ -184,17 +240,24 @@ function runRealFiles(refPath: string, selfPath: string, rates: number[], anonym
 
 if (import.meta.main) {
   const args = Bun.argv.slice(2);
+  const getArg = (flag: string) => {
+    const idx = args.indexOf(flag);
+    if (idx < 0) return undefined;
+    const value = args[idx + 1];
+    // 拒絕緊接的另一個長選項旗標（如 --output --anonymize），避免把旗標誤當路徑。
+    if (!value || value.startsWith('--')) {
+      console.error(`參數 ${flag} 缺少對應數值`);
+      process.exit(1);
+    }
+    return value;
+  };
   if (args.includes('--synthetic')) {
-    const outFlag = args.indexOf('--output');
-    const outDir = outFlag >= 0 && args[outFlag + 1]
-      ? resolve(root, args[outFlag + 1])
+    const outValue = getArg('--output');
+    const outDir = outValue
+      ? resolve(root, outValue)
       : resolve(root, 'output', `mve1-audio-sync-${Date.now()}`);
     runSyntheticSuite(outDir);
   } else {
-    const getArg = (flag: string) => {
-      const idx = args.indexOf(flag);
-      return idx >= 0 ? args[idx + 1] : undefined;
-    };
     const refPath = getArg('--ref');
     const selfPath = getArg('--self');
     if (!refPath || !selfPath) {
@@ -202,7 +265,17 @@ if (import.meta.main) {
       process.exit(1);
     }
     const ratesRaw = getArg('--rates');
-    const rates = ratesRaw ? ratesRaw.split(',').map(Number).filter(n => Number.isFinite(n) && n > 0) : [1, 0.75, 0.5];
+    let rates = [1, 0.75, 0.5];
+    if (ratesRaw !== undefined) {
+      const tokens = ratesRaw.split(',').map(s => s.trim()).filter(Boolean);
+      const parsed = tokens.map(Number);
+      // 明確拒絕無效倍率，避免靜默濾掉錯誤參數後產生空候選清單。
+      if (tokens.length === 0 || parsed.some(n => !Number.isFinite(n) || n <= 0)) {
+        console.error(`無效的 --rates 參數：${ratesRaw}（須為逗號分隔之正數）`);
+        process.exit(1);
+      }
+      rates = parsed;
+    }
     runRealFiles(resolve(refPath), resolve(selfPath), rates, args.includes('--anonymize'));
   }
 }
