@@ -305,8 +305,39 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<div style="background:url&lpar;//evil.example/p.png&rpar;"></div>',
     '<div style="background:image-set(&#x27;&#x2f;&#x2f;evil.example/p.png&#x27; 1x)"></div>',
     '<div style="background:url(https://drive.google.com/a.png)"></div>',
+    '<svg><foreignObject><script/>alert(1)</script></foreignObject></svg>',
+    '<svg><desc><script/>alert(1)</script></desc></svg>',
+    '<math><mtext><script/>alert(1)</script></mtext></math>',
+    '<math><annotation-xml encoding="text/html"><script/>alert(1)</script></annotation-xml></math>',
+    '<svg><div><script/>alert(1)</script>',
+    '<svg><title><script>alert(1)</script></title></svg>',
+    '<svg><title><img src="&#x2f;&#x2f;evil.example/x.png"></title></svg>',
+    '<svg><style><script>alert(1)</script></style></svg>',
+    '<svg><style><img src="&#x2f;&#x2f;evil.example/x.png"></style></svg>',
+    '<div style="background:url(&quot; //evil.example/p.png&quot; )"></div>',
+    '<style>a{background:url(" //evil.example/p.png" /*c*/)}</style>',
+    '<style>a{background:\\u\\r\\l(" //evil.example/p.png")}</style>',
+    '<div style="background:url(&quot;h\\ttps://evil.example/p.png&quot;)"></div>',
+    '<div style="background:u\\72\r\nl(&quot; //evil.example/p.png&quot;)"></div>',
+    '<div style="background:url(&quot;ht\\\rtps://evil.example/p.png&quot;)"></div>',
+    '<div style="background:image-set(&#x27; //evil.example/p.png&#x27; 1x)"></div>',
+    '<div style="background:image-set(&#x27;///evil.example/p.png&#x27; 1x)"></div>',
+    '<div style="background:image-set(&#x27;//localhost/p.png&#x27; 1x)"></div>',
+    '<div style="background:image-set(&#x27;//[::1]/p.png&#x27; 1x)"></div>',
+    '<style>@import " //evil.example/a.css";</style>',
+    '<div style="background:image-set(&#x27;//evil&period;example/p.png&#x27; 1x)"></div>',
+    '<div style="background:url(&Backslash;&Backslash;evil.example/p.png)"></div>',
   ]) {
     expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
+  }
+  for (const css of [
+    'a{background:url(https://drive.google.com/a.png)}',
+    'a{background:url(" //evil.example/p.png")}',
+    'a{background:url(\\2f\\2f evil.example/p.png)}',
+    'a{background:url("ht\\\ntps://evil.example/p.png")}',
+    'a{background:image-set(" //evil.example/p.png" 1x)}',
+  ]) {
+    expect(auditExternalUrls('style.css', css, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
   let nestedSrcdoc = '<img src="a.png">'
   for (let i = 0; i < 5; i++) {
