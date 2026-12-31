@@ -6,7 +6,7 @@ import type { Snapshot } from '../../vendor/reviewlatch/src/model'
 import type { Policy } from '../../vendor/reviewlatch/src/policy'
 
 const head = 'a'.repeat(40), at = '2026-01-02T00:00:00Z'
-const policy: Policy = { schemaVersion: 1, baseBranches: ['main'], releaseBranches: ['main'], requiredChecks: [{ name: 'synthetic-check', appId: 1 }], review: { kind: 'approval', logins: ['synthetic-reviewer'], minimum: 1 }, mergeMethod: 'squash' }
+const policy: Policy = { schemaVersion: 1, baseBranches: ['main'], releaseBranches: ['main'], requiredChecks: [{ name: 'synthetic-check', appId: 1 }], review: { kind: 'approval', logins: ['synthetic-reviewer'], minimum: 1 } }
 const snapshot = (change: Partial<Snapshot> = {}): Snapshot => ({ schemaVersion: 1, repository: 'example/project', number: 7, author: 'synthetic-author', state: 'OPEN', draft: false, head, headBranch: 'topic', base: 'b'.repeat(40), baseBranch: 'main', mergeable: 'MERGEABLE', mergeState: 'CLEAN', lastBaseChange: null, checks: [{ name: 'synthetic-check', state: 'SUCCESS', appId: 1 }], reviews: [{ login: 'synthetic-reviewer', state: 'APPROVED', commit: head, body: '', at }], threads: [], dependents: [], ...change })
 
 test('合併前每項獨立條件皆必須通過；審查目的不等待自己的 CI', () => {
@@ -24,11 +24,9 @@ test('人工 COMMENTED 不撤銷批准，過期或作者自己的審查不算獨
   expect(currentReviewers(snapshot({ reviews: [approved, { ...approved, state: 'COMMENTED', at: '2026-01-03T00:00:00Z' }] }), policy)).toEqual(['synthetic-reviewer'])
   for (const change of [{ commit: 'b'.repeat(40) }, { login: 'synthetic-author' }, { login: 'synthetic-untrusted' }, { state: 'DISMISSED' }]) expect(currentReviewers(snapshot({ reviews: [{ ...approved, ...change }] }), policy)).toEqual([])
   expect(currentReviewers(snapshot({ lastBaseChange: at }), policy)).toEqual([])
-  const codexPolicy: Policy = { ...policy, review: { ...policy.review, kind: 'codex' } }
-  const comment = { ...approved, state: 'COMMENTED', body: `**Reviewed commit:** \`${head.slice(0, 7)}\`` }
-  expect(currentReviewers(snapshot({ reviews: [comment] }), codexPolicy)).toEqual(['synthetic-reviewer'])
-  expect(currentReviewers(snapshot({ reviews: [{ ...comment, body: '' }] }), codexPolicy)).toEqual([])
-  expect(currentReviewers(snapshot({ reviews: [{ ...comment, body: '**Reviewed commit:** `bbbbbbb`' }] }), codexPolicy)).toEqual([])
+  // ReviewLatch v1 單人維護者模式允許 minimum 為 0 且 logins 為空，避免依賴脆性純文字解析。
+  const soloPolicy: Policy = { ...policy, review: { kind: 'approval', logins: [], minimum: 0 } }
+  expect(evaluate(snapshot(), soloPolicy, { releaseAuthorized: true }).ready).toBe(true)
 })
 test('允許與拒絕規則不能混用；未知、空白與無效規則一律保守處理', () => {
   const pr = snapshot(), base = { baseBranches: ['main'] }
