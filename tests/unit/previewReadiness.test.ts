@@ -437,9 +437,25 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'fetch(`/\n/evil.example/x`)',
     'fetch("//0/x")',
     'fetch("//123/x")',
+    'fetch(`//ev\\\nil.example/x`)',
+    'fetch(`//drive.google.com\\\n.example.net/x`)',
+    'fetch("ht\\\u2028tps://example.net/x")',
+    'fetch("https://drive.google.com\\\u2028.example.net/x")',
+    'fetch("//a@b@example.net/x")',
+    'fetch("http:user@example.net/x")',
+    'fetch("http:2130706433/x")',
+    'fetch("http:0x7f000001/x")',
+    'fetch("http:0/x")',
+    'fetch(`http:localhost${p}`)',
+    'const s = "`"; fetch(`//ev\nil.example/x`)',
+    'const x = `a ${`b`}`; fetch(`//ev\nil.example/x`)',
+    'fetch("\\x68ttps://example.net/x")',
+    'fetch("\\u{68}ttps://example.net/x")',
+    'fetch("\\v//example.net/x")',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
+  expect(auditExternalUrls('vision-bundle.js', `fetch("${['//a', 'b', 'www.googleapis.com/upload/v1/track'].join('@')}")`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'fetch("\\/\\/www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track ")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'fetch("http:/www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)

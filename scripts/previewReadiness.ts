@@ -326,25 +326,228 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
   return { errors, warnings, connectSrc: effectiveConnectSrc }
 }
 
+const JS_REGEX_PREFIX_KEYWORDS = new Set([
+  'await', 'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield',
+])
+
+function isJsLineTerminator(code: number): boolean {
+  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
+}
+
+function decodeJsStringEscape(content: string, backslashIndex: number): { text: string; nextIndex: number } {
+  const next = backslashIndex + 1
+  if (next >= content.length) return { text: '', nextIndex: content.length }
+  const ch = content[next]
+  const code = content.charCodeAt(next)
+  // ECMAScript LineContinuation（含 \r\n、\r、\n、U+2028、U+2029）在字串內展開為空字串。
+  if (code === 0x0d && content.charCodeAt(next + 1) === 0x0a) return { text: '', nextIndex: next + 2 }
+  if (isJsLineTerminator(code)) return { text: '', nextIndex: next + 1 }
+  switch (ch) {
+    case 'n':
+      return { text: '\n', nextIndex: next + 1 }
+    case 'r':
+      return { text: '\r', nextIndex: next + 1 }
+    case 't':
+      return { text: '\t', nextIndex: next + 1 }
+    case 'f':
+      return { text: '\f', nextIndex: next + 1 }
+    case 'v':
+      return { text: '\v', nextIndex: next + 1 }
+    case 'b':
+      return { text: '\b', nextIndex: next + 1 }
+    case '0':
+      if (!/[0-9]/.test(content[next + 1] ?? '')) return { text: '\0', nextIndex: next + 1 }
+      return { text: '0', nextIndex: next + 1 }
+    case 'x': {
+      const hex = content.slice(next + 1, next + 3)
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        return { text: String.fromCharCode(Number.parseInt(hex, 16)), nextIndex: next + 3 }
+      }
+      return { text: 'x', nextIndex: next + 1 }
+    }
+    case 'u': {
+      if (content[next + 1] === '{') {
+        const closeBrace = content.indexOf('}', next + 2)
+        if (closeBrace !== -1) {
+          const hex = content.slice(next + 2, closeBrace)
+          if (/^[0-9a-fA-F]+$/.test(hex)) {
+            const cp = Number.parseInt(hex, 16)
+            if (cp <= 0x10ffff) return { text: String.fromCodePoint(cp), nextIndex: closeBrace + 1 }
+          }
+        }
+      }
+      const hex = content.slice(next + 1, next + 5)
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        return { text: String.fromCharCode(Number.parseInt(hex, 16)), nextIndex: next + 5 }
+      }
+      return { text: 'u', nextIndex: next + 1 }
+    }
+    default:
+      return { text: ch, nextIndex: next + 1 }
+  }
+}
+
+function extractJsStringLiterals(content: string): string[] {
+  // 依 JS 詞法掃描註解、正規表示式、單／雙引號與樣板字面量（含 ${...} 巢狀），避免註解反引號或 U+2028/U+2029 續行失步。
+  const literals: string[] = []
+  const len = content.length
+  const braceStack: Array<'object' | 'template'> = []
+  let canStartRegex = true
+  let i = 0
+
+  const readTemplateChunk = (start: number): number => {
+    let pos = start
+    const parts: string[] = []
+    while (pos < len) {
+      const ch = content[pos]
+      if (ch === '\\') {
+        const decoded = decodeJsStringEscape(content, pos)
+        parts.push(decoded.text)
+        pos = decoded.nextIndex
+        continue
+      }
+      if (ch === '`') {
+        literals.push(parts.join(''))
+        canStartRegex = false
+        return pos + 1
+      }
+      if (ch === '$' && content[pos + 1] === '{') {
+        literals.push(parts.join(''))
+        braceStack.push('template')
+        canStartRegex = true
+        return pos + 2
+      }
+      parts.push(ch)
+      pos++
+    }
+    literals.push(parts.join(''))
+    return len
+  }
+
+  while (i < len) {
+    const ch = content[i]
+    const code = content.charCodeAt(i)
+    if (code <= 0x20 || isJsLineTerminator(code)) {
+      i++
+      continue
+    }
+    if (ch === '/' && content[i + 1] === '/') {
+      i += 2
+      while (i < len && !isJsLineTerminator(content.charCodeAt(i))) i++
+      continue
+    }
+    if (ch === '/' && content[i + 1] === '*') {
+      const end = content.indexOf('*/', i + 2)
+      i = end === -1 ? len : end + 2
+      continue
+    }
+    if (ch === '/' && canStartRegex) {
+      i++
+      let inClass = false
+      while (i < len) {
+        const rc = content[i]
+        if (rc === '\\') {
+          i += Math.min(2, len - i)
+          continue
+        }
+        if (rc === '[') inClass = true
+        else if (rc === ']') inClass = false
+        else if (rc === '/' && !inClass) {
+          i++
+          break
+        } else if (isJsLineTerminator(content.charCodeAt(i))) {
+          break
+        }
+        i++
+      }
+      while (i < len && /[a-zA-Z]/.test(content[i])) i++
+      canStartRegex = false
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch
+      i++
+      const parts: string[] = []
+      while (i < len) {
+        const sc = content[i]
+        if (sc === '\\') {
+          const decoded = decodeJsStringEscape(content, i)
+          parts.push(decoded.text)
+          i = decoded.nextIndex
+          continue
+        }
+        if (sc === quote || isJsLineTerminator(content.charCodeAt(i))) {
+          if (sc === quote) i++
+          break
+        }
+        parts.push(sc)
+        i++
+      }
+      literals.push(parts.join(''))
+      canStartRegex = false
+      continue
+    }
+    if (ch === '`') {
+      i = readTemplateChunk(i + 1)
+      continue
+    }
+    if (ch === '{') {
+      braceStack.push('object')
+      canStartRegex = true
+      i++
+      continue
+    }
+    if (ch === '}') {
+      const popped = braceStack.pop()
+      if (popped === 'template') {
+        i = readTemplateChunk(i + 1)
+      } else {
+        canStartRegex = false
+        i++
+      }
+      continue
+    }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const start = i
+      while (i < len && /[a-zA-Z0-9_$]/.test(content[i])) i++
+      canStartRegex = JS_REGEX_PREFIX_KEYWORDS.has(content.slice(start, i))
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      while (i < len && /[0-9a-fA-FxXoObBn._]/.test(content[i])) i++
+      canStartRegex = false
+      continue
+    }
+    if (ch === ')' || ch === ']') {
+      canStartRegex = false
+      i++
+      continue
+    }
+    canStartRegex = true
+    i++
+  }
+  return literals
+}
+
 function stripJsControlAndContinuations(content: string): string {
-  // 剝除反引號樣板字面量內的實體控制換行，以及 JS 字串的 \t/\n/\r 跳脫與反斜線續行（\\\n、\\\r\n、\\\r），不跨行合併一般 // 註解。
-  const withoutTemplateNewlines = content.replace(/`[^`\\]*(?:\\[\s\S][^`\\]*)*`/g, literal => literal.replace(/[\t\r\n]+/g, ''))
-  return withoutTemplateNewlines.replace(/[\t\r]|\\[tnrf]|\\(?:\r\n|[\r\n\f])/g, '')
+  // 先剝除 JS 行續接（含 U+2028/U+2029），避免先移除樣板換行後殘留孤立反斜線破壞續行識別。
+  return content.replace(/[\t\r]|\\[tnrf]|\\(?:\r\n|[\r\n\f\u2028\u2029])/g, '')
 }
 
 function extractHttpUrls(content: string): string[] {
   const urls: string[] = []
-  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS \/、\t/\n/\r 跳脫、續行與單／零斜線跨協定寫法），避免靜態盤點遭切斷或逃脫繞過。
-  const sep = '(?:[\\t\\r\\n]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f]))*'
+  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS 跳脫、續行、U+2028/U+2029 與單／零斜線跨協定寫法），避免靜態盤點遭切斷或逃脫繞過。
+  const sep = '(?:[\\t\\r\\n\\u2028\\u2029]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f\\u2028\\u2029]))*'
   const slashUnit = `(?:(?:\\\\?\\/|\\\\{1,2})${sep})`
-  const domainHostAhead = '(?=[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+|localhost(?=[/?#:\\s\'"])|\\[[0-9a-f:.]+\\])'
+  const userinfo = '(?:[^/?#\\s\'"`<>\\\\]*@)?'
+  const domainHostAhead = `(?=${userinfo}(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+|localhost(?=$|[/?#:\\s'"\`\\\\$])|\\d+(?=$|[/?#:\\s'"\`\\\\$])|0x[0-9a-f]+(?=$|[/?#:\\s'"\`\\\\$])|\\[[0-9a-f:.]+\\]))`
   const wsPrefix = `w${sep}s(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
   const httpPrefix = `h${sep}t${sep}t${sep}p(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
   const regex = new RegExp(`(?:${httpPrefix}|${wsPrefix})([^\\s'"\`<>)]+)`, 'gi')
   for (const source of [content, stripJsControlAndContinuations(content)]) {
     for (const match of source.matchAll(regex)) {
       // 正規化跳脫斜線與 scheme 內控制字元，並移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col。
-      const raw = match[0].replace(/[\t\r\n]|\\[tnrf]|\\(?:\r\n|[\r\n\f])/g, '')
+      const raw = match[0].replace(/[\t\r\n\u2028\u2029]|\\[tnrf]|\\(?:\r\n|[\r\n\f\u2028\u2029])/g, '')
       const normalized = raw.replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/^(https?|wss?):(?!\/\/)/i, '$1://').replace(/\\\//g, '/')
       const cleaned = normalized.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
       urls.push(cleaned)
@@ -353,21 +556,36 @@ function extractHttpUrls(content: string): string[] {
   return [...new Set(urls)]
 }
 
+const PROTOCOL_RELATIVE_AUTHORITY =
+  '(?:[^/?#\\s\'"`<>\\\\]*@)?(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`\\\\$])|\\d+(?=$|[:/?#\\s\'"`\\\\$])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`\\\\$])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+\\.?)(?::\\d+)?(?:[/?#][^\\s\'"`<>]*)?'
+
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
-  // 匹配帶引號／反引號（含前置空白、JS 跳脫／續行、userinfo@、樣板 ${...} 與尾端空白／括號）的網路路徑字面量（含 FQDN 尾點、localhost、IPv6 與整數／十六進位主機）。
-  const sep = '(?:[\\t\\r\\n]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f]))*'
-  const userinfo = '(?:[^/?#\\s\'"`<>@]*@)?'
-  const hostPattern =
-    '(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`\\\\$])|\\d+(?=$|[:/?#\\s\'"`\\\\$])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`\\\\$])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+\\.?)'
+  // 匹配帶引號／反引號（含前置空白、JS 跳脫／續行、含多 @ 的 userinfo、樣板 ${...} 與尾端空白／括號）的網路路徑字面量。
+  const sep = '(?:[\\t\\r\\n\\u2028\\u2029]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f\\u2028\\u2029]))*'
   const prefix = `(?:(?:\\/\\/|\\\\?\\/|\\\\{1,2})${sep}){2,}`
   const regex = new RegExp(
-    `(['"\`])[\\x00-\\x20]*${prefix}(${userinfo}${hostPattern}(?::\\d+)?(?:[/?#][^\\s'"\`<>]*)?)(?=$|[:/?#\\s'"\`\\\\$])`,
+    `(['"\`])[\\x00-\\x20]*${prefix}(${PROTOCOL_RELATIVE_AUTHORITY})(?=$|[:/?#\\s'"\`\\\\$])`,
     'gi',
   )
   for (const source of [content, stripJsControlAndContinuations(content)]) {
     for (const match of source.matchAll(regex)) {
       urls.push(`https://${match[2].replace(/\\\//g, '/')}`)
+    }
+  }
+  return [...new Set(urls)]
+}
+
+function extractJsExternalUrls(content: string): string[] {
+  const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
+  const literalAuthRegex = new RegExp(`^(?:\\/\\/+|(?:\\/|\\\\){2,})(${PROTOCOL_RELATIVE_AUTHORITY})`, 'i')
+  for (const literal of extractJsStringLiterals(content)) {
+    const compact = literal.replace(/[\t\n\r]+/g, '')
+    urls.push(...extractHttpUrls(literal), ...extractHttpUrls(compact))
+    const trimmed = trimControlAndSpace(compact)
+    const protoMatch = literalAuthRegex.exec(trimmed)
+    if (protoMatch) {
+      urls.push(`https://${protoMatch[1].replace(/\\/g, '/')}`)
     }
   }
   return [...new Set(urls)]
@@ -1057,7 +1275,7 @@ export function auditExternalUrls(
   }
   if (VENDOR_SCRIPT_FILES.has(file)) {
     // 逐筆掃描第三方 vendor bundle 內全部 http(s) 與 protocol-relative URL，防止升級套件時夾帶被 connect-src 放行的端點。
-    const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
+    const urls = extractJsExternalUrls(content)
     if (file === 'vision-bundle.js') {
       let sawDormantLog = false
       for (const url of urls) {
@@ -1091,7 +1309,7 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.js')) {
     const allowedOrigins = [...ALLOWED_OPT_IN_ORIGINS, ...ALLOWED_USER_LINK_ORIGINS]
-    for (const url of [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]) {
+    for (const url of extractJsExternalUrls(content)) {
       const origin = originOf(url)
       if (!origin || !allowedOrigins.some(allowed => allowed === origin)) {
         errors.push(`${file}: 包含未核准外部網址：${url}`)
