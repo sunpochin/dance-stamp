@@ -31,6 +31,14 @@ async (page, options) => {
     const before = await page.evaluate(() => window.__ptsAudit.snapshot());
     const initial = await page.evaluate(() => JSON.parse(document.getElementById('diagnostics').textContent));
     assert(before.data.markers.length && before.data.exports.length && before.bytes[2].mime.startsWith('video/mp4') && initial.export.backend === 'explicit-pts', '未執行真 PTS／非空資料基準');
+    assert(
+      initial.export.memoryPolicy?.targetMode === 'buffer'
+      && initial.export.memoryPolicy?.contiguousBufferAvoided === false
+      && initial.export.memoryPolicy?.peakMemoryVerified === false
+      && initial.export.output?.encodedChunks === 1
+      && initial.export.output?.fmp4CompatibilityVerified === false,
+      '基準 buffer 匯出診斷欄位不符：' + JSON.stringify(initial.export)
+    );
     await checkpoint('baseline-confirmed');
     const beforeWorkerCount = await page.evaluate(() => window.__ptsAudit.workers.length);
     let injectedRequests = 0;
@@ -65,8 +73,41 @@ async (page, options) => {
     assert(JSON.stringify(retry.urls) === JSON.stringify(before.urls) && JSON.stringify(retry.bytes.slice(0, 2)) === JSON.stringify(before.bytes.slice(0, 2)) && JSON.stringify(retry.data.markers) === JSON.stringify(before.data.markers), '恢復成檔破壞原片／非空筆記');
     for (const [table, rows] of Object.entries(before.data)) if (Array.isArray(rows)) for (const row of rows) assert(JSON.stringify(retry.data[table].find(value => value.id === row.id)) === JSON.stringify(row), '成功重試改寫既有 ' + table + ' row');
     for (const row of before.savedExports) assert(JSON.stringify(retry.savedExports.find(value => value.id === row.id)) === JSON.stringify(row), '成功重試破壞既有 VS 完整 bytes');
+    // 實測分塊 AppendOnlyStreamTarget + fragmented fMP4 匯出：確認真正產出可解碼 MP4 且誠實標記尚未驗真機峰值與相容性。
+    const fragmented = await page.evaluate(async () => {
+      const { exportExplicitPts } = await import('/export-pts.js');
+      const { load } = await import('/recorder.js');
+      const reference = window.__ptsAudit.blobs.get(document.getElementById('reference').getAttribute('src'));
+      const self = window.__ptsAudit.blobs.get(document.getElementById('self').getAttribute('src'));
+      const selfDurationMs = Math.round(document.getElementById('self').duration * 1000);
+      const recipe = { startMs: 0, endMs: 1500, rate: 1, offsetMs: 0, selfDurationMs, referenceMirror: false, selfMirror: false };
+      const result = await exportExplicitPts({ reference, self, recipe, targetMode: 'fragmented' });
+      const url = URL.createObjectURL(result.blob), video = document.createElement('video');
+      video.muted = true; video.playsInline = true;
+      let decodedDurationMs;
+      try {
+        decodedDurationMs = await load(video, url, new AbortController().signal);
+      } finally {
+        video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url);
+      }
+      return { size: result.blob.size, mime: result.blob.type, decodedDurationMs, diagnostics: result.diagnostics };
+    });
+    assert(fragmented.size > 0 && fragmented.mime.startsWith('video/mp4') && Math.abs(fragmented.decodedDurationMs - 1500) <= 100, 'fragmented 匯出無法正常解碼或片長不符：' + JSON.stringify(fragmented));
+    assert(
+      fragmented.diagnostics.memoryPolicy?.targetMode === 'fragmented'
+      && fragmented.diagnostics.memoryPolicy?.contiguousBufferAvoided === true
+      && fragmented.diagnostics.memoryPolicy?.retainedEncodedWholeFile === true
+      && fragmented.diagnostics.memoryPolicy?.peakMemoryVerified === false
+      && fragmented.diagnostics.output?.targetMode === 'fragmented'
+      && Number.isInteger(fragmented.diagnostics.output?.encodedChunks)
+      && fragmented.diagnostics.output.encodedChunks >= 1
+      && fragmented.diagnostics.output?.fmp4CompatibilityVerified === false
+      && fragmented.diagnostics.output?.bytes === fragmented.size
+      && fragmented.diagnostics.maximumTargetEndBytes === fragmented.size,
+      'fragmented 診斷契約不符：' + JSON.stringify(fragmented.diagnostics)
+    );
     report = { engine: 'Chromium', selectedWebKitBranch: true, backend: 'explicit-pts', mp4Output: true, trueWorkerCapabilityFault: true, injectionRequests: injectedRequests,
-      before, retry, workers: await page.evaluate(() => window.__ptsAudit.workerReceipt()), auditSourceSha256: options.auditSourceSha256, nativeDownload: false, safariDeviceAcceptance: false };
+      before, retry, fragmented: { size: fragmented.size, mime: fragmented.mime, decodedDurationMs: fragmented.decodedDurationMs, encodedChunks: fragmented.diagnostics.output.encodedChunks }, workers: await page.evaluate(() => window.__ptsAudit.workerReceipt()), auditSourceSha256: options.auditSourceSha256, nativeDownload: false, safariDeviceAcceptance: false };
   } catch (error) { firstFailure = error; failureObservation = await observe(); }
   finally {
     finalObservation = await observe();
