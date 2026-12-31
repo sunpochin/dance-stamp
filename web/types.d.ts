@@ -31,6 +31,21 @@ export interface Elements {
   "beat-clear": HTMLButtonElement;
   "beat-status": HTMLParagraphElement;
   "beat-position": HTMLParagraphElement;
+  "reference-stage": HTMLDivElement;
+  "reference-recall-curtain": HTMLDivElement;
+  "reference-recall-reveal": HTMLButtonElement;
+  "reference-recall-cue": HTMLSpanElement;
+  "reference-recall-sub": HTMLSpanElement;
+  "practice-recall-curtain": HTMLDivElement;
+  "practice-recall-reveal": HTMLButtonElement;
+  "practice-recall-cue": HTMLSpanElement;
+  "practice-recall-sub": HTMLSpanElement;
+  "recall-controls": HTMLFieldSetElement;
+  "recall-peek": HTMLButtonElement;
+  "recall-fullscreen": HTMLButtonElement;
+  "recall-fs-peek": HTMLButtonElement;
+  "recall-fs-exit": HTMLButtonElement;
+  "recall-status": HTMLParagraphElement;
 
   "offline-status": HTMLParagraphElement;
   "capacity-status": HTMLParagraphElement;
