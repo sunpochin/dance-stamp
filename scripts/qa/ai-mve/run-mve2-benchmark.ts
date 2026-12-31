@@ -16,12 +16,23 @@ const POSE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_lan
 function parseArgs(argv: string[]) {
   const get = (flag: string) => {
     const idx = argv.indexOf(flag);
-    return idx >= 0 ? argv[idx + 1] : undefined;
+    if (idx < 0) return undefined;
+    const value = argv[idx + 1];
+    // 拒絕緊接的另一個長選項旗標（如 --model --seconds），避免把旗標誤當檔名建立或下載。
+    if (!value || value.startsWith('--')) throw new Error(`參數 ${flag} 缺少對應數值`);
+    return value;
   };
+  const secondsRaw = get('--seconds');
+  const seconds = secondsRaw !== undefined ? Number(secondsRaw) : 60;
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error(`--seconds 必須為正有限數值，收到 ${secondsRaw}`);
+  }
+  const video = get('--video');
+  const model = get('--model');
   return {
-    videoPath: get('--video') ? resolve(get('--video')!) : undefined,
-    seconds: Number(get('--seconds') ?? 60),
-    modelPath: resolve(get('--model') ?? resolve(root, 'output/ai-mve-models/pose_landmarker_lite.task')),
+    videoPath: video ? resolve(video) : undefined,
+    seconds,
+    modelPath: resolve(model ?? resolve(root, 'output/ai-mve-models/pose_landmarker_lite.task')),
   };
 }
 
