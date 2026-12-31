@@ -243,6 +243,8 @@ export interface Elements {
   "contact-sheet-status": HTMLParagraphElement;
   "contact-sheet-preview": HTMLImageElement;
   "diagnostics": HTMLPreElement;
+  "beat-guide": HTMLInputElement;
+  "beat-guide-status": HTMLParagraphElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export interface Video { id: string; title: string; durationMs: number; revision: number; teacher?: string; danceStyle?: string; recordedDate?: string; beatGrid?: BeatGrid }
