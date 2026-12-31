@@ -1,7 +1,7 @@
-<!-- 檔案用途：首頁本機 DSP 音軌對拍與零上傳比較架構圖；所在層：視覺資產；主要關聯：README.md、README.zh-TW.md、web/audio-sync-dsp.js。 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" role="img" aria-labelledby="hero-title hero-desc">
+<!-- 檔案用途：首頁本機手動比較／匯出與規劃中 DSP 音軌對拍架構圖（區分現有手動直接路徑與待接入 3.4 kHz LPF→8 kHz DSP 模組）；所在層：視覺資產；主要關聯：README.md、README.zh-TW.md、web/audio-sync-dsp.js。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 364" role="img" aria-labelledby="hero-title hero-desc">
   <title id="hero-title">Dance Stamp Local Comparison &amp; Planned DSP Architecture</title>
-  <desc id="hero-desc">Two local dance videos currently align via manual side-by-side comparison and export as a single VS video (MP4 or WebM) with zero uploads; an offline-tested in-browser 8 kHz onset DSP module with fail-closed NCC guards is prepared for planned UI integration.</desc>
+  <desc id="hero-desc">Two local dance videos flow directly via the active manual side-by-side sync path to Single VS Video Export (MP4 or WebM) with no automatic uploads (optional user-initiated Google Drive only). Separately, an offline-tested 3.4 kHz LPF to 8 kHz onset DSP module with fail-closed NCC guards is prepared for planned UI integration.</desc>
   <defs>
     <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0f172a"/>
@@ -11,6 +11,9 @@
       <stop offset="0%" stop-color="#132a3e"/>
       <stop offset="100%" stop-color="#0d1f30"/>
     </linearGradient>
+    <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#34d399"/>
+    </marker>
     <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M0,1 L9,5 L0,9 z" fill="#64748b"/>
     </marker>
@@ -28,97 +31,107 @@
   </style>
 
   <!-- 外框背景 -->
-  <rect x="1" y="1" width="958" height="318" rx="16" fill="url(#bg-grad)" stroke="#334155" stroke-width="1.5"/>
+  <rect x="1" y="1" width="958" height="362" rx="16" fill="url(#bg-grad)" stroke="#334155" stroke-width="1.5"/>
 
   <!-- 三欄標題 -->
-  <text x="32" y="34" class="title" fill="#93c5fd">2 LOCAL VIDEOS (ACTIVE)</text>
-  <text x="480" y="34" text-anchor="middle" class="title" fill="#5eead4">8 kHz ONSET DSP MODULE (UI PLANNED)</text>
-  <text x="928" y="34" text-anchor="end" class="title" fill="#b9f2c8">ON-DEVICE OUTPUT</text>
+  <text x="32" y="32" class="title" fill="#93c5fd">2 LOCAL VIDEOS (ACTIVE)</text>
+  <text x="480" y="32" text-anchor="middle" class="title" fill="#5eead4">MANUAL PATH (ACTIVE) &amp; DSP (PLANNED)</text>
+  <text x="928" y="32" text-anchor="end" class="title" fill="#b9f2c8">ON-DEVICE OUTPUT</text>
 
-  <!-- 左欄：兩支本機影片與零上傳邊界 -->
-  <g transform="translate(32, 52)">
-    <rect width="256" height="72" rx="10" fill="#1e293b" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.2"/>
+  <!-- 左欄：兩支本機影片與預設不自動上傳邊界 -->
+  <g transform="translate(32, 50)">
+    <rect width="248" height="72" rx="10" fill="#1e293b" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.2"/>
     <circle cx="20" cy="24" r="5" fill="#60a5fa"/>
     <text x="34" y="28" class="card-title">1. Teacher Demo Clip</text>
     <text x="20" y="47" class="card-sub">Picked from device · no camera</text>
     <text x="20" y="63" class="mono" fill="#93c5fd">MOV · MP4 · M4V · WebM</text>
   </g>
 
-  <g transform="translate(32, 136)">
-    <rect width="256" height="72" rx="10" fill="#1e293b" stroke="#fbbf24" stroke-opacity="0.5" stroke-width="1.2"/>
+  <g transform="translate(32, 138)">
+    <rect width="248" height="72" rx="10" fill="#1e293b" stroke="#fbbf24" stroke-opacity="0.5" stroke-width="1.2"/>
     <circle cx="20" cy="24" r="5" fill="#fbbf24"/>
     <text x="34" y="28" class="card-title">2. Practice Take Clip</text>
     <text x="20" y="47" class="card-sub">Your recorded take · stays local</text>
     <text x="20" y="63" class="mono" fill="#fde68a">decoded in browser memory</text>
   </g>
 
-  <g transform="translate(32, 220)">
-    <rect width="256" height="72" rx="10" fill="#1e293b" stroke="#34d399" stroke-opacity="0.5" stroke-width="1.2"/>
+  <g transform="translate(32, 226)">
+    <rect width="248" height="72" rx="10" fill="#1e293b" stroke="#34d399" stroke-opacity="0.5" stroke-width="1.2"/>
     <circle cx="20" cy="24" r="5" fill="#34d399"/>
-    <text x="34" y="28" class="card-title">Zero-Upload Boundary</text>
-    <text x="20" y="47" class="card-sub">No cloud quota · no tracking</text>
-    <text x="20" y="63" class="mono" fill="#6ee7b7">100% on-device · $0 / mo</text>
+    <text x="34" y="28" class="card-title">Local-First Boundary</text>
+    <text x="20" y="47" class="card-sub">No auto-uploads · opt-in Drive</text>
+    <text x="20" y="63" class="mono" fill="#6ee7b7">stays on-device · $0 / mo</text>
   </g>
 
-  <!-- 左至中連接箭頭（虛線標示規劃中 UI 接線） -->
-  <path d="M288 88 C308 88, 308 114, 324 114" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
-  <path d="M288 172 L324 172" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
-  <path d="M288 256 C308 256, 308 230, 324 230" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
+  <!-- 上通道實線：現有手動並排對齊與匯出路徑（不經過下方規劃中 DSP 模組） -->
+  <g transform="translate(328, 50)">
+    <rect width="304" height="58" rx="10" fill="#064e3b" fill-opacity="0.32" stroke="#34d399" stroke-opacity="0.7" stroke-width="1.5"/>
+    <text x="16" y="23" class="mono" fill="#a7f3d0">Direct Manual Path · Active UI</text>
+    <text x="16" y="43" class="card-sub">web/main.js · no DSP module wired yet</text>
+  </g>
+  <path d="M280 76 L324 76" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-active)"/>
+  <path d="M280 156 C304 156, 304 92, 324 92" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-active)"/>
+  <path d="M632 76 L676 76" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-active)"/>
+  <path d="M632 94 C654 94, 654 166, 676 166" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-active)"/>
 
-  <!-- 中欄：瀏覽器端 8 kHz Onset DSP 與 NCC 信心守門（離線驗證模組，UI 待接入） -->
-  <g transform="translate(328, 52)">
-    <rect width="304" height="240" rx="14" fill="url(#gate-grad)" stroke="#2dd4bf" stroke-opacity="0.7" stroke-width="1.6" stroke-dasharray="6 4"/>
-    <rect x="16" y="16" width="272" height="28" rx="6" fill="#0f172a" stroke="#14b8a6" stroke-opacity="0.45"/>
-    <text x="152" y="34" text-anchor="middle" class="mono" fill="#5eead4">audio-sync-dsp.js · UI pending</text>
+  <!-- 左至中下通道虛線：規劃中 DSP 離線模組輸入（與上方實線手動路徑明確分離） -->
+  <path d="M280 100 C306 100, 306 196, 324 196" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
+  <path d="M280 184 C302 184, 302 232, 324 232" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
+  <path d="M280 262 L324 262" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
 
-    <g transform="translate(16, 58)">
-      <rect width="272" height="36" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
-      <text x="14" y="22" class="mono" fill="#e2e8f0">8 kHz LPF + 256-pt STFT (5 ms)</text>
+  <!-- 中下欄：瀏覽器端 3.4 kHz LPF → 8 kHz Onset DSP 與 NCC 信心守門（離線驗證模組，UI 待接入） -->
+  <g transform="translate(328, 126)">
+    <rect width="304" height="218" rx="14" fill="url(#gate-grad)" stroke="#2dd4bf" stroke-opacity="0.7" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <rect x="16" y="14" width="272" height="26" rx="6" fill="#0f172a" stroke="#14b8a6" stroke-opacity="0.45"/>
+    <text x="152" y="31" text-anchor="middle" class="mono" fill="#5eead4">audio-sync-dsp.js · UI pending</text>
+
+    <g transform="translate(16, 50)">
+      <rect width="272" height="34" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
+      <text x="14" y="21" class="mono" fill="#e2e8f0">3.4 kHz LPF → 8 kHz · 256-pt STFT</text>
     </g>
-    <g transform="translate(16, 102)">
-      <rect width="272" height="36" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
-      <text x="14" y="22" class="mono" fill="#e2e8f0">SuperFlux + 1.5s RMS Whiten</text>
+    <g transform="translate(16, 91)">
+      <rect width="272" height="34" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
+      <text x="14" y="21" class="mono" fill="#e2e8f0">SuperFlux + 1.5s RMS Whiten</text>
     </g>
-    <g transform="translate(16, 146)">
-      <rect width="272" height="36" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
-      <text x="14" y="22" class="mono" fill="#e2e8f0">Rate Resample (0.5 / 0.75 / 1×)</text>
+    <g transform="translate(16, 132)">
+      <rect width="272" height="34" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#334155"/>
+      <text x="14" y="21" class="mono" fill="#e2e8f0">Rate Resample (0.5 / 0.75 / 1×)</text>
     </g>
-    <g transform="translate(16, 190)">
-      <rect width="272" height="36" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#14b8a6" stroke-opacity="0.5"/>
-      <text x="14" y="22" class="mono" fill="#99f6e4">NCC: ρ_max≥0.38 · PSR≥6.5 · η≥1.22</text>
+    <g transform="translate(16, 173)">
+      <rect width="272" height="34" rx="7" fill="#0f172a" fill-opacity="0.78" stroke="#14b8a6" stroke-opacity="0.5"/>
+      <text x="14" y="21" class="mono" fill="#99f6e4">NCC: ρ_max≥0.38 · PSR≥6.5 · η≥1.22</text>
     </g>
   </g>
 
-  <!-- 中至右連接箭頭（虛線標示規劃中 UI 接線） -->
-  <path d="M632 114 C650 114, 650 88, 668 88" fill="none" stroke="#2dd4bf" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
-  <path d="M632 172 L668 172" fill="none" stroke="#2dd4bf" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
-  <path d="M632 230 C650 230, 650 256, 668 256" fill="none" stroke="#2dd4bf" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
+  <!-- 中至右虛線：規劃中 DSP 未來建議起點與 Fail-Closed 守門輸出 -->
+  <path d="M632 174 C656 174, 656 106, 676 106" fill="none" stroke="#2dd4bf" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
+  <path d="M632 262 L676 262" fill="none" stroke="#2dd4bf" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-teal)"/>
 
   <!-- 右欄：現已開放的手動並排／匯出與規劃中 DSP 信心守門 -->
-  <g transform="translate(672, 52)">
-    <rect width="256" height="72" rx="10" fill="#064e3b" fill-opacity="0.35" stroke="#34d399" stroke-opacity="0.65" stroke-width="1.3"/>
-    <text x="18" y="26" class="card-title" fill="#b9f2c8">Side-by-Side Sync</text>
-    <rect x="180" y="12" width="60" height="20" rx="10" fill="#065f46"/>
-    <text x="210" y="26" text-anchor="middle" class="pill" fill="#a7f3d0">ACTIVE</text>
-    <text x="18" y="47" class="card-sub">Manual start/end · mirror · overlay</text>
-    <text x="18" y="63" class="mono" fill="#6ee7b7">±10 ms nudge · 0.5–1× speed</text>
+  <g transform="translate(680, 50)">
+    <rect width="248" height="72" rx="10" fill="#064e3b" fill-opacity="0.35" stroke="#34d399" stroke-opacity="0.65" stroke-width="1.3"/>
+    <text x="16" y="26" class="card-title" fill="#b9f2c8">Side-by-Side Sync</text>
+    <rect x="174" y="12" width="60" height="20" rx="10" fill="#065f46"/>
+    <text x="204" y="26" text-anchor="middle" class="pill" fill="#a7f3d0">ACTIVE</text>
+    <text x="16" y="47" class="card-sub">Manual start/end · mirror · overlay</text>
+    <text x="16" y="63" class="mono" fill="#6ee7b7">±10 ms nudge · 0.5–1× speed</text>
   </g>
 
-  <g transform="translate(672, 136)">
-    <rect width="256" height="72" rx="10" fill="#1e293b" stroke="#f87171" stroke-opacity="0.55" stroke-width="1.3" stroke-dasharray="5 3"/>
-    <text x="18" y="26" class="card-title">Fail-Closed Guard</text>
-    <rect x="174" y="12" width="66" height="20" rx="10" fill="#7f1d1d"/>
-    <text x="207" y="26" text-anchor="middle" class="pill" fill="#fecaca">PLANNED</text>
-    <text x="18" y="47" class="card-sub">Low confidence won't overwrite</text>
-    <text x="18" y="63" class="mono" fill="#fca5a5">manual start kept intact</text>
+  <g transform="translate(680, 138)">
+    <rect width="248" height="72" rx="10" fill="#172554" fill-opacity="0.45" stroke="#60a5fa" stroke-opacity="0.6" stroke-width="1.3"/>
+    <text x="16" y="26" class="card-title">Single VS Video Export</text>
+    <rect x="174" y="12" width="60" height="20" rx="10" fill="#1e3a8a"/>
+    <text x="204" y="26" text-anchor="middle" class="pill" fill="#bfdbfe">ACTIVE</text>
+    <text x="16" y="47" class="card-sub">MP4 / WebM · reference audio</text>
+    <text x="16" y="63" class="mono" fill="#93c5fd">100% browser-rendered</text>
   </g>
 
-  <g transform="translate(672, 220)">
-    <rect width="256" height="72" rx="10" fill="#172554" fill-opacity="0.45" stroke="#60a5fa" stroke-opacity="0.6" stroke-width="1.3"/>
-    <text x="18" y="26" class="card-title">Single VS Video Export</text>
-    <rect x="180" y="12" width="60" height="20" rx="10" fill="#1e3a8a"/>
-    <text x="210" y="26" text-anchor="middle" class="pill" fill="#bfdbfe">ACTIVE</text>
-    <text x="18" y="47" class="card-sub">MP4 / WebM · reference audio</text>
-    <text x="18" y="63" class="mono" fill="#93c5fd">7.65 MiB offline DSP benchmark</text>
+  <g transform="translate(680, 226)">
+    <rect width="248" height="72" rx="10" fill="#1e293b" stroke="#f87171" stroke-opacity="0.55" stroke-width="1.3" stroke-dasharray="5 3"/>
+    <text x="16" y="26" class="card-title">Fail-Closed Guard</text>
+    <rect x="168" y="12" width="66" height="20" rx="10" fill="#7f1d1d"/>
+    <text x="201" y="26" text-anchor="middle" class="pill" fill="#fecaca">PLANNED</text>
+    <text x="16" y="47" class="card-sub">Low confidence won't overwrite</text>
+    <text x="16" y="63" class="mono" fill="#fca5a5">manual start kept intact</text>
   </g>
 </svg>
