@@ -330,7 +330,7 @@ describe('Top-3 客觀動作差異熱點核心', () => {
     expect(hotspots[1].timeMs).toBeLessThan(hotspots[2].timeMs);
     assertNoScoringLanguage(hotspots);
 
-    // 1.5s–1.799s 短片含 0ms 基準與非整除尾段（例如 1550ms）仍能覆蓋 >=1500ms 並檢出客觀差異。
+    // 1.5s–1.799s 短片含 0ms 基準與非整除尾段（例如 1550ms）：中位數正規化須精準定位 600–1000ms 爆發，不能誤報 400ms。
     const shortTimes = [0, 200, 400, 600, 800, 1000, 1200, 1400, 1550];
     const shortRef = shortTimes.map(timeMs => ({ timeMs, energy: timeMs === 0 ? 0 : 8, centroidX: 0.5, centroidY: 0.5 }));
     const shortSelf = shortTimes.map(timeMs => ({
@@ -341,7 +341,107 @@ describe('Top-3 客觀動作差異熱點核心', () => {
     }));
     const shortHotspots = detectProfileDiffHotspots(shortRef, shortSelf);
     expect(shortHotspots.length).toBeGreaterThanOrEqual(1);
+    expect(shortHotspots[0].kind).toBe('motion_energy');
+    expect(shortHotspots[0].direction).toBe('幅值較大');
+    expect(shortHotspots[0].timeMs).toBeGreaterThanOrEqual(600);
+    expect(shortHotspots[0].timeMs).toBeLessThanOrEqual(1000);
+    expect(shortHotspots.some(h => h.timeMs === 400)).toBe(false);
     assertNoScoringLanguage(shortHotspots);
+
+    // 相對百分比必須有合理下界（老師 80、自己 10 時為小約 88%，絕不能說比老師小 200%）。
+    const dropRef = Array.from({ length: 16 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: i >= 6 && i <= 8 ? 80 : 10,
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    const dropSelf = Array.from({ length: 16 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: 10,
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    const dropHotspots = detectProfileDiffHotspots(dropRef, dropSelf);
+    const dropEnergy = dropHotspots.find(h => h.kind === 'motion_energy');
+    expect(dropEnergy).toBeDefined();
+    expect(dropEnergy?.direction).toBe('幅值較小');
+    expect(dropEnergy?.magnitude).toBe(88);
+    expect(dropEnergy?.unit).toBe('%');
+    assertNoScoringLanguage(dropHotspots);
+
+    // 老師同期動態微弱時改用 pts 描述，不除以趨近零的值。
+    const quietRef = Array.from({ length: 16 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: i >= 6 && i <= 8 ? 0.5 : 10,
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    const activeSelf = Array.from({ length: 16 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: 10,
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    const quietHotspots = detectProfileDiffHotspots(quietRef, activeSelf);
+    const quietEnergy = quietHotspots.find(h => h.kind === 'motion_energy');
+    expect(quietEnergy?.unit).toBe('pts');
+    assertNoScoringLanguage(quietHotspots);
+
+    // 固定相機構圖平移（24×24 向下平移 4 列）在能量相同時不得誤報 center_height。
+    const shiftedRef = makeSyntheticProfile({ durationMs: 14_000 });
+    const shiftedSelf = shiftedRef.map(sample => ({ ...sample, centroidY: (sample.centroidY ?? 0.5) + 4 / 24 }));
+    expect(detectProfileDiffHotspots(shiftedRef, shiftedSelf)).toEqual([]);
+
+    // 長片粗取樣（60s / 500ms 與 300s / 2500ms）且無時間偏移時，即使含 ±40% 振幅雜訊也不得誤報 timing_lag。
+    for (const [durationMs, stepMs] of [[60_000, 500], [300_000, 2500]] as const) {
+      const n = Math.floor(durationMs / stepMs) + 1;
+      const refLong = Array.from({ length: n }, (_, i) => ({
+        timeMs: i * stepMs,
+        energy: i === 0 ? 0 : 12 + 4 * Math.sin(i * 0.7),
+        centroidX: 0.5,
+        centroidY: 0.5,
+      }));
+      const selfLong = refLong.map((sample, i) => ({
+        ...sample,
+        energy: i === 0 ? 0 : sample.energy * (1 + 0.4 * Math.sin(i * 2.3 + 0.5)),
+      }));
+      expect(detectProfileDiffHotspots(refLong, selfLong).some(h => h.kind === 'timing_lag')).toBe(false);
+    }
+  });
+
+  test('橫直拍寬高比轉換與無效 hopMs 防護', () => {
+    const recipe: Comparison = {
+      startMs: 0,
+      endMs: 4000,
+      rate: 1,
+      offsetMs: 0,
+      selfDurationMs: 4000,
+      referenceMirror: false,
+      selfMirror: false,
+    };
+    const makeAspectTrack = (aspect: number): Track => {
+      const samples = [];
+      for (let t = 0; t <= 4.0001; t += 0.05) {
+        const h = 0.5;
+        const w = 0.2;
+        const shiftHeightUnits = 0.25 * h * Math.sin(t * 2.2);
+        const cx = 0.5 + shiftHeightUnits / aspect;
+        samples.push({ time: Number(t.toFixed(4)), x: cx - w / 2, y: 0.5 - h / 2, width: w, height: h });
+      }
+      return { start: 0, end: 4, samples, held: 0 };
+    };
+    const landscape = makeAspectTrack(16 / 9);
+    const portrait = makeAspectTrack(9 / 16);
+    expect(detectTrackDiffHotspots(landscape, portrait, recipe, { refAspect: 16 / 9, selfAspect: 9 / 16 })).toEqual([]);
+
+    // 非法或過小的 hopMs 必須安全回傳空陣列，不得陷入無窮迴圈。
+    for (const badHop of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, 0.05]) {
+      expect(detectTrackDiffHotspots(landscape, landscape, recipe, { hopMs: badHop })).toEqual([]);
+    }
+    const poseSeq = makeSyntheticPoseSequence({ durationMs: 3000 });
+    for (const badHop of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, 0.05]) {
+      expect(detectPoseDiffHotspots(poseSeq, poseSeq, { hopMs: badHop })).toEqual([]);
+    }
   });
 
   test('時間格式化、資源白名單與 UI 文案不得出現分數或好壞評價用語', () => {

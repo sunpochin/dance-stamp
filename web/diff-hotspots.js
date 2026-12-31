@@ -4,13 +4,15 @@ import { comparison, positions } from './timeline.js';
 
 export const DEFAULT_MAX_HOTSPOTS = 3;
 export const DEFAULT_NMS_GAP_MS = 1500;
+const MAX_ANALYSIS_STEPS = 20_000;
+const MAX_PROFILE_LAG_HOP_MS = 200;
 const KEY_POSE_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const MIN_POSE_VIS = 0.3;
 
 /** @typedef {'timing_lag' | 'limb_angle' | 'center_height' | 'motion_energy' | 'lateral_shift'} HotspotKind */
 /** @typedef {'full_body' | 'left_arm' | 'right_arm' | 'center_of_mass'} HotspotBodyPart */
-/** @typedef {{id:string,timeMs:number,windowStartMs:number,windowEndMs:number,kind:HotspotKind,bodyPart:HotspotBodyPart,magnitude:number,unit:'ms'|'deg'|'%',direction:string,summary:string}} DiffHotspot */
-/** @typedef {{timeMs:number,windowStartMs:number,windowEndMs:number,kind:HotspotKind,bodyPart:HotspotBodyPart,magnitude:number,unit:'ms'|'deg'|'%',direction:string,summary:string,severity:number}} CandidateHotspot */
+/** @typedef {{id:string,timeMs:number,windowStartMs:number,windowEndMs:number,kind:HotspotKind,bodyPart:HotspotBodyPart,magnitude:number,unit:'ms'|'deg'|'%'|'pts',direction:string,summary:string}} DiffHotspot */
+/** @typedef {{timeMs:number,windowStartMs:number,windowEndMs:number,kind:HotspotKind,bodyPart:HotspotBodyPart,magnitude:number,unit:'ms'|'deg'|'%'|'pts',direction:string,summary:string,severity:number}} CandidateHotspot */
 /** @typedef {{x:number,y:number,z?:number,visibility?:number}} LandmarkPoint */
 /** @typedef {{timeMs:number,landmarks:LandmarkPoint[]}} PoseFrame */
 /** @typedef {{timeMs:number,energy:number,centroidX:number|null,centroidY:number|null}} MotionProfileSample */
@@ -292,14 +294,16 @@ export function detectPoseDiffHotspots(refFrames, selfFrames, options = {}) {
   if (refFrames.length < 6 || selfFrames.length < 6) return [];
   const hopMs = options.hopMs ?? 50;
   const offsetMs = options.offsetMs ?? 0;
+  if (!Number.isFinite(hopMs) || hopMs <= 0 || !Number.isFinite(offsetMs)) return [];
   const refStart = refFrames[0].timeMs;
   const refEnd = refFrames[refFrames.length - 1].timeMs;
   const commonStart = Math.max(refStart, selfFrames[0].timeMs - offsetMs);
   const commonEnd = Math.min(refEnd, selfFrames[selfFrames.length - 1].timeMs - offsetMs);
   const duration = commonEnd - commonStart;
-  if (duration < 1500) return [];
+  if (!Number.isFinite(duration) || duration < 1500) return [];
 
   const steps = Math.floor(duration / hopMs) + 1;
+  if (!Number.isFinite(steps) || steps < 6 || steps > MAX_ANALYSIS_STEPS) return [];
   /** @type {PoseFrame[]} */
   const refAligned = [];
   /** @type {PoseFrame[]} */
@@ -415,20 +419,24 @@ export function trackCoversRange(track, startSec, endSec) {
  * @param {import('./follow').Track} refTrack
  * @param {import('./follow').Track} selfTrack
  * @param {import('./types').Comparison} recipe
- * @param {{hopMs?:number,maxHotspots?:number,nmsGapMs?:number}} [options]
+ * @param {{hopMs?:number,maxHotspots?:number,nmsGapMs?:number,refAspect?:number,selfAspect?:number}} [options]
  * @returns {DiffHotspot[]}
  */
 export function detectTrackDiffHotspots(refTrack, selfTrack, recipe, options = {}) {
   const { durationMs } = comparison(recipe);
-  if (durationMs < 1500) return [];
+  if (!Number.isFinite(durationMs) || durationMs < 1500) return [];
   const first = positions(recipe, 0), last = positions(recipe, durationMs);
   if (!trackCoversRange(refTrack, first.referenceMs / 1000, last.referenceMs / 1000)
     || !trackCoversRange(selfTrack, first.selfMs / 1000, last.selfMs / 1000)) {
     return [];
   }
   const hopMs = options.hopMs ?? 50;
+  if (!Number.isFinite(hopMs) || hopMs <= 0) return [];
   const steps = Math.floor(durationMs / hopMs) + 1;
-  if (steps < 6) return [];
+  if (!Number.isFinite(steps) || steps < 6 || steps > MAX_ANALYSIS_STEPS) return [];
+  // Track 的 x/width 以畫面寬度正規化、y/height 以畫面高度正規化，先乘上寬高比統一成畫面高度單位。
+  const refAspect = Number.isFinite(options.refAspect) && (options.refAspect ?? 0) > 0 ? /** @type {number} */ (options.refAspect) : 1;
+  const selfAspect = Number.isFinite(options.selfAspect) && (options.selfAspect ?? 0) > 0 ? /** @type {number} */ (options.selfAspect) : 1;
 
   /** @type {Array<{timeMs:number,cx:number,cy:number,h:number}>} */
   const refSeries = [];
@@ -441,9 +449,9 @@ export function detectTrackDiffHotspots(refTrack, selfTrack, recipe, options = {
     const sb = cropAt(selfTrack, pos.selfMs / 1000);
     const refCx = rb.x + rb.width / 2;
     const selfCx = sb.x + sb.width / 2;
-    // 套用與畫面一致的鏡像方向，避免一側鏡像時左右移動差異反向計算。
-    refSeries.push({ timeMs: elapsedMs, cx: recipe.referenceMirror ? 1 - refCx : refCx, cy: rb.y + rb.height / 2, h: rb.height });
-    selfSeries.push({ timeMs: elapsedMs, cx: recipe.selfMirror ? 1 - selfCx : selfCx, cy: sb.y + sb.height / 2, h: sb.height });
+    // 套用與畫面一致的鏡像方向並換算為高度單位，避免橫直拍或鏡像造成左右位移反向／比例失真。
+    refSeries.push({ timeMs: elapsedMs, cx: (recipe.referenceMirror ? 1 - refCx : refCx) * refAspect, cy: rb.y + rb.height / 2, h: rb.height });
+    selfSeries.push({ timeMs: elapsedMs, cx: (recipe.selfMirror ? 1 - selfCx : selfCx) * selfAspect, cy: sb.y + sb.height / 2, h: sb.height });
   }
   const refH = median(refSeries.map(p => p.h));
   const selfH = median(selfSeries.map(p => p.h));
@@ -578,54 +586,90 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
   const commonStart = refProfile[0].timeMs;
   const commonEnd = refProfile[length - 1].timeMs;
   const duration = commonEnd - commonStart;
-  if (duration < 1500) return [];
+  if (!Number.isFinite(duration) || duration < 1500) return [];
   const hopMs = Math.max(50, Math.round(duration / Math.max(1, length - 1)));
 
   const refActive = refProfile.slice(0, length).map(s => s.energy).filter(v => v >= 1);
   const selfActive = selfProfile.slice(0, length).map(s => s.energy).filter(v => v >= 1);
-  // 用各自第 90 百分位動態能量正規化，消除兩支影片整體亮度與對比差異。
-  const refScale = percentile(refActive, 0.9);
-  const selfScale = percentile(selfActive, 0.9);
+  // 用各自活動能量的中位數正規化，減少整體gain差同時避免短暫爆發動作拉高全片基準而誤報未變動區段。
+  const refScale = percentile(refActive, 0.5);
+  const selfScale = percentile(selfActive, 0.5);
   if (!refScale && !selfScale) return [];
 
+  /** @type {number[]} */
+  const refCys = [];
+  /** @type {number[]} */
+  const selfCys = [];
   const refNorm = new Float64Array(length);
   const selfNorm = new Float64Array(length);
   for (let i = 0; i < length; i++) {
     refNorm[i] = refScale ? refProfile[i].energy / refScale : 0;
     selfNorm[i] = selfScale ? selfProfile[i].energy / selfScale : 0;
+    const rc = refProfile[i].centroidY;
+    const sc = selfProfile[i].centroidY;
+    if (rc !== null) refCys.push(rc);
+    if (sc !== null) selfCys.push(sc);
   }
+  const refBaseCy = median(refCys);
+  const selfBaseCy = median(selfCys);
 
-  // 動態能量曲線較易受單次大動作影響，要求至少 0.70 相關係數才回報局部時間差。
-  const candidates = collectLocalLagCandidates(refNorm, selfNorm, hopMs, commonStart, commonEnd, 0.7, 0.08, Math.max(100, hopMs));
+  // 取樣間隔超過 200 ms 時，2.5 秒滑動視窗與 ±600 ms 延遲搜尋會失真並放大雜訊誤報，只保留幅度與重心檢查。
+  const candidates = hopMs <= MAX_PROFILE_LAG_HOP_MS
+    ? collectLocalLagCandidates(refNorm, selfNorm, hopMs, commonStart, commonEnd, 0.7, 0.08, Math.max(100, hopMs))
+    : [];
   const evalWindow = Math.max(2, Math.round(400 / hopMs));
   for (let i = 0; i < length; i++) {
     const lo = Math.max(0, i - Math.floor(evalWindow / 2));
     const hi = Math.min(length, lo + evalWindow);
     const t = Math.round(refProfile[i].timeMs);
 
-    let energyDiffSum = 0;
+    let refEnergySum = 0, selfEnergySum = 0;
     /** @type {number[]} */
     const cyDiffs = [];
     for (let k = lo; k < hi; k++) {
-      energyDiffSum += (selfNorm[k] - refNorm[k]) * 100;
+      refEnergySum += refNorm[k];
+      selfEnergySum += selfNorm[k];
       const rc = refProfile[k].centroidY, sc = selfProfile[k].centroidY;
-      if (rc !== null && sc !== null) cyDiffs.push((rc - sc) * 100);
+      if (rc !== null && sc !== null && refBaseCy !== null && selfBaseCy !== null) {
+        // 先扣除各自中位數基準再比較垂直變化，避免固定相機構圖高度差造成整段誤報。
+        cyDiffs.push(((rc - refBaseCy) - (sc - selfBaseCy)) * 100);
+      }
     }
-    const meanEnergyDiff = energyDiffSum / (hi - lo);
-    if (Math.abs(meanEnergyDiff) >= 45) {
-      const magnitude = Math.min(200, Math.round(Math.abs(meanEnergyDiff)));
-      const direction = meanEnergyDiff > 0 ? '幅值較大' : '幅值較小';
+    const count = hi - lo;
+    const meanRefNorm = refEnergySum / count;
+    const meanSelfNorm = selfEnergySum / count;
+    if (meanRefNorm >= 0.2) {
+      const relPct = ((meanSelfNorm - meanRefNorm) / meanRefNorm) * 100;
+      if (Math.abs(relPct) >= 45) {
+        // 以老師同期平均能量為分母計算相對百分比，避免出現「比老師小 200%」這類不可能的數值。
+        const magnitude = relPct < 0 ? Math.min(100, Math.round(Math.abs(relPct))) : Math.round(relPct);
+        const direction = relPct > 0 ? '幅值較大' : '幅值較小';
+        candidates.push({
+          timeMs: t,
+          windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
+          windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
+          kind: 'motion_energy',
+          bodyPart: 'full_body',
+          magnitude,
+          unit: '%',
+          direction,
+          summary: `動作幅度比老師${relPct > 0 ? '大' : '小'}約 ${magnitude}%`,
+          severity: (relPct < 0 ? Math.min(100, Math.abs(relPct)) : Math.min(400, relPct)) / 45,
+        });
+      }
+    } else if (meanSelfNorm >= 0.65) {
+      const absDiff = meanSelfNorm - meanRefNorm;
       candidates.push({
         timeMs: t,
         windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
         windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
         kind: 'motion_energy',
         bodyPart: 'full_body',
-        magnitude,
-        unit: '%',
-        direction,
-        summary: `動作幅度比老師${meanEnergyDiff > 0 ? '大' : '小'}約 ${magnitude}%`,
-        severity: Math.abs(meanEnergyDiff) / 45,
+        magnitude: Math.round(absDiff * 100),
+        unit: 'pts',
+        direction: '幅值較大',
+        summary: '老師同期動態微弱，自己有明顯動作變化',
+        severity: absDiff / 0.45,
       });
     }
     if (cyDiffs.length >= 2) {

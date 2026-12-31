@@ -266,8 +266,8 @@ export function createDiffHotspotsUI(options) {
       } finally {
         clearTimeout(restoreTimer);
       }
-      if (!completed && signal.aborted) {
-        // 暫存停止訊息，避免緊接著 operation() finally 呼叫 update() 時立即蓋回舊摘要。
+      if (signal.aborted) {
+        // 即使取樣已完成但於還原預覽期間按停止，仍須暫存停止提示，避免 operation() finally 呼叫 update() 蓋回舊摘要。
         ephemeralNote = lastSignature ? `已停止本次差異分析；${summaryNote()}` : '已停止差異熱點分析；原片與比較設定保留。';
         ephemeralSignature = options.signature();
         note.textContent = ephemeralNote;
@@ -298,7 +298,11 @@ export function createDiffHotspotsUI(options) {
     let sampleCount = 0;
     let modeLabel = '';
     if (useTracks && refTrack && selfTrack) {
-      results = detectTrackDiffHotspots(refTrack, selfTrack, value);
+      const refAspect = options.videos.reference.videoWidth > 0 && options.videos.reference.videoHeight > 0
+        ? options.videos.reference.videoWidth / options.videos.reference.videoHeight : 1;
+      const selfAspect = options.videos.self.videoWidth > 0 && options.videos.self.videoHeight > 0
+        ? options.videos.self.videoWidth / options.videos.self.videoHeight : 1;
+      results = detectTrackDiffHotspots(refTrack, selfTrack, value, { refAspect, selfAspect });
       sampleCount = Math.floor(durationMs / 50) + 1;
       modeLabel = '兩側人物跟隨軌跡';
     } else {
