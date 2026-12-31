@@ -215,6 +215,8 @@ export interface Elements {
   "overlay-layout": HTMLFieldSetElement;
   // 缺片時仍可讀取原因，顯示狀態與滑桿可用性分開。
   "overlay-layout-status": HTMLParagraphElement;
+  "overlay-auto-align": HTMLButtonElement;
+  "overlay-auto-align-status": HTMLParagraphElement;
   "overlay-layout-reset": HTMLButtonElement;
   "overlay-reference-scale": HTMLInputElement;
   "overlay-reference-scale-value": HTMLOutputElement;
