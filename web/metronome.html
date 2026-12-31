@@ -13,7 +13,7 @@
 <div class="actions"><button id="half" type="button">÷ 2 半速</button><button id="double" type="button">× 2 倍速</button><button id="tap" type="button">跟著點拍（T）</button><button id="reset-taps" type="button">重新點拍</button></div><p id="tap-status" class="hint" role="status">跟著每一拍點至少 3 次；停超過 3 秒會重新計算。</p>
 <div id="pulse" aria-hidden="true">—</div><div id="beat-dots" class="beat-dots" aria-hidden="true"></div>
 <div class="settings"><label>重音循環<select id="meter"><option value="8">8 拍</option><option value="4">4 拍</option><option value="3">3 拍</option><option value="1">每拍相同</option></select></label><label>提示音量<input id="volume" type="range" min="0" max="100" value="50"></label></div>
-<button id="toggle" type="button" class="primary" aria-pressed="false">開始節拍器</button><p id="play-status" role="status">尚未開始。空白鍵可開始／停止；切到背景會自動停止。</p>
+<button id="toggle" type="button" class="primary" aria-pressed="false">開始節拍器</button><p id="play-status" role="status">尚未開始。空白鍵可開始／停止，↑／↓ 調整 1 BPM（加 Shift 調 5 BPM），T 點拍；切到背景會自動停止。</p>
 </section>
 <section aria-labelledby="detect-title"><h2 id="detect-title">從人聲數拍找 BPM</h2><p>選音訊或影片，拖到數拍清楚的位置，再分析最多 20 秒。檔案留在裝置，不會上傳。</p>
 <label>選擇本機音訊／影片<input id="source-file" type="file" accept="audio/*,video/*,.mov,.m4a,.mp4,.wav,.mp3"></label>
