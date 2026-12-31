@@ -326,18 +326,26 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
   return { errors, warnings, connectSrc: effectiveConnectSrc }
 }
 
+function stripJsControlAndContinuations(content: string): string {
+  // 剝除反引號樣板字面量內的實體控制換行，以及 JS 字串的 \t/\n/\r 跳脫與反斜線續行（\\\n、\\\r\n、\\\r），不跨行合併一般 // 註解。
+  const withoutTemplateNewlines = content.replace(/`[^`\\]*(?:\\[\s\S][^`\\]*)*`/g, literal => literal.replace(/[\t\r\n]+/g, ''))
+  return withoutTemplateNewlines.replace(/[\t\r]|\\[tnrf]|\\(?:\r\n|[\r\n\f])/g, '')
+}
+
 function extractHttpUrls(content: string): string[] {
   const urls: string[] = []
-  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS \/、\t/\n/\r 跳脫、實體 Tab/CR/LF 與跨協定 ws:/wss:/ 單斜線），避免靜態盤點遭切斷或逃脫繞過。
-  const sep = '(?:[\\t\\r\\n]|\\\\[tnrf])*'
-  const wsPrefix = `w${sep}s(?:${sep}s)?${sep}:${sep}(?:\\\\?\\/|\\\\{1,2})+`
-  const httpPrefix = `h${sep}t${sep}t${sep}p(?:${sep}s)?${sep}:${sep}(?:\\\\?\\/|\\\\{1,2}){2,}`
+  // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS \/、\t/\n/\r 跳脫、續行與單／零斜線跨協定寫法），避免靜態盤點遭切斷或逃脫繞過。
+  const sep = '(?:[\\t\\r\\n]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f]))*'
+  const slashUnit = `(?:(?:\\\\?\\/|\\\\{1,2})${sep})`
+  const domainHostAhead = '(?=[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+|localhost(?=[/?#:\\s\'"])|\\[[0-9a-f:.]+\\])'
+  const wsPrefix = `w${sep}s(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
+  const httpPrefix = `h${sep}t${sep}t${sep}p(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
   const regex = new RegExp(`(?:${httpPrefix}|${wsPrefix})([^\\s'"\`<>)]+)`, 'gi')
-  for (const source of [content, content.replace(/[\t\r]|\\[tnrf]/g, '')]) {
+  for (const source of [content, stripJsControlAndContinuations(content)]) {
     for (const match of source.matchAll(regex)) {
       // 正規化跳脫斜線與 scheme 內控制字元，並移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col。
-      const raw = match[0].replace(/[\t\r\n]|\\[tnrf]/g, '')
-      const normalized = raw.replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/\\\//g, '/')
+      const raw = match[0].replace(/[\t\r\n]|\\[tnrf]|\\(?:\r\n|[\r\n\f])/g, '')
+      const normalized = raw.replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/^(https?|wss?):(?!\/\/)/i, '$1://').replace(/\\\//g, '/')
       const cleaned = normalized.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
       urls.push(cleaned)
     }
@@ -347,14 +355,17 @@ function extractHttpUrls(content: string): string[] {
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
-  // 匹配帶引號／反引號（含前置空白、JS \/、\\、/// 跳脫及尾端空白／路徑空白／括號）的網路路徑字面量（含 FQDN 尾點、localhost、IPv6 [::1] 與整數／十六進位主機）。
+  // 匹配帶引號／反引號（含前置空白、JS 跳脫／續行、userinfo@、樣板 ${...} 與尾端空白／括號）的網路路徑字面量（含 FQDN 尾點、localhost、IPv6 與整數／十六進位主機）。
+  const sep = '(?:[\\t\\r\\n]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f]))*'
+  const userinfo = '(?:[^/?#\\s\'"`<>@]*@)?'
   const hostPattern =
-    '(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`\\\\])|\\d{4,}(?=$|[:/?#\\s\'"`\\\\])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`\\\\])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+\\.?)'
+    '(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`\\\\$])|\\d+(?=$|[:/?#\\s\'"`\\\\$])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`\\\\$])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+\\.?)'
+  const prefix = `(?:(?:\\/\\/|\\\\?\\/|\\\\{1,2})${sep}){2,}`
   const regex = new RegExp(
-    `(['"\`])[\\x00-\\x20]*(?:\\/\\/+|(?:\\\\?\\/|\\\\\\\\){2,}|\\/\\\\|\\\\\\/)(${hostPattern}(?::\\d+)?(?:[/?#][^\\s'"\`<>]*)?)(?=$|[:/?#\\s'"\`\\\\])`,
+    `(['"\`])[\\x00-\\x20]*${prefix}(${userinfo}${hostPattern}(?::\\d+)?(?:[/?#][^\\s'"\`<>]*)?)(?=$|[:/?#\\s'"\`\\\\$])`,
     'gi',
   )
-  for (const source of [content, content.replace(/[\t\r]|\\[tnrf]/g, '')]) {
+  for (const source of [content, stripJsControlAndContinuations(content)]) {
     for (const match of source.matchAll(regex)) {
       urls.push(`https://${match[2].replace(/\\\//g, '/')}`)
     }
@@ -649,7 +660,8 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
     const inMathTextIntegration = Boolean(topBefore?.mathTextIntegration && (tag === 'mglyph' || tag === 'malignmark'))
     const currentlyForeign = inForeignContent() || inMathTextIntegration
     const isForeignSelfClosing = selfClosing && currentlyForeign
-    if (!isForeignSelfClosing && (tag === 'svg' || tag === 'math')) {
+    // WHATWG §13.2.6.4.7：HTML 模式下 <svg/> 與 <math/> 亦會確認自閉合旗標並立刻彈出，不可推入 foreignStack。
+    if (!selfClosing && (tag === 'svg' || tag === 'math')) {
       foreignStack.push({ tag, ns: tag, htmlIntegration: false, mathTextIntegration: false, special: false })
     } else if (currentlyForeign && !isForeignSelfClosing) {
       const topNs = foreignStack[foreignStack.length - 1].ns as 'svg' | 'math'
@@ -963,9 +975,9 @@ function auditHtmlContent(
           (tag === 'object' && attr === 'data') ||
           (tag === 'link' &&
             attr === 'href' &&
-            (/\bstylesheet\b/i.test(attrs.get('rel') ?? '') ||
-              (/\b(?:preload|modulepreload)\b/i.test(attrs.get('rel') ?? '') &&
-                /^(?:style|script)$/i.test(attrs.get('as')?.trim() ?? ''))))) &&
+            (/\b(?:stylesheet|modulepreload)\b/i.test(attrs.get('rel') ?? '') ||
+              (/\bpreload\b/i.test(attrs.get('rel') ?? '') &&
+                /^(?:style|script|worker|sharedworker|serviceworker)$/i.test(attrs.get('as')?.trim() ?? ''))))) &&
         /^(?:data|blob|javascript):/i.test(normalizedSchemeTarget)
       ) {
         errors.push(
