@@ -73,6 +73,8 @@ export function createDiffHotspotsUI(options) {
   let lastMode = '';
   let lastSampleCount = 0;
   let activeHotspotId = '';
+  let ephemeralNote = '';
+  let ephemeralSignature = '';
 
   function renderList() {
     const stale = !!lastSignature && lastSignature !== options.signature();
@@ -136,14 +138,22 @@ export function createDiffHotspotsUI(options) {
   }
 
   function summaryNote() {
+    if (ephemeralNote) return ephemeralNote;
     if (!lastSignature) {
       return options.canAnalyze()
         ? '按下「找出 Top-3 差異熱點」，在本機分析並挑出最值得重看的 3 個時間點。只提供客觀物理差異，不打分數。'
         : '目前比較區間或人物跟隨範圍尚未就緒；請先修正上方對齊或重新分析人物跟隨，再尋找差異熱點。';
     }
+    if (!options.canAnalyze()) {
+      return hotspots.length
+        ? '目前比較區間或人物跟隨範圍尚未就緒；以下保留先前時間點，請先修正上方對齊或重新分析人物跟隨。'
+        : '目前比較區間或人物跟隨範圍尚未就緒；請先修正上方對齊或重新分析人物跟隨，再重新尋找差異熱點。';
+    }
     const stale = lastSignature !== options.signature();
-    if (stale && hotspots.length) {
-      return '比較設定已變動，以下為先前分析的時間點；請重新分析以對齊目前設定。';
+    if (stale) {
+      return hotspots.length
+        ? '比較設定已變動，以下為先前分析的時間點；請重新分析以對齊目前設定。'
+        : '比較設定已變動，先前分析已過期；請重新分析以對齊目前設定。';
     }
     if (!hotspots.length) {
       return `已用${lastMode}分析（${lastSampleCount} 個取樣點）：目前門檻下未偵測到明顯客觀差異（不打分數）。`;
@@ -161,8 +171,14 @@ export function createDiffHotspotsUI(options) {
       lastMode = '';
       lastSampleCount = 0;
       activeHotspotId = '';
+      ephemeralNote = '';
+      ephemeralSignature = '';
       hotspots = [];
       renderedHotspots = null;
+    } else if (ephemeralNote && (!available || options.signature() !== ephemeralSignature)) {
+      // 設定變更或比較不可用後清掉暫時停止提示，改顯示最新對齊狀態。
+      ephemeralNote = '';
+      ephemeralSignature = '';
     }
     const canAnalyze = available && options.canAnalyze();
     button.disabled = !canAnalyze || options.busy();
@@ -238,17 +254,30 @@ export function createDiffHotspotsUI(options) {
     } finally {
       probeCanvas.width = 0;
       probeCanvas.height = 0;
-      // 無論正常完成、取消或失敗，都用獨立未取消的 signal 還原兩側影片與所有比較畫布，避免畫面停在半途取樣影格。
-      try { await options.seekTo(previousElapsedMs, new AbortController().signal); } catch { /* 回復畫面失敗不覆蓋分析結果或原錯誤。 */ }
-      if (!completed) {
-        note.textContent = signal.aborted
-          ? (lastSignature ? `已停止本次差異分析；${summaryNote()}` : '已停止差異熱點分析；原片與比較設定保留。')
-          : summaryNote();
+      // 無論正常完成、取消或失敗，都用限時 2.5 秒的獨立 signal 還原兩側影片與畫布，避免解碼卡住長期鎖死介面。
+      const restoreController = new AbortController();
+      const restoreTimer = setTimeout(() => restoreController.abort(), 2500);
+      try {
+        await options.seekTo(previousElapsedMs, restoreController.signal);
+      } catch {
+        /* 回復畫面失敗不覆蓋分析結果或原錯誤。 */
+      } finally {
+        clearTimeout(restoreTimer);
+      }
+      if (!completed && signal.aborted) {
+        // 暫存停止訊息，避免緊接著 operation() finally 呼叫 update() 時立即蓋回舊摘要。
+        ephemeralNote = lastSignature ? `已停止本次差異分析；${summaryNote()}` : '已停止差異熱點分析；原片與比較設定保留。';
+        ephemeralSignature = options.signature();
+        note.textContent = ephemeralNote;
+      } else if (!completed) {
+        note.textContent = summaryNote();
       }
     }
   }
 
   button.addEventListener('click', () => options.operate(async signal => {
+    ephemeralNote = '';
+    ephemeralSignature = '';
     const value = options.recipe();
     const { durationMs } = comparison(value);
     if (durationMs < 1500) throw new Error('共同比較長度需至少 1.5 秒，才能分析差異熱點。');

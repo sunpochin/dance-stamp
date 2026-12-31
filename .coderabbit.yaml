@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+reviews:
+  # 維持 chill 避免過多風格 nitpick，聚焦在實際風險與邏輯錯誤
+  profile: "chill"
+  auto_review:
+    enabled: true
+    # Draft PR 尚未準備好審查，避免過早觸發浪費額度
+    drafts: false
+    # 允許疊層 PR（target branch 非 main）也自動審查，避免重演 PR #299 被跳過
+    base_branches:
+      - ".*"
