@@ -253,6 +253,14 @@ try {
         'capture': ['capture-suite', 'faults'],
         'capture-success': ['capture-suite', 'success'],
         'capture-integrity': ['capture-suite', 'integrity'],
+        'camera-policy-denial': ['camera-suite', 'policy-denial'],
+        'camera-preview-cancel': ['camera-suite', 'preview-cancel'],
+        'vs-share': ['vs-suite', 'share'],
+        'vs-live-delete': ['vs-suite', 'live-delete'],
+        'export-failure': ['export-suite', 'failure'],
+        'export-ready': ['export-suite', 'ready'],
+        'comparison-overlay': ['overlay-suite', 'overlay'],
+        'comparison-overlay-layout': ['overlay-suite', 'layout'],
       }
       const esm = esmSuites[name]
       const path = name === 'metronome-integration' ? resolve(root, 'scripts/verify-metronome.ts') : cloud ? resolve(root, 'scripts/verify-cloud.ts') : resolve(root, 'tests/browser', `${esm ? esm[0] : recovery ? 'coverage-recovery' : metadataKind ? 'metadata-stop' : tail ? 'vs-save-tail' : name.startsWith('storage-recovery-') ? 'storage-recovery-keyboard' : name === 'webkit-follow-results' ? 'follow-results' : name}.${frameGuard ? 'ts' : 'js'}`)
