@@ -1710,6 +1710,9 @@ function clearPracticeWatch() {
   }
   practiceFrame = undefined;
 }
+function beatGuideBlocked() {
+  return (typeof storageUnconfirmed === 'function' && storageUnconfirmed()) || !!reference.seeking;
+}
 function beatGuideGrid() {
   return state && referenceDurationMs ? currentVideo()?.beatGrid : undefined;
 }
@@ -1763,9 +1766,10 @@ function stopBeatGuide({ close = true, message } = {}) {
 }
 function scheduleBeatGuideTick(ctx) {
   const grid = beatGuideGrid();
-  if (!grid || !$('beat-guide').checked || active || reference.paused || document.hidden || ctx.state !== 'running') {
+  const storageLocked = typeof storageUnconfirmed === 'function' && storageUnconfirmed();
+  if (!grid || !$('beat-guide').checked || active || storageLocked || reference.seeking || reference.paused || document.hidden || ctx.state !== 'running') {
     // 影片仍在播放但音訊系統中斷時給明確訊息，避免 stopBeatGuide() 後誤顯示「播放中」。
-    const interrupted = grid && $('beat-guide').checked && !active && !reference.paused && !document.hidden && ctx.state !== 'running';
+    const interrupted = grid && $('beat-guide').checked && !active && !storageLocked && !reference.seeking && !reference.paused && !document.hidden && ctx.state !== 'running';
     stopBeatGuide({
       close: !$('beat-guide').checked,
       message: interrupted ? '微弱拍點引導已中斷（音訊暫停），請重新播放影片重試。' : undefined,
@@ -1789,7 +1793,7 @@ function scheduleBeatGuideTick(ctx) {
 }
 function resetBeatGuideSchedule() {
   clearBeatGuideQueue();
-  if (!$('beat-guide').checked || active || reference.paused || document.hidden) { refreshBeatGuideStatus(); return; }
+  if (!$('beat-guide').checked || active || beatGuideBlocked() || reference.paused || document.hidden) { refreshBeatGuideStatus(); return; }
   if (beatGuideAudio?.state !== 'running') { void startBeatGuide(); return; }
   const ctx = beatGuideAudio;
   // 若首輪 tick 已觸發自停，不要再掛上多餘的 interval。
@@ -1804,14 +1808,14 @@ function warmBeatGuideAudio() {
     // 趁使用者勾選手勢同步解鎖同一個 AudioContext；立即掛上 catch，避免早退路徑觸發未捕捉的 rejection。
     const resuming = ctx.resume();
     resuming.catch(() => {});
-    if (!active && !reference.paused && beatGuideGrid() && !document.hidden) {
+    if (!active && !beatGuideBlocked() && !reference.paused && beatGuideGrid() && !document.hidden) {
       void startBeatGuide(ctx, resuming);
       return;
     }
     clearBeatGuideQueue();
     refreshBeatGuideStatus();
     resuming.then(() => {
-      if (beatGuideAudio === ctx && (active || reference.paused || !beatGuideGrid() || document.hidden)) {
+      if (beatGuideAudio === ctx && (active || beatGuideBlocked() || reference.paused || !beatGuideGrid() || document.hidden)) {
         ctx.suspend().catch(() => {});
       }
     }).catch(() => {});
@@ -1825,7 +1829,7 @@ async function startBeatGuide(preparedCtx, preparedResume) {
   if (!$('beat-guide').checked) {
     stopBeatGuide({ close: true }); return;
   }
-  if (active || !beatGuideGrid() || reference.paused || document.hidden) {
+  if (active || beatGuideBlocked() || !beatGuideGrid() || reference.paused || document.hidden) {
     stopBeatGuide({ close: false }); return;
   }
   const token = ++beatGuideToken;
@@ -1834,7 +1838,11 @@ async function startBeatGuide(preparedCtx, preparedResume) {
     const ctx = preparedCtx && beatGuideAudio === preparedCtx && preparedCtx.state !== 'closed' ? preparedCtx : beatGuideAudio;
     // 沿用暖機手勢建立的 resume Promise，避免重複呼叫 ctx.resume()。
     await (preparedCtx === ctx && preparedResume ? preparedResume : ctx.resume());
-    if (token !== beatGuideToken || !$('beat-guide').checked || active || !beatGuideGrid() || reference.paused || document.hidden || beatGuideAudio !== ctx) return;
+    // 等待 resume 期間若儲存鎖定或開始 seek，必須立刻停止並掛起音訊，不可在鎖定或跳轉中偷排拍點。
+    if (token !== beatGuideToken || !$('beat-guide').checked || active || beatGuideBlocked() || !beatGuideGrid() || reference.paused || document.hidden || beatGuideAudio !== ctx) {
+      if (token === beatGuideToken && beatGuideAudio === ctx && (beatGuideBlocked() || active || reference.paused || document.hidden)) stopBeatGuide({ close: false });
+      return;
+    }
     if (ctx.state !== 'running') { refreshBeatGuideStatus('音訊尚未啟動，請再次播放影片重試。'); return; }
     clearBeatGuideQueue();
     if (!scheduleBeatGuideTick(ctx)) return;
@@ -1934,7 +1942,8 @@ reference.addEventListener('seeked', () => { if (!active) { drawPractice(); if (
 reference.addEventListener('ratechange', () => { if (!active && !reference.paused && $('beat-guide').checked) resetBeatGuideSchedule(); });
 reference.addEventListener('timeupdate', renderBeatPosition);
 reference.addEventListener('seeking', () => {
-  if ($('beat-guide').checked) clearBeatGuideQueue();
+  // 跳轉開始時同步遞增 token，使尚未完成的 async resume() 無法在 seeked 之前補排拍點。
+  if ($('beat-guide').checked) { beatGuideToken++; clearBeatGuideQueue(); }
   if (!active && looping && !practiceSeek) { stopPractice(); status('已手動跳轉並停止 A–B；重新開始會從 A 校正。'); }
 });
 $('set-a').addEventListener('click', () => { if (!active && !selfDurationMs) $('start').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 A。'); });

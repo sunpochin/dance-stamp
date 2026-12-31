@@ -253,7 +253,7 @@ test('節拍器與主練習畫面的新增控制具備可及性屬性且預設�
 
 test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未確認狀態下皆維持一致', async () => {
   const mainJs = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
-  const startMarker = 'function beatGuideGrid() {'
+  const startMarker = 'function beatGuideBlocked() {'
   const endMarker = 'function stopPractice() {'
   const start = mainJs.indexOf(startMarker)
   const end = mainJs.indexOf(endMarker)
@@ -278,9 +278,10 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
     }[] = []
     let intervalCount = 0
     let clearedIntervals = 0
+    let scheduledCues = 0
     let unconfirmed = false
     let hasGrid = true
-    const reference = { paused: false, playbackRate: 1, currentTime: 0 }
+    const reference = { paused: false, seeking: false, playbackRate: 1, currentTime: 0 }
     class FakeAudioContext {
       state: AudioContextState = opts.initialState ?? 'suspended'
       currentTime = 0
@@ -322,7 +323,7 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
       storageUnconfirmed: () => unconfirmed,
       $: (id: string) => elements[id],
       beatGuideNextEvent,
-      scheduleGuideBeat: () => () => {},
+      scheduleGuideBeat: () => { scheduledCues++; return () => {} },
       clearInterval: () => { clearedIntervals++ },
       window: {
         setInterval: () => { intervalCount++; return intervalCount },
@@ -350,6 +351,7 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
       reference,
       getIntervals: () => intervalCount,
       getCleared: () => clearedIntervals,
+      getScheduledCues: () => scheduledCues,
       setUnconfirmed: (value: boolean) => { unconfirmed = value },
       setHasGrid: (value: boolean) => { hasGrid = value },
     }
@@ -404,4 +406,34 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
   selfStop.api.resetBeatGuideSchedule()
   expect(selfStop.getIntervals()).toBe(intervalsBeforeSelfStop)
   expect(selfStop.elements['beat-guide-status'].textContent).toContain('尚未設定 BPM')
+
+  // 儲存狀態未確認時：啟動前、resume 完成後與 tick 期間皆不得排程拍點或掛上 interval。
+  const locked = createHarness({ initialState: 'suspended' })
+  locked.setUnconfirmed(true)
+  await locked.api.startBeatGuide()
+  expect(locked.getScheduledCues()).toBe(0)
+  expect(locked.getIntervals()).toBe(0)
+  expect(locked.elements['beat-guide-status'].textContent).toContain('儲存狀態尚未確認')
+
+  locked.setUnconfirmed(false)
+  locked.api.warmBeatGuideAudio()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const cuesBeforeLock = locked.getScheduledCues()
+  locked.setUnconfirmed(true)
+  expect(locked.api.scheduleBeatGuideTick(locked.created[0])).toBe(false)
+  expect(locked.getScheduledCues()).toBe(cuesBeforeLock)
+
+  // seek 進行中不得排程拍點；等待 resume 期間開始 seek 須被擋下且掛起音訊。
+  const seeking = createHarness({ initialState: 'suspended' })
+  seeking.reference.seeking = true
+  await seeking.api.startBeatGuide()
+  expect(seeking.getScheduledCues()).toBe(0)
+  expect(seeking.getIntervals()).toBe(0)
+  seeking.reference.seeking = false
+  seeking.api.warmBeatGuideAudio()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const cuesBeforeSeek = seeking.getScheduledCues()
+  seeking.reference.seeking = true
+  expect(seeking.api.scheduleBeatGuideTick(seeking.created[0])).toBe(false)
+  expect(seeking.getScheduledCues()).toBe(cuesBeforeSeek)
 })
