@@ -844,6 +844,9 @@ function extractJsStringLiterals(content: string): string[] {
       // 保留物件／類別字串方法名（如 `async "m"()`、`*"m"()`）之方法裝飾狀態。
       if (pendingAsyncHere?.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
       else if (!pendingMethodAsyncByDepth.has(depth)) pendingMethodAsyncByDepth.delete(depth)
+      if (pendingGeneratorByDepth.has(depth) && content[skipJsWsAndComments(content, i)] !== '(') {
+        pendingGeneratorByDepth.delete(depth)
+      }
       resetPendingStatementFlags()
       continue
     }
@@ -893,6 +896,10 @@ function extractJsStringLiterals(content: string): string[] {
         canStartRegex = isCond
         lastToken = isCond ? 'ctrl' : 'otherExprEnd'
         justClosedNormalParen = !isCond
+        if (!isCond && content[skipJsWsAndComments(content, i + 1)] !== '{') {
+          pendingMethodAsyncByDepth.delete(openers.length)
+          pendingGeneratorByDepth.delete(openers.length)
+        }
       } else {
         canStartRegex = false
         lastToken = 'otherExprEnd'
@@ -935,6 +942,9 @@ function extractJsStringLiterals(content: string): string[] {
       if (topLevelDeclDepth !== null && openers.length < topLevelDeclDepth) {
         topLevelDeclDepth = null
         inTopLevelDeclInit = false
+      }
+      if (pendingGeneratorByDepth.has(openers.length) && content[skipJsWsAndComments(content, i + 1)] !== '(') {
+        pendingGeneratorByDepth.delete(openers.length)
       }
       canStartRegex = false
       lastToken = 'otherExprEnd'
@@ -1133,6 +1143,9 @@ function extractJsStringLiterals(content: string): string[] {
         pendingAsyncByDepth.delete(depth)
         pendingArrowAsyncByDepth.delete(depth)
         if (pendingAsyncHere?.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
+        if (pendingGeneratorByDepth.has(depth) && content[skipJsWsAndComments(content, privIdent.nextIndex)] !== '(') {
+          pendingGeneratorByDepth.delete(depth)
+        }
         canStartRegex = false
         lastToken = 'otherExprEnd'
         resetPendingStatementFlags()
@@ -1175,6 +1188,10 @@ function extractJsStringLiterals(content: string): string[] {
         (inClassHere || currentBraceKind() === 'expr') &&
         nextTokAfterIdent === '(' &&
         (Boolean(pendingAsyncHere?.isMethodCandidate) || pendingGeneratorByDepth.has(depth))
+
+      if (prevToken !== 'dot' && !isMethodNameToken) {
+        pendingGeneratorByDepth.delete(depth)
+      }
 
       if (prevToken === 'dot') {
         pendingMethodAsyncByDepth.delete(depth)
@@ -1424,6 +1441,9 @@ function extractJsStringLiterals(content: string): string[] {
         if (!/[0-9a-fA-FxXoObBn_]/.test(nc)) break
         i++
       }
+      if (pendingGeneratorByDepth.has(depth) && content[skipJsWsAndComments(content, i)] !== '(') {
+        pendingGeneratorByDepth.delete(depth)
+      }
       canStartRegex = false
       lastToken = 'otherExprEnd'
       resetPendingStatementFlags()
@@ -1433,10 +1453,11 @@ function extractJsStringLiterals(content: string): string[] {
       const depth = openers.length
       const pendingBraceHere = topPendingBrace(depth)
       const pendingAsyncHere = pendingAsyncByDepth.get(depth)
+      const inClassMethodStart = isInClassBody() && wasAtLineStart && lastToken !== 'exprOp' && lastToken !== 'dot'
       pendingArrowAsyncByDepth.delete(depth)
       if (pendingBraceHere && pendingBraceHere.inFunction) {
         pendingBraceHere.inGenerator = true
-      } else if (lastToken === 'semiOrBlockEnd' || justSawComma || afterStatic || pendingAsyncHere?.isMethodCandidate) {
+      } else if (lastToken === 'semiOrBlockEnd' || justSawComma || afterStatic || pendingAsyncHere?.isMethodCandidate || inClassMethodStart) {
         pendingGeneratorByDepth.add(depth)
         if (pendingAsyncHere?.isMethodCandidate) {
           pendingAsyncByDepth.delete(depth)
@@ -1590,7 +1611,45 @@ function extractProtocolRelativeUrls(content: string): string[] {
   return [...new Set(urls)]
 }
 
-function extractJsExternalUrls(content: string): string[] {
+function parseMetaRefreshUrl(refreshContent: string): string | null {
+  const len = refreshContent.length
+  let pos = 0
+  const skipWs = () => {
+    while (pos < len && /[\t\n\f\r ]/.test(refreshContent[pos])) pos++
+  }
+  skipWs()
+  if (pos >= len || !/[0-9.]/.test(refreshContent[pos])) return null
+  while (pos < len && /[0-9.]/.test(refreshContent[pos])) pos++
+  // 容許小數延遲後緊接任意非空白字元至分號（瀏覽器寬鬆解析）或標準 ; / , / 空白分隔。
+  const wsBeforeSep = pos
+  skipWs()
+  if (pos < len && (refreshContent[pos] === ';' || refreshContent[pos] === ',')) {
+    pos++
+    skipWs()
+  } else if (pos === wsBeforeSep) {
+    const semi = refreshContent.indexOf(';', pos)
+    if (semi === -1) return null
+    pos = semi + 1
+    skipWs()
+  }
+  if (pos >= len) return null
+  const urlPrefix = /^url[\t\n\f\r ]*=[\t\n\f\r ]*/i.exec(refreshContent.slice(pos))
+  if (urlPrefix) pos += urlPrefix[0].length
+  if (pos >= len) return null
+  const quote = refreshContent[pos]
+  if (quote === '"' || quote === "'") {
+    pos++
+    const close = refreshContent.indexOf(quote, pos)
+    const target = refreshContent.slice(pos, close === -1 ? len : close)
+    return target || null
+  }
+  const start = pos
+  while (pos < len && !/[\t\n\f\r ]/.test(refreshContent[pos])) pos++
+  const target = refreshContent.slice(start, pos)
+  return target || null
+}
+
+function extractJsExternalUrls(content: string, srcdocDepth = 0): string[] {
   const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
   const literalAuthRegex = new RegExp(`^(?:\\/\\/+|(?:\\/|\\\\){2,})(${LITERAL_PROTOCOL_RELATIVE_AUTHORITY})`, 'i')
   const embeddedHtmlAttrRegex =
@@ -1629,12 +1688,10 @@ function extractJsExternalUrls(content: string): string[] {
   }
   const scanEmbeddedHtml = (htmlSource: string, depth: number): void => {
     for (const { tag, attrs, body } of scanHtmlTags(htmlSource)) {
-      if (tag === 'script' && body?.trim()) urls.push(...extractJsExternalUrls(body))
+      if (tag === 'script' && body?.trim()) urls.push(...extractJsExternalUrls(body, depth))
       if (tag === 'style' && body) scanEmbeddedCss(body)
       if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
-        const refreshContent = attrs.get('content') ?? ''
-        const refreshMatch = /^\s*\d+(?:\.\d*)?\s*(?:[;,]|\s)\s*(?:url\s*=\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;]+))/i.exec(refreshContent)
-        const refreshTarget = refreshMatch?.[1] ?? refreshMatch?.[2] ?? refreshMatch?.[3]
+        const refreshTarget = parseMetaRefreshUrl(attrs.get('content') ?? '')
         if (refreshTarget) {
           pushEmbeddedTarget(refreshTarget)
           urls.push(...extractHttpUrls(refreshTarget, true))
@@ -1684,7 +1741,7 @@ function extractJsExternalUrls(content: string): string[] {
     }
     for (const candidateSource of [literal, compact]) {
       if (/<[a-zA-Z]/.test(candidateSource)) {
-        scanEmbeddedHtml(candidateSource, 0)
+        scanEmbeddedHtml(candidateSource, srcdocDepth)
       }
       for (const match of candidateSource.matchAll(embeddedHtmlAttrRegex)) {
         const attrName = match[1].toLowerCase()
@@ -1694,7 +1751,10 @@ function extractJsExternalUrls(content: string): string[] {
           scanEmbeddedCss(decodedAttr)
         } else if (attrName === 'srcdoc') {
           urls.push(...extractHttpUrls(decodedAttr, true))
-          if (/<[a-zA-Z]/.test(decodedAttr)) scanEmbeddedHtml(decodedAttr, 1)
+          if (/<[a-zA-Z]/.test(decodedAttr)) {
+            if (srcdocDepth >= 4) urls.push('https://srcdoc-depth-exceeded.invalid/')
+            else scanEmbeddedHtml(decodedAttr, srcdocDepth + 1)
+          }
         } else if (attrName === 'srcset' || attrName === 'imagesrcset') {
           for (const u of parseSrcsetUrls(decodedAttr)) {
             pushEmbeddedTarget(u)
@@ -2034,8 +2094,58 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       })
     }
     let body: string | undefined
-    // <script> 只要未在 foreign content 中自閉合即需讀取內文；其餘 RCDATA/RAWTEXT 標籤僅在 HTML 模式消耗原始正文。
-    if ((tag === 'script' && !isForeignSelfClosing) || (!currentlyForeign && RAW_HTML_TEXT_TAGS.has(tag))) {
+    // <script> 只要未在 foreign content 中自閉合即需讀取內文；HTML 模式 <script> 須依 HTML5 §13.2.5.17-30 追蹤 escaped/double-escaped 狀態。
+    if (!currentlyForeign && tag === 'script') {
+      let scriptState: 'data' | 'escaped' | 'double-escaped' = 'data'
+      let p = pos
+      const matchesScriptTag = (start: number): boolean =>
+        content.slice(start, start + 6).toLowerCase() === 'script' &&
+        start + 6 < len &&
+        /[\t\n\f\r />]/.test(content[start + 6])
+      while (p < len) {
+        if (scriptState === 'data') {
+          if (content.startsWith('<!--', p)) {
+            scriptState = 'escaped'
+            p += 4
+            continue
+          }
+          if (content[p] === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
+            body = content.slice(pos, p)
+            const gt = content.indexOf('>', p + 8)
+            pos = gt === -1 ? len : gt + 1
+            break
+          }
+          p++
+          continue
+        }
+        if (content.startsWith('-->', p)) {
+          scriptState = 'data'
+          p += 3
+          continue
+        }
+        if (content[p] === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
+          if (scriptState === 'double-escaped') {
+            scriptState = 'escaped'
+            p += 8
+            continue
+          }
+          body = content.slice(pos, p)
+          const gt = content.indexOf('>', p + 8)
+          pos = gt === -1 ? len : gt + 1
+          break
+        }
+        if (scriptState === 'escaped' && content[p] === '<' && matchesScriptTag(p + 1)) {
+          scriptState = 'double-escaped'
+          p += 7
+          continue
+        }
+        p++
+      }
+      if (body === undefined) {
+        body = content.slice(pos)
+        pos = len
+      }
+    } else if ((tag === 'script' && !isForeignSelfClosing) || (!currentlyForeign && RAW_HTML_TEXT_TAGS.has(tag))) {
       const rest = content.slice(pos)
       const closePattern = new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])[^>]*>`, 'i')
       const closeMatch = closePattern.exec(rest)

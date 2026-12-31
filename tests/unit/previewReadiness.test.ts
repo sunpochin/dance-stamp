@@ -643,6 +643,22 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'const s = \'<meta http-equiv="refresh" content="0,url=//evil.example/">\';',
     'const s = \'<iframe srcdoc="&lt;script&gt;fetch(&apos;&#47;&#47;evil.example/x&apos;)&lt;/script&gt;"></iframe>\';',
     'const s = \'<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;script&amp;gt;fetch(&amp;apos;&amp;#47;&amp;#47;evil.example/x&amp;apos;)&amp;lt;/script&amp;gt;&quot;&gt;&lt;/iframe&gt;"></iframe>\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=&quot;//evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=&apos;//evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0;&quot;//evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0.5.9;url=//evil.example/">\';',
+    'const s = \'<iframe srcdoc="&lt;meta http-equiv=&quot;refresh&quot; content=&quot;0;url=&amp;quot;//evil.example/&quot;&gt;"></iframe>\';',
+    'class C { x\n*foo() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { x\n*catch() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { static x\n*foo() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { [k]\n*foo() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { "x"\n*foo() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { #x\n*foo() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { x = 1\n* 2; y() { const yield = 10; const z = yield / 2; fetch("\\x68ttps://example.net/x"); const w = 4 / 2; } }',
+    'class C { x = 1\n* 2\ny() { const yield = 10; const z = yield / 2; fetch("\\x68ttps://example.net/x"); const w = 4 / 2; } }',
+    'const s = \'<script><!--<script></script>\\nfetch("\\\\x2f\\\\x2fevil.example/x")--></script>\';',
+    'const s = \'<script>const x = "<!--<script></script>";fetch("\\\\x2f\\\\x2fevil.example/x")--></script>\';',
+    'const s = \'<iframe srcdoc="&lt;script&gt;&lt;!--&lt;script&gt;&lt;/script&gt;&#10;fetch(&apos;\\\\x2f\\\\x2fevil.example/x&apos;)--&gt;&lt;/script&gt;"></iframe>\';',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
