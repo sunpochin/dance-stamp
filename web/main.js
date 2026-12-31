@@ -149,7 +149,6 @@ const gestureRemote = createGestureRemoteController({
     }
   },
 });
-
 function clearAutoSyncUndo(resetStatus = false) {
   lastAutoSyncUndo = null;
   $('auto-sync-undo').hidden = true;
