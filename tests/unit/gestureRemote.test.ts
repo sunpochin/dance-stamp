@@ -658,7 +658,12 @@ describe('手勢遙控相機隱私與資源釋放', () => {
     expect(stopIdx).toBeGreaterThan(startIdx);
     expect(fnIdx).toBeGreaterThan(stopIdx);
     expect(endIdx).toBeGreaterThan(fnIdx);
-    const clearWatchSrc = source.slice(startIdx, source.indexOf('function applyPracticeSettings()'));
+    const clearWatchEnd = source.indexOf('function ', startIdx + 1);
+    const applyIdx = source.indexOf('function applyPracticeSettings()', stopIdx);
+    expect(clearWatchEnd).toBeGreaterThan(startIdx);
+    expect(applyIdx).toBeGreaterThan(stopIdx);
+    // 分別擷取 clearPracticeWatch 與 stopPractice，避免合併進 #320／#303 後誤把中間無關的 recall／beatGuide 函式一起帶進 VM 沙盒。
+    const clearWatchSrc = `${source.slice(startIdx, clearWatchEnd)}\n${source.slice(stopIdx, applyIdx)}`;
     const toggleSrc = source.slice(fnIdx, endIdx);
 
     let lastStatus = '';
@@ -687,7 +692,11 @@ describe('手勢遙控相機隱私與資源釋放', () => {
       practicePlaybackSession: number,
       referenceDurationMs: number,
       storageUnconfirmed: () => boolean,
-      $: () => { textContent: string },
+      $: () => { textContent: string, checked?: boolean },
+      recallState: null,
+      setRecallPeek: (state: null, _peek: boolean) => null,
+      stopBeatGuide: (_options?: { close?: boolean }) => void,
+      renderRecallMask: () => void,
       updateStopControl: () => void,
       applyPracticeSettings: () => void,
       status: (msg: string) => void,
@@ -708,7 +717,12 @@ describe('手勢遙控相機隱私與資源釋放', () => {
       practicePlaybackSession: 0,
       referenceDurationMs: 10000,
       storageUnconfirmed: () => false,
-      $: () => ({ textContent: '' }),
+      $: () => ({ textContent: '', checked: false }),
+      // 補齊 main.js 合併 #320 盲練遮罩與 #303 拍點引導後在 stopPractice() 新增的協作函式 stub，保留原有全部斷言。
+      recallState: null,
+      setRecallPeek: () => null,
+      stopBeatGuide: () => {},
+      renderRecallMask: () => {},
       updateStopControl: () => {},
       applyPracticeSettings: () => {},
       status: (msg: string) => { lastStatus = msg; },

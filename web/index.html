@@ -41,8 +41,21 @@
         <!-- 選片文案不限定儲存位置；明列容器副檔名以相容系統選檔，實際能否播放仍由解碼驗證。 -->
         <button type="button" id="select-video" class="primary">選擇影片（MOV／MP4 等）</button><input id="reference-file" type="file" aria-label="選擇示範影片" accept=".mov,.mp4,.m4v,.webm,.mkv,video/*" hidden>
         <p id="reference-file-hint" class="hint">支援 MOV／MP4 等；選片不會自動上傳。</p></details>
-        <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
-        <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
+        <div id="reference-stage" class="reference-stage" tabindex="-1">
+          <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
+          <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
+          <div id="reference-recall-curtain" class="recall-curtain recall-curtain-video" hidden>
+            <button type="button" id="reference-recall-reveal" class="recall-curtain-button" aria-label="盲練遮罩開啟中，點按或按空白鍵揭開畫面">
+              <span id="reference-recall-cue" class="recall-cue">聽音樂</span>
+              <span id="reference-recall-sub" class="recall-sub">盲練抽考中</span>
+              <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
+            </button>
+          </div>
+          <div id="recall-fs-bar" class="recall-fs-bar">
+            <button type="button" id="recall-fs-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+            <button type="button" id="recall-fs-exit">離開全螢幕盲練</button>
+          </div>
+        </div>
         <div class="follow-tools"><button type="button" id="reference-follow" disabled>框選老師並自動跟隨</button>
           <label class="check-label"><input type="checkbox" id="reference-follow-enabled" disabled>啟用老師跟隨裁切</label><button type="button" id="reference-follow-clear" disabled>清除老師選框</button>
           <p id="reference-follow-status" class="hint" role="status">尚未框選，使用完整畫面。</p></div>
@@ -128,6 +141,11 @@
     <!-- 起點只在兩側定位尺設定；保留原欄位供同一配方與暫藏工具使用，避免兩份輸入互相矛盾。 -->
     <label data-deferred>練習影片起點（秒）<input id="offset" type="number" value="0" step="0.01"></label>
     <p class="hint">起點用上方兩側影片的「設為起點」設定；下方按鈕只做細微對齊。只輸出兩段都有畫面的區間。</p>
+    <div class="actions" id="auto-sync-actions">
+      <button type="button" id="auto-sync" disabled>依音軌自動對齊起點</button>
+      <button type="button" id="auto-sync-undo" hidden disabled>還原原起點</button>
+    </div>
+    <p id="auto-sync-status" class="hint" role="status"></p>
     <fieldset id="offset-controls" class="actions"><legend>對齊微調</legend><button type="button" data-offset="-50">−50 毫秒</button><button type="button" data-offset="-10">−10 毫秒</button><button type="button" data-offset="10">＋10 毫秒</button><button type="button" data-offset="50">＋50 毫秒</button></fieldset>
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
@@ -234,7 +252,7 @@
     <p id="output-status" role="status"></p>
     <progress id="progress" max="1" value="0" aria-label="合成進度"></progress>
     <!-- 未完成原片另給連結，失敗時才不會撤銷舊自拍與 VS 的下載。 -->
-    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" data-deferred disabled>系統分享 VS</button></div>
+    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" hidden disabled>系統分享 VS</button></div>
     <!-- biome-ignore lint/a11y/useMediaCaption: 輸出沿用本機影片，本版未生成字幕，不以空字幕冒充可用字幕。 -->
     <video id="output" aria-label="已合成的比較影片播放器" controls playsinline hidden></video>
     <p class="hint">合成約需播放一次片段，請保持前景。下載後離開本站重新播放，核對畫面、聲音與鏡像。取消不會刪除原片。</p>
@@ -257,6 +275,10 @@
     <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
   </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
+  <div class="beat-guide-bar" data-deferred>
+    <label class="beat-guide-toggle"><input id="beat-guide" type="checkbox" switch aria-describedby="beat-guide-status">疊加微弱拍點引導</label>
+    <p id="beat-guide-status" class="hint" role="status">預設關閉。依已保存的 BPM 與第一拍於練習播放時發出輕量拍點（不混入錄影與匯出音軌）。</p>
+  </div>
   <fieldset id="practice" data-deferred disabled><legend>練習與時間筆記</legend>
     <label>影片標題<input id="video-title" maxlength="500"></label><button type="button" id="save-title">儲存標題</button>
     <div class="settings"><label>課程老師<input id="video-teacher" maxlength="200"></label><label>課程舞風<input id="video-style" maxlength="200"></label><label>課程日期<input id="video-date" type="date"></label></div><p class="hint">「儲存標題」也會保存老師、舞風與日期；日期由你填寫，不以檔案時間猜測。</p>
@@ -269,7 +291,29 @@
       <p id="beat-status" class="hint" role="status">未設定拍點。</p>
       <p class="hint">拍數倒數依上方錄影速度放慢，老師停在 A 等倒數完成；不會自動移動 A 或改原片。錄影前請先保存或取消編輯。</p>
     </details>
-    <canvas id="practice-canvas" width="960" height="540" hidden aria-label="鏡像練習畫面"></canvas>
+    <fieldset id="recall-controls" class="recall-controls">
+      <legend>盲練遮罩（記憶抽考）</legend>
+      <div class="actions recall-modes">
+        <button type="button" data-recall-mode="off" aria-pressed="true">關閉</button>
+        <button type="button" data-recall-mode="alternate" aria-pressed="false">輪替抽考</button>
+        <button type="button" data-recall-mode="half-eight" aria-pressed="false">後半八拍遮罩</button>
+        <button type="button" data-recall-mode="audio-only" aria-pressed="false">全遮純聽音樂</button>
+        <button type="button" id="recall-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+        <button type="button" id="recall-fullscreen" hidden>全螢幕盲練（含遮罩）</button>
+      </div>
+      <p id="recall-status" class="hint" role="status" aria-live="polite" aria-atomic="true">盲練遮罩已關閉。</p>
+      <p class="hint">僅在練習播放時遮住示範畫面並保留原音訊，不計算分數或評價；暫停、點擊畫面或按空白鍵會立即揭開。錄影與匯出 VS 期間會自動停用。</p>
+    </fieldset>
+    <div class="practice-stage">
+      <canvas id="practice-canvas" width="960" height="540" hidden aria-label="鏡像練習畫面"></canvas>
+      <div id="practice-recall-curtain" class="recall-curtain recall-curtain-canvas" hidden>
+        <button type="button" id="practice-recall-reveal" class="recall-curtain-button" aria-label="盲練遮罩開啟中，點按或按空白鍵揭開鏡像畫面">
+          <span id="practice-recall-cue" class="recall-cue">聽音樂</span>
+          <span id="practice-recall-sub" class="recall-sub">盲練抽考中</span>
+          <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
+        </button>
+      </div>
+    </div>
     <div class="actions"><button type="button" id="set-a">當下設為 A</button><button type="button" id="set-b">當下設為 B</button><button type="button" id="loop">開始 A–B 循環</button><button type="button" id="mark">標記當下時間</button></div>
     <p id="loop-status" class="hint">A–B 使用上方片段起訖；練習不限制影片長度，錄影最多 60 秒。</p>
     <section id="gesture-remote-panel" class="gesture-remote" aria-labelledby="gesture-remote-title" aria-describedby="gesture-remote-privacy">
