@@ -1,7 +1,7 @@
 /* 檔案用途：驗證新移植的 Git 安全邊界。所在層：工具測試。主要關聯：stagedSafety.ts、.githooks/pre-push。 */
 import { describe, expect, test } from 'bun:test'
 import { containsSecret, protectedPath } from '../../scripts/stagedSafety'
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pinnedSkillAlias, publicProblems } from '../../scripts/publicSafety'
@@ -117,5 +117,134 @@ test('真正 harness 區分 AWM 與其他來源漂移，並保留失敗護欄', 
     expect(entry.exitCode).toBe(1)
   } finally {
     rmSync(fixture, { recursive: true, force: true })
+  }
+})
+
+// 清除外層 repo 的 Git 環境變數（特別在 pre-commit hook 內執行時），避免隔離測試誤改主 repo。
+function isolatedGitEnv(root: string): Record<string, string | undefined> {
+  const localEnv = Bun.spawnSync(['git', 'rev-parse', '--local-env-vars'], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
+  expect(localEnv.exitCode).toBe(0)
+  const env: Record<string, string | undefined> = { ...process.env }
+  for (const name of localEnv.stdout.toString().trim().split('\n')) {
+    if (name) delete env[name]
+  }
+  return env
+}
+
+test('真正 check-staged 拒絕受保護分支、detached HEAD、敏感檔、憑證與部分暫存，並保全未暫存修改', () => {
+  const root = resolve(import.meta.dir, '../..')
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'dance-stamp-staged-')))
+  const env = isolatedGitEnv(root)
+  const git = (args: string[]) => Bun.spawnSync(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: fixture, env, stdout: 'pipe', stderr: 'pipe' })
+  const run = () => Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/check-staged.ts'], { cwd: fixture, env, stdout: 'pipe', stderr: 'pipe' })
+  try {
+    mkdirSync(join(fixture, 'scripts'), { recursive: true })
+    for (const file of ['scripts/check-staged.ts', 'scripts/stagedSafety.ts']) {
+      copyFileSync(join(root, file), join(fixture, file))
+    }
+    writeFileSync(join(fixture, 'notes.md'), 'initial\n')
+    expect(git(['init', '--quiet', '-b', 'chore/trial']).exitCode).toBe(0)
+    expect(git(['add', '--all']).exitCode).toBe(0)
+    expect(git(['commit', '--quiet', '--no-verify', '-m', 'init']).exitCode).toBe(0)
+
+    // 乾淨任務分支且無部分暫存應放行。
+    writeFileSync(join(fixture, 'notes.md'), 'clean update\n')
+    expect(git(['add', 'notes.md']).exitCode).toBe(0)
+    expect(run().exitCode).toBe(0)
+
+    // 故意製造 tracked 部分暫存：必須阻擋且磁碟上的未暫存內容不可遺失。
+    writeFileSync(join(fixture, 'notes.md'), 'clean update\nunstaged work\n')
+    const partial = run()
+    expect(partial.exitCode).not.toBe(0)
+    expect(partial.stderr.toString()).toContain('請完整暫存本任務變更再提交')
+    expect(readFileSync(join(fixture, 'notes.md'), 'utf8')).toBe('clean update\nunstaged work\n')
+
+    // 復原為完整暫存後，改驗證受保護檔名拒絕。
+    expect(git(['add', 'notes.md']).exitCode).toBe(0)
+    writeFileSync(join(fixture, '.env.local'), 'FLAG=1\n')
+    expect(git(['add', '.env.local']).exitCode).toBe(0)
+    const protectedRes = run()
+    expect(protectedRes.exitCode).not.toBe(0)
+    expect(protectedRes.stderr.toString()).toContain('受保護檔案不可提交：.env.local')
+    expect(git(['rm', '--cached', '--quiet', '.env.local']).exitCode).toBe(0)
+    unlinkSync(join(fixture, '.env.local'))
+
+    // 拼接假憑證格式，確認阻擋且錯誤訊息不回印秘密原文。
+    const fakeSecret = 'AKIA' + 'A'.repeat(16)
+    writeFileSync(join(fixture, 'sample.md'), `token=${fakeSecret}\n`)
+    expect(git(['add', 'sample.md']).exitCode).toBe(0)
+    const secretRes = run()
+    expect(secretRes.exitCode).not.toBe(0)
+    expect(secretRes.stderr.toString()).toContain('疑似憑證不可提交：sample.md')
+    expect(secretRes.stderr.toString()).not.toContain(fakeSecret)
+    expect(git(['rm', '--cached', '--quiet', 'sample.md']).exitCode).toBe(0)
+    unlinkSync(join(fixture, 'sample.md'))
+
+    // detached HEAD 與 main 分支皆須拒絕提交。
+    expect(git(['checkout', '--detach', '--quiet']).exitCode).toBe(0)
+    const detached = run()
+    expect(detached.exitCode).not.toBe(0)
+    expect(detached.stderr.toString()).toContain('不能提交到 main/staging 或 detached HEAD')
+
+    expect(git(['checkout', '-B', 'main', '--quiet']).exitCode).toBe(0)
+    const onMain = run()
+    expect(onMain.exitCode).not.toBe(0)
+    expect(onMain.stderr.toString()).toContain('不能提交到 main/staging 或 detached HEAD')
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+})
+
+test('真正 check-public 拒絕斷裂與逃出 repo 之 symlink，且憑證阻擋不回印秘密原文', () => {
+  const root = resolve(import.meta.dir, '../..')
+  // realpathSync 避免 macOS /var → /private/var 差異造成合法 repo 內 symlink 被誤判逃逸。
+  const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'dance-stamp-public-')))
+  const fixture = join(sandbox, 'repo')
+  const outsideFile = join(sandbox, 'outside.txt')
+  const env = isolatedGitEnv(root)
+  const git = (args: string[]) => Bun.spawnSync(['git', ...args], { cwd: fixture, env, stdout: 'pipe', stderr: 'pipe' })
+  const run = () => Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/check-public.ts'], { cwd: fixture, env, stdout: 'pipe', stderr: 'pipe' })
+  try {
+    mkdirSync(join(fixture, 'scripts'), { recursive: true })
+    mkdirSync(join(fixture, 'skills/local'), { recursive: true })
+    mkdirSync(join(fixture, '.agents/skills'), { recursive: true })
+    mkdirSync(join(fixture, 'docs'), { recursive: true })
+    for (const file of ['scripts/check-public.ts', 'scripts/publicSafety.ts', 'scripts/stagedSafety.ts']) {
+      copyFileSync(join(root, file), join(fixture, file))
+    }
+    writeFileSync(join(fixture, 'README.md'), 'synthetic ok\n')
+    writeFileSync(join(fixture, 'skills/local/SKILL.md'), 'synthetic skill\n')
+    symlinkSync('../../skills/local', join(fixture, '.agents/skills/local'))
+    writeFileSync(outsideFile, 'outside repo content\n')
+
+    expect(git(['init', '--quiet']).exitCode).toBe(0)
+    expect(git(['add', '--all']).exitCode).toBe(0)
+    expect(run().exitCode).toBe(0)
+
+    symlinkSync('./missing.md', join(fixture, 'docs/broken.md'))
+    expect(git(['add', 'docs/broken.md']).exitCode).toBe(0)
+    const broken = run()
+    expect(broken.exitCode).toBe(1)
+    expect(broken.stderr.toString()).toContain('docs/broken.md: broken-symlink')
+    expect(git(['rm', '--cached', '--quiet', 'docs/broken.md']).exitCode).toBe(0)
+    unlinkSync(join(fixture, 'docs/broken.md'))
+
+    symlinkSync('../../outside.txt', join(fixture, 'docs/escape.md'))
+    expect(git(['add', 'docs/escape.md']).exitCode).toBe(0)
+    const escape = run()
+    expect(escape.exitCode).toBe(1)
+    expect(escape.stderr.toString()).toContain('docs/escape.md: unsafe-symlink')
+    expect(git(['rm', '--cached', '--quiet', 'docs/escape.md']).exitCode).toBe(0)
+    unlinkSync(join(fixture, 'docs/escape.md'))
+
+    const fakeSecret = 'AKIA' + 'B'.repeat(16)
+    writeFileSync(join(fixture, 'docs/leak.md'), `secret=${fakeSecret}\n`)
+    expect(git(['add', 'docs/leak.md']).exitCode).toBe(0)
+    const leak = run()
+    expect(leak.exitCode).toBe(1)
+    expect(leak.stderr.toString()).toContain('docs/leak.md: credential-pattern')
+    expect(leak.stderr.toString()).not.toContain(fakeSecret)
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true })
   }
 })
