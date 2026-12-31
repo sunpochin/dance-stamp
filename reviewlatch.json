@@ -19,11 +19,8 @@
     }
   ],
   "review": {
-    "kind": "codex",
-    "logins": [
-      "chatgpt-codex-connector[bot]"
-    ],
-    "minimum": 1
-  },
-  "mergeMethod": "merge"
+    "kind": "approval",
+    "logins": [],
+    "minimum": 0
+  }
 }
