@@ -270,6 +270,30 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.some(err => err.includes('外部資源'))).toBe(true)
   }
   expect(auditExternalUrls('index.html', '<img srcset="data:image/png;base64,iVBORw0KGgo= 1x">', ["'self'"], knownWithIndex).errors).toEqual([])
+  expect(auditExternalUrls('index.html', '<img srcset="data:image/png, //evil.example/a.png 2x">', ["'self'"], knownWithIndex).errors.some(err => err.includes('外部資源'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<img srcset="data:, //evil.example/a.png 2x">', ["'self'"], knownWithIndex).errors.some(err => err.includes('外部資源'))).toBe(true)
+
+  for (const html of [
+    '<script src="&#104;ttps://LOCAL.INVALID/main.js"></script>',
+    '<script src="https:\\\\local.invalid/main.js"></script>',
+    '<script src="&#x01;//local.invalid/main.js"></script>',
+    '<img alt=it\'s src="//evil.example/a.png">',
+    '<img src="a.png" alt=x\' ><script src="//evil.example/y.js"></script><p>\'</p>',
+    '<div style="background:url(&#x2f;&#x2f;evil.example/p.png)"></div>',
+    '<div style="background:url(https&#58;//evil.example/p.png)"></div>',
+    '<meta title=">" http-equiv="refresh" content="0;url=//evil.example/">',
+    '<meta http-equiv="&#114;efresh" content="0;url=//evil.example/">',
+  ]) {
+    expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
+  }
+  expect(auditExternalUrls('index.html', '<script data-x=a\'>alert(1)</script><p>\'</p>', ["'self'"], knownWithIndex).errors.some(err => err.includes('內嵌 script'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<a href="&#104;ttps://local.invalid/anything">x</a>', ["'self'"], knownWithIndex).errors.some(err => err.includes('未核准外部連結'))).toBe(true)
+  let nestedSrcdoc = '<img src="a.png">'
+  for (let i = 0; i < 5; i++) {
+    const escaped = nestedSrcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    nestedSrcdoc = `<iframe srcdoc="${escaped}"></iframe>`
+  }
+  expect(auditExternalUrls('index.html', nestedSrcdoc, ["'self'"], knownWithIndex).errors.some(err => err.includes('巢狀層數超過上限'))).toBe(true)
 
   expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-wasm.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)

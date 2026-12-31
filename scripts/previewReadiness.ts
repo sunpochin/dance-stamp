@@ -368,14 +368,97 @@ function decodeHtmlEntities(value: string): string {
   })
 }
 
-function parseHtmlAttributes(attrs: string): Map<string, string> {
-  const map = new Map<string, string>()
-  // 使用固定正則解析完整屬性名稱，避免 \bsrc 誤抓 data-src，並符合 HTML 首個同名屬性生效規範。
-  for (const match of attrs.matchAll(/([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) {
-    const key = match[1].toLowerCase()
-    if (!map.has(key)) map.set(key, decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? ''))
+function trimControlAndSpace(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) <= 0x20) start++
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--
+  return value.slice(start, end)
+}
+
+interface ScannedHtmlTag {
+  tag: string
+  attrs: Map<string, string>
+  body?: string
+}
+
+function scanHtmlTags(content: string): ScannedHtmlTag[] {
+  const tags: ScannedHtmlTag[] = []
+  let i = 0
+  const len = content.length
+  while (i < len) {
+    const lt = content.indexOf('<', i)
+    if (lt === -1) break
+    if (content.startsWith('<!--', lt)) {
+      const endComment = content.indexOf('-->', lt + 4)
+      i = endComment === -1 ? len : endComment + 3
+      continue
+    }
+    const nameMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>])/.exec(content.slice(lt + 1))
+    if (!nameMatch) {
+      i = lt + 1
+      continue
+    }
+    const tag = nameMatch[1].toLowerCase()
+    const attrs = new Map<string, string>()
+    let pos = lt + 1 + nameMatch[1].length
+    let selfClosing = false
+    // 採狀態機解析屬性（雙引號、單引號、無引號各自獨立），避免無引號值中的 `'`/`"` 或引號內的 `>` 截斷後續標籤。
+    while (pos < len) {
+      while (pos < len && /\s/.test(content[pos])) pos++
+      if (pos >= len) break
+      if (content[pos] === '>') {
+        pos++
+        break
+      }
+      if (content[pos] === '/' && content[pos + 1] === '>') {
+        selfClosing = true
+        pos += 2
+        break
+      }
+      const attrStart = pos
+      while (pos < len && !/[\s=/>]/.test(content[pos])) pos++
+      const rawName = content.slice(attrStart, pos)
+      if (!rawName) {
+        pos++
+        continue
+      }
+      const key = rawName.toLowerCase()
+      while (pos < len && /\s/.test(content[pos])) pos++
+      let rawVal = ''
+      if (pos < len && content[pos] === '=') {
+        pos++
+        while (pos < len && /\s/.test(content[pos])) pos++
+        if (pos < len && (content[pos] === '"' || content[pos] === "'")) {
+          const quote = content[pos++]
+          const valStart = pos
+          while (pos < len && content[pos] !== quote) pos++
+          rawVal = content.slice(valStart, pos)
+          if (pos < len && content[pos] === quote) pos++
+        } else {
+          const valStart = pos
+          while (pos < len && !/[\s>]/.test(content[pos])) pos++
+          rawVal = content.slice(valStart, pos)
+        }
+      }
+      if (!attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal))
+    }
+    let body: string | undefined
+    if (tag === 'script' && !selfClosing) {
+      const rest = content.slice(pos)
+      const closeMatch = /<\/script\b[^>]*>/i.exec(rest)
+      if (closeMatch) {
+        body = rest.slice(0, closeMatch.index)
+        pos += closeMatch.index + closeMatch[0].length
+      } else {
+        body = rest
+        pos = len
+      }
+    }
+    tags.push({ tag, attrs, body })
+    i = pos
   }
-  return map
+  return tags
 }
 
 function parseSrcsetUrls(rawSrcset: string): string[] {
@@ -388,8 +471,8 @@ function parseSrcsetUrls(rawSrcset: string): string[] {
     const start = i
     while (i < len && !/\s/.test(rawSrcset[i])) i++
     let url = rawSrcset.slice(start, i)
-    // 依 HTML srcset 規範，非 data: URI 尾端逗號為候選分隔符，避免把 data:image/...;base64,xxx 誤切成兩段。
-    if (url.endsWith(',') && !/^data:[^,]*,$/i.test(url)) {
+    // 依 HTML srcset 規範，候選 URL 尾端的逗號永遠是候選分隔符，需移除並立即進入下一個候選。
+    if (url.endsWith(',')) {
       url = url.replace(/,+$/, '')
       if (url) urls.push(url)
       continue
@@ -410,13 +493,13 @@ const HTML_URL_ATTRS = ['src', 'href', 'xlink:href', 'poster', 'data', 'action',
 const LOCAL_RESOURCE_TAGS = new Set(['link', 'img', 'iframe', 'source', 'video', 'audio', 'embed', 'object', 'track', 'script'])
 
 function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassification {
-  const target = rawTarget.trim()
+  const target = trimControlAndSpace(rawTarget)
   const schemeTarget = target.replace(/[\t\n\r]+/g, '')
   if (!schemeTarget || schemeTarget.startsWith('#') || /^(?:data|blob|mailto|tel|javascript):/i.test(schemeTarget)) {
     return { kind: 'ignored' }
   }
-  // 任何 //、\\、/\、\/ 網路路徑都屬外部來源，不可因主機恰巧為合成基準 local.invalid 而冒充本機檔案。
-  if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(schemeTarget)) {
+  // 任何網路路徑前綴（//、\\、/\、\/）或非忽略之明確 scheme 都屬外部來源，不可因主機恰為合成基準 local.invalid 而冒充本機檔案。
+  if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(schemeTarget) || /^[a-z][a-z\d+.-]*:/i.test(schemeTarget)) {
     try {
       const resolved = new URL(schemeTarget, 'https://local.invalid/')
       const origin = resolved.origin === 'null' || resolved.origin === 'https://local.invalid' ? null : resolved.origin
@@ -434,9 +517,6 @@ function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassifi
     const pathname = resolved.pathname.replace(/^\/+/, '')
     return { kind: 'local', path: pathname || 'index.html' }
   } catch {
-    if (/^(?:[a-z][a-z\d+.-]*:)?(?:\/\/|\\\\|\/\\|\\\/)/i.test(schemeTarget)) {
-      return { kind: 'external', origin: null }
-    }
     return { kind: 'ignored' }
   }
 }
@@ -450,15 +530,14 @@ function auditHtmlContent(
   errors: string[],
   warnings: string[],
 ): void {
-  if (/<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(content)) errors.push(`${file}: 不可包含 meta refresh 轉址`)
-  // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
-  for (const match of content.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/gi)) {
-    if (match[2].trim().length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
-  }
-  // 採引號感知屬性掃描（含自閉合標籤與 SVG script），避免屬性值內的 `>` 截斷後續屬性檢查。
-  for (const match of content.matchAll(/<([a-zA-Z][a-zA-Z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g)) {
-    const tag = match[1].toLowerCase()
-    const attrs = parseHtmlAttributes(match[2])
+  for (const { tag, attrs, body } of scanHtmlTags(content)) {
+    if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
+      errors.push(`${file}: 不可包含 meta refresh 轉址`)
+    }
+    // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
+    if (tag === 'script' && body && body.trim().length > 0) {
+      errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
+    }
     const entries: Array<{ attr: string; target: string }> = []
     for (const attr of HTML_URL_ATTRS) {
       const value = attrs.get(attr)
@@ -503,9 +582,22 @@ function auditHtmlContent(
         )
       }
     }
+    const style = attrs.get('style')
+    if (style) {
+      for (const url of extractHttpUrls(style)) {
+        const origin = originOf(url)
+        if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
+          errors.push(`${file}: 包含未核准外部網址：${url}`)
+        }
+      }
+      for (const match of style.matchAll(/url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
+        errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1]}`)
+      }
+    }
     const srcdoc = attrs.get('srcdoc')
-    if (srcdoc && depth < 4) {
-      auditHtmlContent(file, srcdoc, connectSrc, knownFiles, depth + 1, errors, warnings)
+    if (srcdoc) {
+      if (depth >= 4) errors.push(`${file}: <iframe> srcdoc 巢狀層數超過上限`)
+      else auditHtmlContent(file, srcdoc, connectSrc, knownFiles, depth + 1, errors, warnings)
     }
   }
   // 額外掃描整份 HTML 所有 http(s)/ws(s) 與 CSS url(//...)，防堵未加引號屬性、inline style 或 srcset 夾帶外部請求。
