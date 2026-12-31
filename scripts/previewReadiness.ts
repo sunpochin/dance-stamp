@@ -672,7 +672,6 @@ function extractJsStringLiterals(content: string): string[] {
     const nc = content[nextPos]
     if (nc === '+' && content[nextPos + 1] === '+') return false
     if (nc === '-' && content[nextPos + 1] === '-') return false
-    if (nc === '<' && content.startsWith('<!--', nextPos)) return false
     if (nc === '!' && content[nextPos + 1] !== '=') return false
     if ('&|^?:.*%/<>=-+([`'.includes(nc) || nc === '!') return true
     const nextWord = readJsIdentifier(content, nextPos)?.word
@@ -1169,6 +1168,14 @@ function extractJsStringLiterals(content: string): string[] {
       arrowIsAsync = false
       pendingCatchParam = false
 
+      const nextTokAfterIdent = content[skipJsWsAndComments(content, i)]
+      const isMethodNameToken =
+        prevToken !== 'dot' &&
+        !prevLabelAsi &&
+        (inClassHere || currentBraceKind() === 'expr') &&
+        nextTokAfterIdent === '(' &&
+        (Boolean(pendingAsyncHere?.isMethodCandidate) || pendingGeneratorByDepth.has(depth))
+
       if (prevToken === 'dot') {
         pendingMethodAsyncByDepth.delete(depth)
         pendingGeneratorByDepth.delete(depth)
@@ -1179,6 +1186,13 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (prevLabelAsi) {
         // `break label` / `continue label` 之標籤識別字後方遇到換行時仍須觸發 ASI。
         asiOnNewline = true
+        canStartRegex = false
+        lastToken = 'otherExprEnd'
+        afterExport = false
+        afterExportDefault = false
+      } else if (isMethodNameToken) {
+        // 類別或物件字面量中的保留字／關鍵字方法名（如 `async catch()`、`*class()`、`*function()`）須保留 async／generator 修飾狀態，不可進入關鍵字陳述式分支。
+        if (pendingAsyncHere?.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
         canStartRegex = false
         lastToken = 'otherExprEnd'
         afterExport = false
@@ -1615,10 +1629,11 @@ function extractJsExternalUrls(content: string): string[] {
   }
   const scanEmbeddedHtml = (htmlSource: string, depth: number): void => {
     for (const { tag, attrs, body } of scanHtmlTags(htmlSource)) {
+      if (tag === 'script' && body?.trim()) urls.push(...extractJsExternalUrls(body))
       if (tag === 'style' && body) scanEmbeddedCss(body)
       if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
         const refreshContent = attrs.get('content') ?? ''
-        const refreshMatch = /;\s*url\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))/i.exec(refreshContent)
+        const refreshMatch = /^\s*\d+(?:\.\d*)?\s*(?:[;,]|\s)\s*(?:url\s*=\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;]+))/i.exec(refreshContent)
         const refreshTarget = refreshMatch?.[1] ?? refreshMatch?.[2] ?? refreshMatch?.[3]
         if (refreshTarget) {
           pushEmbeddedTarget(refreshTarget)

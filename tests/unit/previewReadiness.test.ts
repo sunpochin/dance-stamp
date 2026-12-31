@@ -631,6 +631,18 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'const s = \'<iframe srcdoc="&lt;img src=&quot;//evil.example/a.png&quot;&gt;"></iframe>\';',
     'const s = \'<meta http-equiv="refresh" content="0;url=//evil.example/">\';',
     'const s = \'style="background:url(&#x2f;&#x2f;evil.example/p.png)"\';',
+    'class C { async catch() { await /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'class C { static async catch() { await /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'const o = { async catch() { await /`/; fetch(`\\x68ttps://example.net/x`); } };',
+    'function outer() { return { async function() { await /`/; fetch(`\\x68ttps://example.net/x`); } }; }',
+    'function outer() { return { *class() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }; }',
+    'function outer() { return { *function() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }; }',
+    'class C { *class() { yield /`/; fetch(`\\x68ttps://example.net/x`); } }',
+    'const s = \'<meta http-equiv="refresh" content="0;//evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0 url=//evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0,url=//evil.example/">\';',
+    'const s = \'<iframe srcdoc="&lt;script&gt;fetch(&apos;&#47;&#47;evil.example/x&apos;)&lt;/script&gt;"></iframe>\';',
+    'const s = \'<iframe srcdoc="&lt;iframe srcdoc=&quot;&amp;lt;script&amp;gt;fetch(&amp;apos;&amp;#47;&amp;#47;evil.example/x&amp;apos;)&amp;lt;/script&amp;gt;&quot;&gt;&lt;/iframe&gt;"></iframe>\';',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
