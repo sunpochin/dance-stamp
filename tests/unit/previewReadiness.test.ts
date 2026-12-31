@@ -327,6 +327,20 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<style>@import " //evil.example/a.css";</style>',
     '<div style="background:image-set(&#x27;//evil&period;example/p.png&#x27; 1x)"></div>',
     '<div style="background:url(&Backslash;&Backslash;evil.example/p.png)"></div>',
+    '<svg><foreignObject><svg><div></div></foreignObject><title><script>alert(1)</script></title></svg>',
+    '<svg><foreignObject><svg><div></div></foreignObject><style><script>alert(1)</script></style></svg>',
+    '<math><annotation-xml encoding="text/html"><svg><div></div></annotation-xml><style><script>alert(1)</script></style></math>',
+    '<svg><svg></svg><title><script>alert(1)</script></title></svg>',
+    '<svg><svg></svg><style><img src="&#x2f;&#x2f;evil.example/x.png"></style></svg>',
+    '<svg><foreignObject></svg></foreignObject><title><script>alert(1)</script></title></svg>',
+    '<math><annotation-xml encoding="text/html"></math></annotation-xml><style><script>alert(1)</script></style></math>',
+    '<math><mi><script/>alert(1)</script></mi></math>',
+    '<svg></p><script/>alert(1)</script></svg>',
+    '<svg></br><script/>alert(1)</script></svg>',
+    '<svg><style>a{background:url(&#x2f;&#x2f;evil.example/p.png)}</style></svg>',
+    '<svg><style>@import "&#x2f;&#x2f;evil.example/a.css";</style></svg>',
+    '<div style="background:url(//evil.example/p.png"></div>',
+    '<style>a{background:url(//evil.example/p.png</style>',
   ]) {
     expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
   }
@@ -336,9 +350,13 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'a{background:url(\\2f\\2f evil.example/p.png)}',
     'a{background:url("ht\\\ntps://evil.example/p.png")}',
     'a{background:image-set(" //evil.example/p.png" 1x)}',
+    'a{content:"x\\"";background:image-set(" //evil.example/p.png" 1x);}',
+    'a{content:"\\22/*";background:url("\\68 ttps://evil.example/p.png");} /* */',
+    'a{background:url(//evil.example/p.png',
   ]) {
     expect(auditExternalUrls('style.css', css, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
+  expect(auditExternalUrls('style.css', 'a::before{content:"Note: hello";}', ["'self'"]).errors).toEqual([])
   let nestedSrcdoc = '<img src="a.png">'
   for (let i = 0; i < 5; i++) {
     const escaped = nestedSrcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

@@ -417,6 +417,7 @@ interface ScannedHtmlTag {
   tag: string
   attrs: Map<string, string>
   body?: string
+  foreign?: boolean
 }
 
 const RAW_HTML_TEXT_TAGS = new Set(['script', 'style', 'title', 'textarea', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes'])
@@ -426,6 +427,7 @@ const HTML_FOREIGN_BREAKOUT_TAGS = new Set([
   'listing', 'menu', 'meta', 'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span',
   'strong', 'strike', 'sub', 'sup', 'table', 'tt', 'u', 'ul', 'var',
 ])
+const MATH_TEXT_INTEGRATION_TAGS = new Set(['mi', 'mo', 'mn', 'ms', 'mtext'])
 const TAG_NAME_STICKY = /([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>])/y
 
 function findHtmlCommentEnd(content: string, afterOpener: number): number {
@@ -440,9 +442,20 @@ function findHtmlCommentEnd(content: string, afterOpener: number): number {
 
 function scanHtmlTags(content: string): ScannedHtmlTag[] {
   const tags: ScannedHtmlTag[] = []
-  // 追蹤 <svg>/<math> 與 HTML integration point（foreignObject/desc/title/mtext/annotation-xml）堆疊，對齊 HTML5 foreign content 切換。
-  const foreignStack: Array<{ tag: string; ns: 'svg' | 'math'; htmlIntegration: boolean }> = []
-  const inForeignContent = () => foreignStack.length > 0 && !foreignStack[foreignStack.length - 1].htmlIntegration
+  // 追蹤 <svg>/<math> 與 HTML/MathML integration points（scope barriers）堆疊，對齊 HTML5 foreign content 切換。
+  const foreignStack: Array<{ tag: string; ns: 'svg' | 'math'; htmlIntegration: boolean; mathTextIntegration: boolean }> = []
+  const inForeignContent = () => {
+    if (foreignStack.length === 0) return false
+    const top = foreignStack[foreignStack.length - 1]
+    return !top.htmlIntegration && !top.mathTextIntegration
+  }
+  const popForeignToIntegrationPoint = () => {
+    while (foreignStack.length > 0) {
+      const top = foreignStack[foreignStack.length - 1]
+      if (top.htmlIntegration || top.mathTextIntegration) break
+      foreignStack.pop()
+    }
+  }
   let i = 0
   const len = content.length
   while (i < len) {
@@ -457,10 +470,16 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       const closeName = TAG_NAME_STICKY.exec(content)
       if (closeName) {
         const closeTag = closeName[1].toLowerCase()
-        for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
-          if (foreignStack[idx].tag === closeTag) {
-            foreignStack.length = idx
-            break
+        if (inForeignContent() && (closeTag === 'p' || closeTag === 'br')) {
+          popForeignToIntegrationPoint()
+        } else {
+          for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
+            if (foreignStack[idx].tag === closeTag) {
+              foreignStack.length = idx
+              break
+            }
+            // HTML5 foreign-content scope barrier：未達對應外層標籤前遇 integration point 不可越層彈出。
+            if (foreignStack[idx].htmlIntegration || foreignStack[idx].mathTextIntegration) break
           }
         }
       }
@@ -519,22 +538,29 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       if (!attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal))
     }
     if (inForeignContent() && (HTML_FOREIGN_BREAKOUT_TAGS.has(tag) || (tag === 'font' && (attrs.has('color') || attrs.has('face') || attrs.has('size'))))) {
-      foreignStack.length = 0
+      popForeignToIntegrationPoint()
     }
-    const currentlyForeign = inForeignContent()
+    const topBefore = foreignStack.length > 0 ? foreignStack[foreignStack.length - 1] : null
+    const inMathTextIntegration = Boolean(topBefore?.mathTextIntegration && (tag === 'mglyph' || tag === 'malignmark'))
+    const currentlyForeign = inForeignContent() || inMathTextIntegration
     const isForeignSelfClosing = selfClosing && currentlyForeign
     if (!selfClosing) {
-      if (!currentlyForeign && (tag === 'svg' || tag === 'math')) {
-        foreignStack.push({ tag, ns: tag, htmlIntegration: false })
+      if (tag === 'svg' || tag === 'math') {
+        foreignStack.push({ tag, ns: tag, htmlIntegration: false, mathTextIntegration: false })
       } else if (currentlyForeign) {
         const topNs = foreignStack[foreignStack.length - 1].ns
         const isSvgIntegration = topNs === 'svg' && (tag === 'foreignobject' || tag === 'desc' || tag === 'title')
-        const isMathIntegration =
+        const isMathHtmlIntegration =
           topNs === 'math' &&
-          (tag === 'mtext' ||
-            (tag === 'annotation-xml' && /^(?:text\/html|application\/xhtml\+xml)$/i.test(attrs.get('encoding')?.trim() ?? '')))
-        if (isSvgIntegration || isMathIntegration) {
-          foreignStack.push({ tag, ns: topNs, htmlIntegration: true })
+          tag === 'annotation-xml' &&
+          /^(?:text\/html|application\/xhtml\+xml)$/i.test(attrs.get('encoding')?.trim() ?? '')
+        const isMathText = topNs === 'math' && MATH_TEXT_INTEGRATION_TAGS.has(tag)
+        if (isSvgIntegration || isMathHtmlIntegration) {
+          foreignStack.push({ tag, ns: topNs, htmlIntegration: true, mathTextIntegration: false })
+        } else if (isMathText) {
+          foreignStack.push({ tag, ns: 'math', htmlIntegration: false, mathTextIntegration: true })
+        } else if (inMathTextIntegration) {
+          foreignStack.push({ tag, ns: 'math', htmlIntegration: false, mathTextIntegration: false })
         }
       }
     }
@@ -553,9 +579,9 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       }
     } else if (currentlyForeign && tag === 'style' && !isForeignSelfClosing) {
       const closeMatch = /<\/style(?=[\s/>])[^>]*>/i.exec(content.slice(pos))
-      body = closeMatch ? content.slice(pos, pos + closeMatch.index) : content.slice(pos)
+      body = decodeHtmlEntities(closeMatch ? content.slice(pos, pos + closeMatch.index) : content.slice(pos))
     }
-    tags.push({ tag, attrs, body })
+    tags.push({ tag, attrs, body, foreign: currentlyForeign })
     i = pos
   }
   return tags
@@ -621,57 +647,137 @@ function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassifi
   }
 }
 
-function scanCssWithoutComments(css: string): { stripped: string; quotedStrings: string[] } {
-  const parts: string[] = []
-  const quotedStrings: string[] = []
-  let i = 0
+function readCssQuotedString(css: string, openIdx: number): { rawInner: string; nextIndex: number } {
+  const quote = css[openIdx]
+  let i = openIdx + 1
   const len = css.length
   while (i < len) {
     const ch = css[i]
-    if (ch === '/' && css[i + 1] === '*') {
-      const end = css.indexOf('*/', i + 2)
-      parts.push(' ')
+    if (ch === '\\') {
+      // 保留反斜線跳脫（含 \r\n 行續接），避免 \" 或 \' 提前結束引號造成後續樣式失步。
+      if (css[i + 1] === '\r' && css[i + 2] === '\n') i += 3
+      else i += Math.min(2, len - i)
+      continue
+    }
+    if (ch === quote) {
+      return { rawInner: css.slice(openIdx + 1, i), nextIndex: i + 1 }
+    }
+    i++
+  }
+  return { rawInner: css.slice(openIdx + 1), nextIndex: len }
+}
+
+function tokenizeRawCss(rawCss: string): {
+  decodedCode: string
+  quotedStrings: string[]
+  urlTargets: string[]
+} {
+  const codeParts: string[] = []
+  const quotedStrings: string[] = []
+  const urlTargets: string[] = []
+  let identBuffer = ''
+  let i = 0
+  const len = rawCss.length
+
+  const skipWsAndComments = (pos: number): number => {
+    while (pos < len) {
+      if (/\s/.test(rawCss[pos])) {
+        pos++
+        continue
+      }
+      if (rawCss[pos] === '/' && rawCss[pos + 1] === '*') {
+        const end = rawCss.indexOf('*/', pos + 2)
+        pos = end === -1 ? len : end + 2
+        continue
+      }
+      break
+    }
+    return pos
+  }
+
+  // 先在原始 CSS 階段完成註解剝離、引號字串與 url() 切分，再各自解碼跳脫字元，防止 \22/* 偽造註解邊界。
+  while (i < len) {
+    const ch = rawCss[i]
+    if (ch === '/' && rawCss[i + 1] === '*') {
+      const end = rawCss.indexOf('*/', i + 2)
+      codeParts.push(' ')
+      identBuffer = ''
       i = end === -1 ? len : end + 2
       continue
     }
     if (ch === '"' || ch === "'") {
-      const quote = ch
-      const start = i + 1
-      i++
-      while (i < len && css[i] !== quote) i++
-      const value = css.slice(start, i)
-      quotedStrings.push(value)
-      parts.push(quote, value)
-      if (i < len && css[i] === quote) {
-        parts.push(quote)
-        i++
-      }
+      const { rawInner, nextIndex } = readCssQuotedString(rawCss, i)
+      const decoded = decodeCssEscapes(rawInner)
+      quotedStrings.push(decoded)
+      codeParts.push(' ', rawInner, ' ', decoded, ' ')
+      identBuffer = ''
+      i = nextIndex
       continue
     }
-    parts.push(ch)
+    if (ch === '(' && /(?:^|[^a-z0-9_-])url$/i.test(decodeCssEscapes(identBuffer))) {
+      codeParts.push('(')
+      identBuffer = ''
+      let pos = skipWsAndComments(i + 1)
+      if (pos < len && (rawCss[pos] === '"' || rawCss[pos] === "'")) {
+        const { rawInner, nextIndex } = readCssQuotedString(rawCss, pos)
+        const decoded = decodeCssEscapes(rawInner)
+        urlTargets.push(rawInner, decoded)
+        quotedStrings.push(decoded)
+        codeParts.push(' ', decoded, ' ')
+        pos = skipWsAndComments(nextIndex)
+        if (pos < len && rawCss[pos] === ')') pos++
+        i = pos
+        continue
+      }
+      // 未加引號的 url(...) 依 CSS Syntax Level 3 會在未跳脫 `)` 或 EOF（含 </style> 與 style="" 結尾）關閉。
+      const rawStart = pos
+      while (pos < len) {
+        if (rawCss[pos] === '\\') {
+          if (rawCss[pos + 1] === '\r' && rawCss[pos + 2] === '\n') pos += 3
+          else pos += Math.min(2, len - pos)
+          continue
+        }
+        if (rawCss[pos] === ')') break
+        pos++
+      }
+      const rawInner = rawCss.slice(rawStart, pos)
+      const decoded = decodeCssEscapes(rawInner)
+      urlTargets.push(rawInner, decoded)
+      codeParts.push(' ', rawInner, ' ', decoded, ' ')
+      i = pos < len && rawCss[pos] === ')' ? pos + 1 : pos
+      continue
+    }
+    codeParts.push(ch)
+    if (/[;:{},()[\]]/.test(ch)) identBuffer = ''
+    else identBuffer += ch
     i++
   }
-  return { stripped: parts.join(''), quotedStrings }
+
+  return { decodedCode: decodeCssEscapes(codeParts.join('')), quotedStrings, urlTargets }
+}
+
+function isExternalCssLiteral(file: string, value: string): boolean {
+  const normalized = trimControlAndSpace(value).replace(/[\t\n\r]+/g, '')
+  if (!normalized) return false
+  if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(normalized) || /^(?:https?|wss?|ftp):/i.test(normalized)) {
+    return classifyHtmlTarget(file, value).kind === 'external'
+  }
+  return false
 }
 
 function auditCssExternalReferences(file: string, rawCss: string, errors: string[]): void {
-  // 同時掃描原始 CSS 與解碼後 CSS，確保未跳脫網路路徑（如 \\host）與 CSS 跳脫（如 \u\r\l、\2f、\\\r）皆無法繞過。
-  const variants = new Set([rawCss, decodeCssEscapes(rawCss)])
-  for (const variant of variants) {
-    const { stripped, quotedStrings } = scanCssWithoutComments(variant)
-    for (const url of [...extractHttpUrls(stripped), ...extractHttpUrls(stripped.replace(/[\t\n\r]+/g, '')), ...extractProtocolRelativeUrls(stripped)]) {
-      errors.push(`${file}: 包含未核准外部網址：${url}`)
+  const { decodedCode, quotedStrings, urlTargets } = tokenizeRawCss(rawCss)
+  for (const url of [...extractHttpUrls(decodedCode), ...extractHttpUrls(decodedCode.replace(/[\t\n\r]+/g, '')), ...extractProtocolRelativeUrls(decodedCode)]) {
+    errors.push(`${file}: 包含未核准外部網址：${url}`)
+  }
+  for (const str of quotedStrings) {
+    if (isExternalCssLiteral(file, str)) {
+      errors.push(`${file}: 包含未核准外部網址（樣式資源）：${str}`)
     }
-    for (const str of quotedStrings) {
-      if (classifyHtmlTarget(file, str).kind === 'external') {
-        errors.push(`${file}: 禁止樣式外部資源引用：${str}`)
-      }
-    }
-    for (const match of stripped.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/gi)) {
-      const inner = match[1] ?? match[2] ?? match[3] ?? ''
-      if (classifyHtmlTarget(file, inner).kind === 'external') {
-        errors.push(`${file}: 禁止樣式外部資源引用：${inner}`)
-      }
+  }
+  for (const target of urlTargets) {
+    if (classifyHtmlTarget(file, target).kind === 'external') {
+      errors.push(`${file}: 包含未核准外部網址（樣式資源）：${target}`)
     }
   }
 }
