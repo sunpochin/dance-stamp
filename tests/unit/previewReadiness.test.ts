@@ -743,9 +743,31 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'const f = async () => () => 1\nawait /`/; fetch(`\\x68ttps://example.net/x`);',
     'const g = () => await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
     'function* gen() { const g = () => yield / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    '"use strict"; function outer() { let await = 2; async function f() { function g(a = await / 2) {} fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { const g = function(a = await / 2) {}; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { const o = { m(a = await / 2) {} }; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { const o = { [k](a = await / 2) {} }; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { class C { m(a = await / 2) {} } fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { class C { x = await / 2; } fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { class C { static x = await / 2; } fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    '"use strict"; function outer() { let await = 2; async function f() { class C { static { await / 2 } } fetch("\\x68ttps://example.net/x"); const z = 4 / 2; } }',
+    'let yield = 2; function* f() { function g(a = yield / 2) {} fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    '"use strict"; debugger\n/`/; fetch(`\\x68ttps://example.net/x`);',
+    'import "./a.js"\n/`/; fetch(`\\x68ttps://example.net/x`);',
+    'import { x } from "./a.js"\n/`/; fetch(`\\x68ttps://example.net/x`);',
+    'export { x } from "./a.js"\n/`/; fetch(`\\x68ttps://example.net/x`);',
+    'export * from "./a.js"\n/`/; fetch(`\\x68ttps://example.net/x`);',
+    'export * as ns from "./a.js"\n/`/; fetch(`\\x68ttps://example.net/x`);',
+    'const s = \'<svg><script><![CDATA[/*</script>*/fetch("\\\\x68ttps://example.net/x")]]></script></svg>\';',
+    'const s = \'<svg><script><![CDATA["</script>";fetch("\\\\x68ttps://example.net/x")]]></script></svg>\';',
+    'const s = \'<svg><script><![CDATA[//</script>\\nfetch("\\\\x68ttps://example.net/x")]]></script></svg>\';',
+    'const s = \'<svg><script><x a="</script>">fetch("\\\\x68ttps://example.net/x")</script></svg>\';',
   ]) {
     expect(auditExternalUrls('main.js', jsCase, ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   }
+  expect(auditExternalUrls('main.js', 'const s = "&constructor;";', ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('vision-bundle.js', '"use strict"; function outer() { let await = 2; async function f() { function g(a = await / 2) {} fetch("\\x68ttps://www.googleapis.com/upload/v1/track"); const z = 4 / 2; } }', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'import "./a.js"\n/`/; fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`);', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'let a\nawait /`/; fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`);', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'function outer() { const await = 1; const f = async () => () => await / 2; fetch("\\x68ttps://www.googleapis.com/upload/v1/track"); const z = 4 / 2; }', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('main.js', 'let a\n= 1; const f = async () => cond ? await /x/ : 1; const g = async () => () =>\nawait / 2;', ["'self'"]).errors).toEqual([])
