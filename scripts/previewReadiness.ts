@@ -327,8 +327,10 @@ export function auditCspAndHeaders(headersContent: string, expectedHeaders = pag
 }
 
 const JS_REGEX_PREFIX_KEYWORDS = new Set([
-  'await', 'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield',
+  'await', 'case', 'default', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield',
 ])
+const JS_BLOCK_PREFIX_KEYWORDS = new Set(['do', 'else', 'finally', 'try'])
+const JS_PAREN_REGEX_KEYWORDS = new Set(['catch', 'for', 'if', 'while', 'with'])
 
 function isJsLineTerminator(code: number): boolean {
   return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
@@ -383,16 +385,26 @@ function decodeJsStringEscape(content: string, backslashIndex: number): { text: 
       return { text: 'u', nextIndex: next + 1 }
     }
     default:
+      if (ch >= '0' && ch <= '7') {
+        const octMatch = /^(?:[0-3][0-7]{0,2}|[4-7][0-7]?)/.exec(content.slice(next, next + 3))
+        if (octMatch) {
+          return { text: String.fromCharCode(Number.parseInt(octMatch[0], 8)), nextIndex: next + octMatch[0].length }
+        }
+      }
       return { text: ch, nextIndex: next + 1 }
   }
 }
 
 function extractJsStringLiterals(content: string): string[] {
-  // 依 JS 詞法掃描註解、正規表示式、單／雙引號與樣板字面量（含 ${...} 巢狀），避免註解反引號或 U+2028/U+2029 續行失步。
+  // 依 JS 詞法掃描註解（含 Annex B <!-- / -->）、正規表示式（區分 .prop / ++ / if() / 區塊 {}）、單／雙引號與巢狀樣板字面量。
   const literals: string[] = []
   const len = content.length
-  const braceStack: Array<'object' | 'template'> = []
+  const braceStack: Array<'block' | 'expr' | 'template'> = []
+  const parenStack: Array<'condition' | 'normal'> = []
+  type LexToken = 'semiOrBlockEnd' | 'dot' | 'ctrl' | 'for' | 'regexPrefixKw' | 'blockPrefixKw' | 'arrow' | 'exprOp' | 'otherExprEnd'
+  let lastToken: LexToken = 'semiOrBlockEnd'
   let canStartRegex = true
+  let atLineStart = true
   let i = 0
 
   const readTemplateChunk = (start: number): number => {
@@ -409,12 +421,16 @@ function extractJsStringLiterals(content: string): string[] {
       if (ch === '`') {
         literals.push(parts.join(''))
         canStartRegex = false
+        lastToken = 'otherExprEnd'
+        atLineStart = false
         return pos + 1
       }
       if (ch === '$' && content[pos + 1] === '{') {
         literals.push(parts.join(''))
         braceStack.push('template')
         canStartRegex = true
+        lastToken = 'exprOp'
+        atLineStart = false
         return pos + 2
       }
       parts.push(ch)
@@ -427,18 +443,30 @@ function extractJsStringLiterals(content: string): string[] {
   while (i < len) {
     const ch = content[i]
     const code = content.charCodeAt(i)
-    if (code <= 0x20 || isJsLineTerminator(code)) {
+    if (isJsLineTerminator(code)) {
+      atLineStart = true
       i++
       continue
     }
-    if (ch === '/' && content[i + 1] === '/') {
-      i += 2
+    if (code <= 0x20) {
+      i++
+      continue
+    }
+    if ((ch === '/' && content[i + 1] === '/') || content.startsWith('<!--', i) || (atLineStart && content.startsWith('-->', i))) {
+      i += ch === '/' ? 2 : 3
       while (i < len && !isJsLineTerminator(content.charCodeAt(i))) i++
       continue
     }
     if (ch === '/' && content[i + 1] === '*') {
       const end = content.indexOf('*/', i + 2)
-      i = end === -1 ? len : end + 2
+      if (end === -1) break
+      for (let k = i + 2; k < end; k++) {
+        if (isJsLineTerminator(content.charCodeAt(k))) {
+          atLineStart = true
+          break
+        }
+      }
+      i = end + 2
       continue
     }
     if (ch === '/' && canStartRegex) {
@@ -462,8 +490,11 @@ function extractJsStringLiterals(content: string): string[] {
       }
       while (i < len && /[a-zA-Z]/.test(content[i])) i++
       canStartRegex = false
+      lastToken = 'otherExprEnd'
+      atLineStart = false
       continue
     }
+    atLineStart = false
     if (ch === '"' || ch === "'") {
       const quote = ch
       i++
@@ -485,15 +516,32 @@ function extractJsStringLiterals(content: string): string[] {
       }
       literals.push(parts.join(''))
       canStartRegex = false
+      lastToken = 'otherExprEnd'
       continue
     }
     if (ch === '`') {
       i = readTemplateChunk(i + 1)
       continue
     }
-    if (ch === '{') {
-      braceStack.push('object')
+    if (ch === '(') {
+      parenStack.push(lastToken === 'ctrl' || lastToken === 'for' ? 'condition' : 'normal')
       canStartRegex = true
+      lastToken = 'exprOp'
+      i++
+      continue
+    }
+    if (ch === ')') {
+      const popped = parenStack.pop()
+      canStartRegex = popped === 'condition'
+      lastToken = popped === 'condition' ? 'ctrl' : 'otherExprEnd'
+      i++
+      continue
+    }
+    if (ch === '{') {
+      const isExprBrace = lastToken === 'exprOp' || lastToken === 'regexPrefixKw'
+      braceStack.push(isExprBrace ? 'expr' : 'block')
+      canStartRegex = true
+      lastToken = 'semiOrBlockEnd'
       i++
       continue
     }
@@ -501,29 +549,94 @@ function extractJsStringLiterals(content: string): string[] {
       const popped = braceStack.pop()
       if (popped === 'template') {
         i = readTemplateChunk(i + 1)
-      } else {
+      } else if (popped === 'expr') {
         canStartRegex = false
+        lastToken = 'otherExprEnd'
+        i++
+      } else {
+        canStartRegex = true
+        lastToken = 'semiOrBlockEnd'
         i++
       }
+      continue
+    }
+    if (ch === '?' && content[i + 1] === '.' && !(content[i + 2] >= '0' && content[i + 2] <= '9')) {
+      canStartRegex = false
+      lastToken = 'dot'
+      i += 2
+      continue
+    }
+    if (ch === '.') {
+      if (content[i + 1] === '.' && content[i + 2] === '.') {
+        canStartRegex = true
+        lastToken = 'exprOp'
+        i += 3
+      } else if (content[i + 1] >= '0' && content[i + 1] <= '9') {
+        i++
+        while (i < len && /[0-9eE_+-]/.test(content[i])) i++
+        canStartRegex = false
+        lastToken = 'otherExprEnd'
+      } else {
+        canStartRegex = false
+        lastToken = 'dot'
+        i++
+      }
+      continue
+    }
+    if ((ch === '+' && content[i + 1] === '+') || (ch === '-' && content[i + 1] === '-')) {
+      canStartRegex = false
+      lastToken = 'otherExprEnd'
+      i += 2
+      continue
+    }
+    if (ch === '=' && content[i + 1] === '>') {
+      canStartRegex = true
+      lastToken = 'arrow'
+      i += 2
       continue
     }
     if (/[a-zA-Z_$]/.test(ch)) {
       const start = i
       while (i < len && /[a-zA-Z0-9_$]/.test(content[i])) i++
-      canStartRegex = JS_REGEX_PREFIX_KEYWORDS.has(content.slice(start, i))
+      const word = content.slice(start, i)
+      if (lastToken === 'dot') {
+        canStartRegex = false
+        lastToken = 'otherExprEnd'
+      } else if (word === 'for') {
+        canStartRegex = true
+        lastToken = 'for'
+      } else if (word === 'await' && lastToken === 'for') {
+        canStartRegex = true
+        lastToken = 'ctrl'
+      } else if (JS_PAREN_REGEX_KEYWORDS.has(word)) {
+        canStartRegex = true
+        lastToken = 'ctrl'
+      } else if (JS_BLOCK_PREFIX_KEYWORDS.has(word)) {
+        canStartRegex = true
+        lastToken = 'blockPrefixKw'
+      } else if (JS_REGEX_PREFIX_KEYWORDS.has(word)) {
+        canStartRegex = true
+        lastToken = 'regexPrefixKw'
+      } else {
+        canStartRegex = false
+        lastToken = 'otherExprEnd'
+      }
       continue
     }
     if (/[0-9]/.test(ch)) {
       while (i < len && /[0-9a-fA-FxXoObBn._]/.test(content[i])) i++
       canStartRegex = false
+      lastToken = 'otherExprEnd'
       continue
     }
-    if (ch === ')' || ch === ']') {
+    if (ch === ']') {
       canStartRegex = false
+      lastToken = 'otherExprEnd'
       i++
       continue
     }
     canStartRegex = true
+    lastToken = ch === ';' ? 'semiOrBlockEnd' : 'exprOp'
     i++
   }
   return literals
@@ -534,30 +647,45 @@ function stripJsControlAndContinuations(content: string): string {
   return content.replace(/[\t\r]|\\[tnrf]|\\(?:\r\n|[\r\n\f\u2028\u2029])/g, '')
 }
 
-function extractHttpUrls(content: string): string[] {
+const HOST_CORE_PATTERN =
+  '(?:\\[[0-9a-f:.]+\\]|localhost(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|\\d+(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|0x[0-9a-f]+(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|(?:[a-z0-9]|%[0-9a-f]{2})(?:(?:[a-z0-9-]|%[0-9a-f]{2})*(?:[a-z0-9]|%[0-9a-f]{2}))?(?:(?:\\.|%2e)(?:[a-z0-9]|%[0-9a-f]{2})(?:(?:[a-z0-9-]|%[0-9a-f]{2})*(?:[a-z0-9]|%[0-9a-f]{2}))?)+(?:\\.|%2e)?)'
+
+function extractHttpUrls(content: string, inDecodedLiteral = false): string[] {
   const urls: string[] = []
   // 大小寫不敏感比對 http(s):// 與 ws(s)://（含 JS 跳脫、續行、U+2028/U+2029 與單／零斜線跨協定寫法），避免靜態盤點遭切斷或逃脫繞過。
   const sep = '(?:[\\t\\r\\n\\u2028\\u2029]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f\\u2028\\u2029]))*'
   const slashUnit = `(?:(?:\\\\?\\/|\\\\{1,2})${sep})`
-  const userinfo = '(?:[^/?#\\s\'"`<>\\\\]*@)?'
-  const domainHostAhead = `(?=${userinfo}(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+|localhost(?=$|[/?#:\\s'"\`\\\\$])|\\d+(?=$|[/?#:\\s'"\`\\\\$])|0x[0-9a-f]+(?=$|[/?#:\\s'"\`\\\\$])|\\[[0-9a-f:.]+\\]))`
+  const userinfo = inDecodedLiteral ? '(?:[^/?#\\s\\\\]*@)?' : '(?:[^/?#\\s\'"`<>\\\\]*@)?'
+  const domainHostAhead = `(?=${userinfo}${HOST_CORE_PATTERN})`
   const wsPrefix = `w${sep}s(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
   const httpPrefix = `h${sep}t${sep}t${sep}p(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
-  const regex = new RegExp(`(?:${httpPrefix}|${wsPrefix})([^\\s'"\`<>)]+)`, 'gi')
-  for (const source of [content, stripJsControlAndContinuations(content)]) {
+  const tail = inDecodedLiteral ? '([^\\s]+)' : `([^\\s'"\`<>)]+)`
+  const regex = new RegExp(`(?:${httpPrefix}|${wsPrefix})${tail}`, 'gi')
+  const sources = inDecodedLiteral ? [content] : [content, stripJsControlAndContinuations(content)]
+  for (const source of sources) {
     for (const match of source.matchAll(regex)) {
-      // 正規化跳脫斜線與 scheme 內控制字元，並移除句尾標點與 Emscripten 堆疊範例註解尾端的 :line:col。
+      // 正規化跳脫斜線與 scheme 內控制字元；若在已解碼字串中含合法 userinfo 特殊字元（如 )/'/"/`/<），僅在 URL 解析失敗時才修剪句尾標點。
       const raw = match[0].replace(/[\t\r\n\u2028\u2029]|\\[tnrf]|\\(?:\r\n|[\r\n\f\u2028\u2029])/g, '')
       const normalized = raw.replace(/^(https?|wss?):(?:\\?\/|\\\\)+/i, '$1://').replace(/^(https?|wss?):(?!\/\/)/i, '$1://').replace(/\\\//g, '/')
-      const cleaned = normalized.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+      let cleaned = normalized
+      if (inDecodedLiteral) {
+        cleaned = cleaned.replace(/[,;]+$/, '')
+        try {
+          new URL(cleaned)
+        } catch {
+          cleaned = cleaned.replace(/[)"'<>.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+        }
+      } else {
+        cleaned = cleaned.replace(/[.,;]+$/, '').replace(/^((?:https?|wss?):\/\/[^/:]+:\d+)(?::\d+)+$/i, '$1')
+      }
       urls.push(cleaned)
     }
   }
   return [...new Set(urls)]
 }
 
-const PROTOCOL_RELATIVE_AUTHORITY =
-  '(?:[^/?#\\s\'"`<>\\\\]*@)?(?:\\[[0-9a-f:.]+\\]|localhost(?=$|[:/?#\\s\'"`\\\\$])|\\d+(?=$|[:/?#\\s\'"`\\\\$])|0x[0-9a-f]+(?=$|[:/?#\\s\'"`\\\\$])|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9-]+)+\\.?)(?::\\d+)?(?:[/?#][^\\s\'"`<>]*)?'
+const PROTOCOL_RELATIVE_AUTHORITY = `(?:[^/?#\\s'"\`<>\\\\]*@)?${HOST_CORE_PATTERN}(?::\\d+)?(?:[/?#][^\\s'"\`<>]*)?`
+const LITERAL_PROTOCOL_RELATIVE_AUTHORITY = `(?:[^/?#\\s\\\\]*@)?${HOST_CORE_PATTERN}(?::\\d+)?(?:[/?#][^\\s]*)?`
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
@@ -578,10 +706,10 @@ function extractProtocolRelativeUrls(content: string): string[] {
 
 function extractJsExternalUrls(content: string): string[] {
   const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
-  const literalAuthRegex = new RegExp(`^(?:\\/\\/+|(?:\\/|\\\\){2,})(${PROTOCOL_RELATIVE_AUTHORITY})`, 'i')
+  const literalAuthRegex = new RegExp(`^(?:\\/\\/+|(?:\\/|\\\\){2,})(${LITERAL_PROTOCOL_RELATIVE_AUTHORITY})`, 'i')
   for (const literal of extractJsStringLiterals(content)) {
     const compact = literal.replace(/[\t\n\r]+/g, '')
-    urls.push(...extractHttpUrls(literal), ...extractHttpUrls(compact))
+    urls.push(...extractHttpUrls(literal, true), ...extractHttpUrls(compact, true))
     const trimmed = trimControlAndSpace(compact)
     const protoMatch = literalAuthRegex.exec(trimmed)
     if (protoMatch) {
@@ -1195,7 +1323,7 @@ function auditHtmlContent(
             attr === 'href' &&
             (/\b(?:stylesheet|modulepreload)\b/i.test(attrs.get('rel') ?? '') ||
               (/\bpreload\b/i.test(attrs.get('rel') ?? '') &&
-                /^(?:style|script|worker|sharedworker|serviceworker)$/i.test(attrs.get('as')?.trim() ?? ''))))) &&
+                /^(?:style|script|worker|sharedworker|serviceworker|audioworklet|paintworklet|xslt)$/i.test(attrs.get('as')?.trim() ?? ''))))) &&
         /^(?:data|blob|javascript):/i.test(normalizedSchemeTarget)
       ) {
         errors.push(

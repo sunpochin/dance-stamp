@@ -357,6 +357,7 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<link rel="stylesheet" href="data:text/css,@import%20&quot;\\2f\\2f evil.example/a.css&quot;;">',
     '<link rel="preload" as="style" href="data:text/css,@import%20&quot;//evil.example/a.css&quot;;">',
     '<link rel="preload" as="worker" href="data:text/javascript,alert(1)">',
+    '<link rel="preload" as="audioworklet" href="data:text/javascript,alert(1)">',
     '<link rel="modulepreload" href="data:text/javascript,alert(1)">',
     '<link rel="modulepreload" as="" href="blob:null/123">',
     '<link rel="modulepreload" href="javascript:alert(1)">',
@@ -452,10 +453,40 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'fetch("\\x68ttps://example.net/x")',
     'fetch("\\u{68}ttps://example.net/x")',
     'fetch("\\v//example.net/x")',
+    ['fetch("https://drive.google.com)', 'example.net/x")'].join('@'),
+    ['fetch("https://drive.google.com\\x29', 'example.net/x")'].join('@'),
+    [`fetch("https://drive.google.com'x`, 'example.net/x")'].join('@'),
+    [`fetch('https://drive.google.com"x`, `example.net/x')`].join('@'),
+    ['fetch("https://drive.google.com<x', 'example.net/x")'].join('@'),
+    ['fetch("https://drive.google.com`x', 'example.net/x")'].join('@'),
+    ['fetch("//a\'b', 'example.net/x")'].join('@'),
+    ['fetch(\'//a"b', 'example.net/x\')'].join('@'),
+    ['fetch("//a<b', 'example.net/x")'].join('@'),
+    ['fetch("http:a\'b', 'example.net/x")'].join('@'),
+    ['new WebSocket("wss:a\'b', 'example.net/x")'].join('@'),
+    'if (x) /`/; fetch(`\\x68ttps://example.net/x`);',
+    'if (x) /`/; fetch(`//ev\nil.example/x`);',
+    'while (x) /`/; fetch(`\\x68ttps://example.net/x`);',
+    'for (;;) /`/; fetch(`\\x68ttps://example.net/x`);',
+    'with (x) /`/; fetch(`\\x68ttps://example.net/x`);',
+    'function f() {}\n/`/\nfetch(`\\x68ttps://example.net/x`);',
+    'if (a) {}\n/`/\nfetch(`\\x68ttps://example.net/x`);',
+    'export default /`/; fetch(`\\x68ttps://example.net/x`);',
+    'const y = x++ / 2; fetch(`\\x68ttps://example.net/x`);',
+    'const y = o.return / 2; fetch(`\\x68ttps://example.net/x`);',
+    'fetch("//localhost./x")',
+    'fetch("//2130706433./x")',
+    'fetch("http:0x7f000001./x")',
+    'fetch("//example%2enet/x")',
+    'fetch("http:example%2enet/x")',
+    'fetch("\\150ttps://example.net/x")',
+    '<!-- `\nfetch(`\\x68ttps://example.net/x`);',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
   expect(auditExternalUrls('vision-bundle.js', `fetch("${['//a', 'b', 'www.googleapis.com/upload/v1/track'].join('@')}")`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', `fetch("${["//a'b", 'www.googleapis.com/upload/v1/track'].join('@')}")`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'if (x) /`/; fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`);', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'fetch("\\/\\/www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track ")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'fetch("http:/www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
