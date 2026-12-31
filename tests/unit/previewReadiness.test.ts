@@ -659,6 +659,16 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'const s = \'<script><!--<script></script>\\nfetch("\\\\x2f\\\\x2fevil.example/x")--></script>\';',
     'const s = \'<script>const x = "<!--<script></script>";fetch("\\\\x2f\\\\x2fevil.example/x")--></script>\';',
     'const s = \'<iframe srcdoc="&lt;script&gt;&lt;!--&lt;script&gt;&lt;/script&gt;&#10;fetch(&apos;\\\\x2f\\\\x2fevil.example/x&apos;)--&gt;&lt;/script&gt;"></iframe>\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=/&#9;/evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=/&#10;/evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=/&#13;/evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=ht&#9;tps://evil.example/">\';',
+    'const s = \'<meta http-equiv="refresh" content="0;url=&#11; //evil.example/">\';',
+    'const s = \'<iframe srcdoc="&lt;meta http-equiv=&quot;refresh&quot; content=&quot;0;url=/&amp;#9;/evil.example/&quot;&gt;"></iframe>\';',
+    'const s = \'<script><!--><script></script><meta http-equiv="refresh" content="0;url=&#47;&#47;evil.example/"></script>\';',
+    'const s = \'<script><!---><script></script><meta http-equiv="refresh" content="0;url=&#47;&#47;evil.example/"></script>\';',
+    'const s = \'<script><!--><script></script><style>a{background:url(\\\\2f \\\\2f evil.example/x)}</style></script>\';',
+    'const s = \'<iframe srcdoc="&lt;script&gt;&lt;!--&gt;&lt;script&gt;&lt;/script&gt;&lt;meta http-equiv=&quot;refresh&quot; content=&quot;0;url=&amp;#47;&amp;#47;evil.example/&quot;&gt;&lt;/script&gt;"></iframe>\';',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }

@@ -10,7 +10,7 @@
 - 對應議題：`#3`（Web 邊播邊錄與成檔 gate）、`#14`（易用性、觸控／安全區／讀屏與真機驗收）、`#15`（免費 HTTPS 預覽部署核對）與 `#286`（iPhone MOV／AAC 音訊相容與 EdgiOS 辨識）。
 - 同步／品質／保存數值一律引用 [RECORD_COMPARE.md](RECORD_COMPARE.md) 的 G1–G7，本清單不另訂第二套門檻。
 - 正式五人可用性觀察仍沿用 [WEB_USABILITY_CHECK.md](WEB_USABILITY_CHECK.md)；本清單聚焦預覽網址與真機體檢。
-- **現行精簡預覽版面說明（`data-comparison-only`）**：目前 `web/index.html` 預設啟用 `data-comparison-only` 精簡比較介面，先聚焦「既有雙片比較、個人雲端接續與 `/metronome.html`」；標記 `[data-deferred]` 的區塊（`#existing-mode` 練習入口導覽、`#offline-panel` 離線檢查面板、`#camera-tools` 邊播邊錄、`#library-panel` 影片庫與 `#share-notes` 本機筆記分享／JSON 備份按鈕）在現行預覽預設隱藏（`#share` 系統分享 VS 則會在匯出成檔且瀏覽器同時支援 `navigator.share` 與 `navigator.canShare({ files })` 時自動顯示）。下方清單已標註 **`[待解除 data-comparison-only 後驗收]`**，測試現行預覽時於回填表填寫「未驗證（現行 data-comparison-only 隱藏）」即可，切勿誤填通過。
+- **現行精簡預覽版面說明（`data-comparison-only`）**：目前 `web/index.html` 預設啟用 `data-comparison-only` 精簡比較介面，先聚焦「既有雙片比較、個人雲端接續與 `/metronome.html`」；標記 `[data-deferred]` 的區塊（`#existing-mode` 練習入口導覽、`#offline-panel` 離線檢查面板、`#camera-tools` 邊播邊錄、`#library-panel` 影片庫及內含 `#share-notes`「選片段分享筆記…」等按鈕）在現行預覽預設隱藏（`#share` 系統分享 VS 則會在匯出成檔且瀏覽器同時支援 `navigator.share` 與 `navigator.canShare({ files })` 時自動顯示）。下方清單已標註 **`[待解除 data-comparison-only 後驗收]`**，測試現行預覽時於回填表填寫「未驗證（現行 data-comparison-only 隱藏）」即可，切勿誤填通過。
 
 ## 0. 電腦前置檢核（約 1 分鐘，不上傳）
 

@@ -1643,9 +1643,7 @@ function parseMetaRefreshUrl(refreshContent: string): string | null {
     const target = refreshContent.slice(pos, close === -1 ? len : close)
     return target || null
   }
-  const start = pos
-  while (pos < len && !/[\t\n\f\r ]/.test(refreshContent[pos])) pos++
-  const target = refreshContent.slice(start, pos)
+  const target = refreshContent.slice(pos).replace(/[\t\n\f\r ]+$/, '')
   return target || null
 }
 
@@ -2094,22 +2092,31 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       })
     }
     let body: string | undefined
-    // <script> 只要未在 foreign content 中自閉合即需讀取內文；HTML 模式 <script> 須依 HTML5 §13.2.5.17-30 追蹤 escaped/double-escaped 狀態。
+    // <script> 只要未在 foreign content 中自閉合即需讀取內文；HTML 模式 <script> 須依 WHATWG §13.2.5.17-30 完整追蹤 dash 與 double-escaped 狀態。
     if (!currentlyForeign && tag === 'script') {
-      let scriptState: 'data' | 'escaped' | 'double-escaped' = 'data'
+      type ScriptScanState =
+        | 'data'
+        | 'escaped'
+        | 'escaped-dash'
+        | 'escaped-dash-dash'
+        | 'double-escaped'
+        | 'double-escaped-dash'
+        | 'double-escaped-dash-dash'
+      let scriptState: ScriptScanState = 'data'
       let p = pos
       const matchesScriptTag = (start: number): boolean =>
         content.slice(start, start + 6).toLowerCase() === 'script' &&
         start + 6 < len &&
         /[\t\n\f\r />]/.test(content[start + 6])
       while (p < len) {
+        const ch = content[p]
         if (scriptState === 'data') {
           if (content.startsWith('<!--', p)) {
-            scriptState = 'escaped'
+            scriptState = 'escaped-dash-dash'
             p += 4
             continue
           }
-          if (content[p] === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
+          if (ch === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
             body = content.slice(pos, p)
             const gt = content.indexOf('>', p + 8)
             pos = gt === -1 ? len : gt + 1
@@ -2118,27 +2125,50 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
           p++
           continue
         }
-        if (content.startsWith('-->', p)) {
-          scriptState = 'data'
-          p += 3
-          continue
-        }
-        if (content[p] === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
-          if (scriptState === 'double-escaped') {
-            scriptState = 'escaped'
-            p += 8
+        if (scriptState === 'escaped' || scriptState === 'escaped-dash' || scriptState === 'escaped-dash-dash') {
+          if (ch === '-') {
+            scriptState = scriptState === 'escaped' ? 'escaped-dash' : 'escaped-dash-dash'
+            p++
             continue
           }
-          body = content.slice(pos, p)
-          const gt = content.indexOf('>', p + 8)
-          pos = gt === -1 ? len : gt + 1
-          break
-        }
-        if (scriptState === 'escaped' && content[p] === '<' && matchesScriptTag(p + 1)) {
-          scriptState = 'double-escaped'
-          p += 7
+          if (ch === '>' && scriptState === 'escaped-dash-dash') {
+            scriptState = 'data'
+            p++
+            continue
+          }
+          if (ch === '<') {
+            if (content[p + 1] === '/' && matchesScriptTag(p + 2)) {
+              body = content.slice(pos, p)
+              const gt = content.indexOf('>', p + 8)
+              pos = gt === -1 ? len : gt + 1
+              break
+            }
+            if (matchesScriptTag(p + 1)) {
+              scriptState = 'double-escaped'
+              p += 7
+              continue
+            }
+          }
+          scriptState = 'escaped'
+          p++
           continue
         }
+        if (ch === '-') {
+          scriptState = scriptState === 'double-escaped' ? 'double-escaped-dash' : 'double-escaped-dash-dash'
+          p++
+          continue
+        }
+        if (ch === '>' && scriptState === 'double-escaped-dash-dash') {
+          scriptState = 'data'
+          p++
+          continue
+        }
+        if (ch === '<' && content[p + 1] === '/' && matchesScriptTag(p + 2)) {
+          scriptState = 'escaped'
+          p += 8
+          continue
+        }
+        scriptState = 'double-escaped'
         p++
       }
       if (body === undefined) {
