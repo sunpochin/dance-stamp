@@ -25,7 +25,7 @@
 | 本次稽核時間與基線 | `2026-12-31T15:19Z`（距合併 **58 日 10 小時**，逾七日滿期 51 日）；`origin/main` `22b13a5`，合併後共 **102** 個 commits |
 | 原 PR #250 程式／測試／證據 19 檔差異 | `git diff --stat d77cea14..HEAD -- scripts/check-harness.ts tests/unit/harness.test.ts docs/evidence/issue-249-spec-kit-lean.md docs/evidence/spec-kit-lean-249/` → **0 檔變動**（exit 0） |
 | `vendor/agent-work-methods/` 與 lock 差異 | 同期 **0 檔變動**，固定副本與入口未漂移或被升版覆蓋 |
-| `TECHNICAL.md` 索引保留 | 原 #249 條目仍完整保留（現行位於 `TECHNICAL.md` 第 405 與 463 行，既有重複為基線既有狀態，本次未回改舊行） |
+| `TECHNICAL.md` 索引保留 | 原 #249 條目仍完整保留（合併時 `d77cea14` 位於第 405 行、`origin/main` `22b13a5` 位於第 463 行、本 PR 新增 4 行後位於第 467 行） |
 | 回歸／revert／熱修搜尋 | `git log d77cea14..HEAD` 訊息檢索 `revert/249/250/drift/漂移/spec-kit/lean` → **無相關 revert 或熱修**（僅見後續測試整併與匯出原型提交） |
 | 同步觀察到的主線流程演進 | 主線另新增 `.coderabbit.yaml`（#300）、`reviewlatch.json` 與 `scripts/pr-cli.ts`、跨聊天自動續跑邊界（#291／#292）、AI 開票建議層級（#324／#325）；均未推翻或破壞 #250 提示與護欄 |
 
@@ -36,7 +36,7 @@
 | 候選方案 | 固定來源（引自 AWM #4） | Dance Stamp 實際狀態 | 結論與原因 |
 | --- | --- | --- | --- |
 | 原生流程（現狀） | `AGENTS.md` + `docs/agents/work-methods.md` + `bun run check` + hooks | 現行每日主流程 | **維持採用**。無額外工具依賴，規則唯一來源清楚 |
-| Spec Kit（Lean preset） | v1.2.6 `9eacc24ffe47eadf035a3af601e4dabfb15b8fde`／Lean v1.0.0 | 已於 #249／PR #250 完成單線試用並停用註冊 | **不擴大採用**。局部設定可用，但小修正需額外產出 `spec`/`plan`/`tasks` 與安全清單（總計 20 檔 `689+/2-`，對比程式 `4+/1-`、測試 `66+/1-`），hook fixture 隔離返工 3 分 03 秒，實際費用 `unknown`；無更快或更省的證據 |
+| Spec Kit（Lean preset） | v1.2.6 `9eacc24ffe47eadf035a3af601e4dabfb15b8fde`／Lean v1.0.0 | 已於 #249／PR #250 完成單線試用並停用註冊 | **不擴大採用**。局部設定可用，但小修正需額外產出 `spec`/`plan`/`tasks` 與安全清單（最終合併 PR #250 總計 20 檔 `699+/2-`，試用中草稿收據快照曾記 `689+/2-`；對比程式 `4+/1-`、測試 `66+/1-`），hook fixture 隔離返工 3 分 03 秒，實際費用 `unknown`；無更快或更省的證據 |
 | Superpowers | v7.0.1 `2ce8aa15d05bd57213e6f746f953aafb7ded7a8b` | 僅 AWM #4 靜態來源比較，**未在本 repo 試跑** | **暫緩／未試跑**。不將靜態文件比較冒充相容性實測 |
 | BMad Method | v6.12.4 `bab9082c3e884e0d72c759bcd1a6d90bcc01be84` | 僅 AWM #4 靜態來源比較，**未在本 repo 試跑** | **暫緩／未試跑**。派工／no-push 與本 repo PR 流程需額外覆寫，現無足夠痛點支持試跑 |
 
@@ -61,9 +61,9 @@
 
 | 工作線 | 對應產品模組 | 既有單元測試（於 `tests/unit/`） | 必跑命令 | 尚存缺口／未驗證邊界 |
 | --- | --- | --- | --- | --- |
-| 播放／時間線 | `web/timeline.js` | `markerRange.test.ts`、`practiceRange.test.ts`、`paintBudget.test.ts`、`mediaProbe.test.ts`、`capture.test.ts` | `bun run test:unit` / `bun run check` | 單元測試覆蓋純時間邊界與 paint 預算；瀏覽器播放／暫停／鏡像／取消與真機編碼仍歸 `app-coverage` 及各功能票真機驗收 |
-| 人物跟隨 | `web/follow.js`、`web/follow-metrics.js`、`web/person-worker.js` | `follow.test.ts`、`followMetrics.test.ts`、`personWorker.test.ts`、`personRuntime.test.ts` | `bun run test:unit` / `bun run check` | 合成框與回退邏輯已測；真實舞片、長時間記憶體與 iPhone/Safari 實拍仍未驗證 |
-| 節拍 | `web/beats.js`、`web/tempo.js`、`web/metronome.js` | `beats.test.ts`、`beatDisplay.test.ts`、`tempo.test.ts` | `bun run test:unit` / `bun run check` | 合成音訊與 BPM 邊界已測；人工校拍、實聽與外接音訊裝置路由仍未驗證 |
+| 播放／時間線 | `web/timeline.js`（另含 `web/main.js` 之 `practiceRange`） | `markerRange.test.ts`、`beats.test.ts`、`follow.test.ts`、`mediaProbe.test.ts`、`capture.test.ts`、`paintBudget.test.ts`、`practiceRange.test.ts` | `bun run test:unit` / `bun run check` | 單元測試覆蓋純時間邊界與 paint 預算；瀏覽器播放／暫停／鏡像／取消與真機編碼仍歸 `app-coverage` 及各功能票真機驗收 |
+| 人物跟隨 | `web/follow.js`、`web/follow-metrics.js`、`web/person-worker.js` | `follow.test.ts`、`comparisonRenderer.test.ts`、`followMetrics.test.ts`、`personWorker.test.ts`、`personRuntime.test.ts` | `bun run test:unit` / `bun run check` | 合成框與回退邏輯已測；真實舞片、長時間記憶體與 iPhone/Safari 實拍仍未驗證 |
+| 節拍 | `web/beats.js`、`web/tempo.js`（另 `web/metronome.js` 目前無 `tests/unit/` 直接匯入測試） | `beats.test.ts`、`beatDisplay.test.ts`、`tempo.test.ts` | `bun run test:unit` / `bun run check` | 合成音訊與 BPM 邊界已測；`web/metronome.js` 與人工校拍、實聽、外接音訊裝置路由仍須另行瀏覽器／真機驗證 |
 
 ## 6. 仍未完成／未驗證項目
 
