@@ -15,6 +15,18 @@ export function beatPosition(grid, sourceMs) {
   const index = Math.floor((sourceMs - grid.firstBeatMs) * grid.bpm / 60_000 + 1e-9);
   return { eight: Math.floor(index / 8) + 1, beat: index % 8 + 1 };
 }
+/** @param {import('./types').BeatGrid} grid @param {number} eight @param {number} [beat] */
+export function beatTimestampMs(grid, eight, beat = 1) {
+  if (!grid || typeof grid !== 'object' || typeof grid.bpm !== 'number' || !Number.isFinite(grid.bpm) || grid.bpm < 20 || grid.bpm > 300
+    || !Number.isSafeInteger(grid.firstBeatMs) || grid.firstBeatMs < 0) {
+    throw new Error('拍點設定無效，無法反查時間。');
+  }
+  if (!Number.isSafeInteger(eight) || eight < 1 || !Number.isSafeInteger(beat) || beat < 1 || beat > 8) {
+    throw new Error('八拍編號須為正整數，拍數須介於 1–8。');
+  }
+  // 與 beatPosition 使用同一原片時間基準，避免慢速或重複 seek 累積浮點漂移。
+  return grid.firstBeatMs + ((eight - 1) * 8 + (beat - 1)) * 60_000 / grid.bpm;
+}
 /** @param {import('./types').BeatGrid} grid @param {number} rate */
 export function countInPlan(grid, rate) {
   if (![0.5, 0.75, 1].includes(rate) || ![4, 8].includes(grid.countInBeats)) throw new Error('請先保存拍數倒數及有效錄影速度。');
@@ -33,4 +45,55 @@ export function scheduleCountIn(audio, plan, startSeconds) {
     nodes.push({ oscillator, gain });
   }
   return () => { for (const { oscillator, gain } of nodes) { try { oscillator.stop(); } catch { /* 已結束仍可清理。 */ } oscillator.disconnect(); gain.disconnect(); } };
+}
+/**
+ * 平移拍點第一拍相位（例如 +4 拍用於 Salsa 1↔5 對調，或 ±0.5 拍微調）。
+ * 平移後若為負值，會以完整 8 拍週期（8 * 60000 / bpm）向後正規化至 >= 0，
+ * 以維持 beatPosition() 的八拍拍號語意（例如 +4 拍後原第 5 拍成為第 1 拍）。
+ * 若提供 durationMs 且最小合法第一拍 >= durationMs，則回傳 null。
+ * @param {import('./types').BeatGrid} grid
+ * @param {number} beatOffset
+ * @param {number} [durationMs]
+ * @returns {import('./types').BeatGrid | null}
+ */
+export function shiftBeatGridPhase(grid, beatOffset, durationMs) {
+  if (durationMs !== undefined && (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0)) {
+    throw new Error('影片長度須為正有限數值。');
+  }
+  const valid = validateBeatGrid(grid, durationMs ?? Number.POSITIVE_INFINITY);
+  if (typeof beatOffset !== 'number' || !Number.isFinite(beatOffset)) {
+    throw new Error('拍點偏移須為有限數值。');
+  }
+  const msPerBeat = 60_000 / valid.bpm;
+  const cycleMs = 8 * msPerBeat;
+  let shiftedMs = valid.firstBeatMs + beatOffset * msPerBeat;
+  // 以整組 8 拍而非單拍正規化負偏移，才能保留舞曲「第 1 拍／第 5 拍」的樂句相位。
+  if (Math.round(shiftedMs) < 0) {
+    // 扣除極小浮點誤差，避免整除倍數（如 -24 拍）因進位多加一組 8 拍。
+    const cycles = Math.ceil((-shiftedMs - 1e-9) / cycleMs);
+    shiftedMs += cycles * cycleMs;
+  }
+  // 加 0 將 -0 轉為 +0，避免嚴格比對時與預期整數 0 不符。
+  const nextFirstBeatMs = Math.round(shiftedMs) + 0;
+  if (!Number.isSafeInteger(nextFirstBeatMs) || nextFirstBeatMs < 0) return null;
+  if (durationMs !== undefined && nextFirstBeatMs >= durationMs) return null;
+  return { bpm: valid.bpm, firstBeatMs: nextFirstBeatMs, countInBeats: valid.countInBeats };
+}
+/**
+ * 依倍率縮放拍點 BPM（例如 0.5 倍半速或 2 倍倍速）。
+ * 若倍率非正有限數值，或縮放後超出 20–300 BPM 合法範圍，採 fail-closed 回傳 null。
+ * @param {import('./types').BeatGrid} grid
+ * @param {number} factor
+ * @returns {import('./types').BeatGrid | null}
+ */
+export function scaleBeatGridBpm(grid, factor) {
+  const valid = validateBeatGrid(grid, Number.POSITIVE_INFINITY);
+  if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) return null;
+  const rawBpm = valid.bpm * factor;
+  // 先以原始乘積配合極小容差檢查邊界，避免 39.99 × 0.5 四捨五入誤入 20 BPM，同時容許 60 × (1/3) 的浮點誤差。
+  if (!Number.isFinite(rawBpm) || rawBpm < 20 - 1e-9 || rawBpm > 300 + 1e-9) return null;
+  // 保留兩位小數以兼容半速後的 0.25／0.75 拍速（如 137.5 × 0.5 = 68.75）。
+  const nextBpm = Math.round(rawBpm * 100) / 100;
+  if (nextBpm < 20 || nextBpm > 300) return null;
+  return { bpm: nextBpm, firstBeatMs: valid.firstBeatMs, countInBeats: valid.countInBeats };
 }
