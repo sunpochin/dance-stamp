@@ -218,6 +218,15 @@ export interface Elements {
   "share": HTMLButtonElement;
   "output": HTMLVideoElement;
   "output-status": HTMLParagraphElement;
+  "contact-sheet-section": HTMLElement;
+  "contact-sheet-controls": HTMLFieldSetElement;
+  "contact-sheet-mode": HTMLSelectElement;
+  "contact-sheet-layout": HTMLSelectElement;
+  "contact-sheet-eight": HTMLSelectElement;
+  "contact-sheet-export": HTMLButtonElement;
+  "contact-sheet-download": HTMLAnchorElement;
+  "contact-sheet-status": HTMLParagraphElement;
+  "contact-sheet-preview": HTMLImageElement;
   "diagnostics": HTMLPreElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
