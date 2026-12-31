@@ -852,6 +852,18 @@ P0 整合靜態 `59fa4aa5134d6cbe` 的 0.5×／15 秒在 headless 與有視窗 C
 
 版本與測試限制見 [#18 證據](docs/evidence/issue-18-sharing.md)。同機隔離 context／系統 API stub 不代替真實跨裝置、OS 寄件或 Google Drive／Dropbox／iCloud Drive／AirDrop；未操作真人資料、相機、麥克風或雲端帳號，待 Claude Code 或使用者最終審查。
 
+### 2026-12-31 分享預覽與過期草稿防護補強（#18 稽核）
+
+**小朋友解說**：要寄出練習筆記前，清單現在也會用白話寫出你要帶走哪一段練習、快慢倍速、畫面有沒有翻面，還有疊影透明度，不用硬看程式碼才知道會送什麼。如果在分享視窗打開的時候，筆記在背景被更新過，按下「下載」或「交給系統分享」都會立刻把舊預覽清掉，並在視窗裡直接提醒你重新預覽，不會沒反應或誤傳舊版本。匯入預覽也會分清楚寫「分享筆記涵蓋影片」，不會讓人以為收到整份備份。
+
+**技術取捨與修正**：
+
+1. `#share-readable` 補列 `data.takes`、`data.recipes` 與 `data.exports`（含 `overlay` 透明度與中文化狀態標籤），仍透過共用 `line()` 以 `textContent` 渲染，避免將筆記文字當 HTML 執行，也不新增第二份資料篩選路徑。
+2. `#share-system` 原先在 `shareDraft.revision !== state.revision` 時僅靜默 `return`，會留下舊預覽與可點按鈕；現改呼叫 `invalidateShare()` 並在 `#share-summary` 明確提示重新預覽。`#share-download` 在過期版本或 `a.click()` 失敗時也同步寫入 `#share-summary`（原 `#status` 位於 modal 後方不易察覺），同時維持既有例外傳遞與資料不變性。
+3. 匯入對話框的 `#import-media` 依 `incoming.kind === 'share'` 區分「分享筆記涵蓋影片」與「備份影片」，不改動未涉及的儲存／媒體演算法或舊瀏覽器斷言。
+4. 擴充 `tests/unit/share.test.ts` 覆蓋多份練習／輸出並存時的最小閉包、重複選取去重、`recording` 正規化為 `interrupted`、`take`/`vs` 原檔名排除與明確允許、缺少配方拒絕、不同 `exportedAt` 重匯冪等、`overlay` 外觀重匯、偽造 `mediaIncluded: true` 清除與 `__proto__` 拒絕。
+5. 未納入本次改動的邊界：不變更 `validateBackup` 對 v1／v2 的相容契約，不新增雲端 API／OAuth／上傳服務；跨實體裝置與外部傳送途徑仍須實機驗收。
+
 
 ## 28. #19 手動拍點與拍數倒數
 

@@ -1948,12 +1948,24 @@ $('share-preview').addEventListener('click', () => operation(async () => {
   shareDraft = { file, revision: state.revision }; $('share-content').textContent = content;
   const line = text => { const p = document.createElement('p'); p.textContent = text; $('share-readable').append(p); };
   // 人先看得懂實際會傳的文字，再提供完整 JSON；兩份預覽都從同一個已篩選物件產生。
+  const shareStateLabels = { ready: '完成', interrupted: '中斷', failed: '失敗', recording: '錄影中' };
   for (const video of data.videos) {
     line('影片筆記：' + video.title);
     if (video.teacher !== undefined) line('老師：' + video.teacher);
     if (video.danceStyle !== undefined) line('舞風：' + video.danceStyle);
     if (video.recordedDate !== undefined) line('拍攝日期：' + video.recordedDate);
     for (const marker of data.markers.filter(m => m.videoId === video.id)) line(`${marker.startMs / 1000}${marker.endMs === undefined ? '' : '–' + marker.endMs / 1000} 秒 · ${marker.title}\n${fields.includes('note') ? marker.note : '（不含筆記正文）'}`);
+    // 練習與 VS 描述也列在白話預覽，避免使用者不展開原始 JSON 就漏核對時間範圍、對齊與疊影參數。
+    for (const take of data.takes.filter(t => t.referenceVideoId === video.id)) {
+      line(`練習：${take.referenceStartMs / 1000}–${take.referenceEndMs / 1000} 秒／${take.rate}×（狀態：${shareStateLabels[take.state] || take.state}，原片另傳）`);
+      for (const recipe of data.recipes.filter(r => r.takeId === take.id)) {
+        line(`配方：對齊偏移 ${recipe.offsetMs} ms、老師${recipe.referenceMirror ? '鏡像' : '原向'}、自己${recipe.selfMirror ? '鏡像' : '原向'}`);
+        for (const artifact of data.exports.filter(e => e.recipeId === recipe.id)) {
+          const layout = artifact.presentation?.layout === 'overlay' ? `、疊影透明度 ${artifact.presentation.opacity}` : '';
+          line(`VS 描述：${artifact.mimeType}（狀態：${shareStateLabels[artifact.state] || artifact.state}${layout}，VS 檔另傳）`);
+        }
+      }
+    }
   }
   for (const asset of data.assets) if (asset.originalName !== undefined) line('原檔名：' + asset.originalName);
   const allowed = [...$('share-fields').querySelectorAll('label')].filter(label => label.querySelector('input')?.checked).map(label => label.textContent);
@@ -1961,12 +1973,28 @@ $('share-preview').addEventListener('click', () => operation(async () => {
   try { $('share-system').hidden = !(typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })); } catch { $('share-system').hidden = true; }
 }));
 $('share-download').addEventListener('click', () => operation(async () => {
-  if (!shareDraft || shareDraft.revision !== state.revision) { invalidateShare(); throw new Error('內容已變更，請重新預覽。'); }
-  const a = document.createElement('a'); a.href = urlFor('share-notes', shareDraft.file); a.download = shareDraft.file.name; a.click();
-  $('share-summary').textContent = '已交給瀏覽器下載筆記檔；請確認下載完成，再自行傳送。沒有確認對方接收結果。';
+  if (!shareDraft || shareDraft.revision !== state.revision) {
+    invalidateShare();
+    // modal 開啟時底層 #status 被遮住，同步在 #share-summary 提示才能立即看到並重預覽。
+    $('share-summary').textContent = '內容已變更，請重新預覽。';
+    throw new Error('內容已變更，請重新預覽。');
+  }
+  try {
+    const a = document.createElement('a'); a.href = urlFor('share-notes', shareDraft.file); a.download = shareDraft.file.name; a.click();
+    $('share-summary').textContent = '已交給瀏覽器下載筆記檔；請確認下載完成，再自行傳送。沒有確認對方接收結果。';
+  } catch (error) {
+    $('share-summary').textContent = '下載未完成，原資料保留；請重試或改用其他傳送途徑。';
+    throw error;
+  }
 }));
 $('share-system').addEventListener('click', async () => {
-  if (active || shareSending || !shareDraft || shareDraft.revision !== state.revision) return;
+  if (active || shareSending || !shareDraft) return;
+  if (shareDraft.revision !== state.revision) {
+    // 防止版本變動後按鈕靜默無反應且留下舊預覽，清掉草稿並要求重新預覽。
+    invalidateShare();
+    $('share-summary').textContent = '內容已變更，請重新預覽。';
+    return;
+  }
   const draft = shareDraft;
   shareSending = true; updateControls();
   try {
@@ -1992,7 +2020,7 @@ $('restore').addEventListener('change', () => operation(async signal => {
 
   const count = kind => incoming.assets.filter(a => a.kind === kind).length;
   $('import-media').textContent = `JSON 不含影片：示範 ${count('reference')}、自己 ${count('take')}、VS ${count('vs')} 份描述。確認後請核對保存清單，缺片須另外選取並預覽確認。`;
-  $('import-media').textContent += ' 備份影片：' + incoming.videos.slice(0, 10).map(v => v.title).join('、') + (incoming.videos.length > 10 ? `等 ${incoming.videos.length} 份。` : '。');
+  $('import-media').textContent += (incoming.kind === 'share' ? ' 分享筆記涵蓋影片：' : ' 備份影片：') + incoming.videos.slice(0, 10).map(v => v.title).join('、') + (incoming.videos.length > 10 ? `等 ${incoming.videos.length} 份。` : '。');
   $('import-confirm').textContent = !plan.added ? '完成，沒有新資料' : plan.conflicts.length ? '另存衝突副本' : '確認匯入';
   $('import-dialog').showModal(); $('import-cancel').focus();
 }));
