@@ -39,13 +39,16 @@ function validSnapshotObject() {
   }
 }
 
-test('深層巢狀 JSON 炸彈（遠小於 10 MiB）由受控錯誤拒絕，不觸發堆疊溢位', () => {
+test('深層巢狀與寬陣列 JSON 炸彈（遠小於 10 MiB）由受控錯誤拒絕，不觸發堆疊溢位或無界入堆疊', () => {
   const deep = '{"a":'.repeat(25_000) + '1' + '}'.repeat(25_000)
   expect(() => parseBackup(deep)).toThrow('備份格式不正確')
   // 驗證正常結構在深度上限內不受影響，超過 32 層的垃圾物件會被攔截。
   let nested: Record<string, unknown> = { leaf: 1 }
   for (let i = 0; i < 40; i++) nested = { next: nested }
   expect(() => rejectDangerous(nested)).toThrow('備份格式不正確')
+  // 寬陣列超過節點預算（500,000）時須於入堆疊階段立即拒絕，避免先排入百萬物件造成記憶體尖峰。
+  const wide = Array.from({ length: 500_005 }, () => ({}))
+  expect(() => rejectDangerous(wide)).toThrow('備份格式不正確')
 })
 
 test('非法 recordedDate（9999-99-99）回報驗證錯誤而非未捕捉 RangeError', () => {

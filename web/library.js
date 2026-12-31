@@ -20,17 +20,20 @@ const courseDate = value => {
 const MAX_JSON_DEPTH = 32;
 const MAX_JSON_NODES = 500_000;
 export function rejectDangerous(value) {
-  // 改以顯式堆疊巡覽並限制深度與節點數，避免深層巢狀 JSON 炸彈（遠小於 10 MiB）觸發堆疊溢位或 CPU 停滯。
+  // 改以顯式堆疊巡覽並於入堆疊前即限制深度與節點數，避免深層巢狀炸彈或寬陣列（如百萬空物件）在出堆疊前耗盡記憶體。
   const stack = [{ node: value, depth: 0 }];
-  let visited = 0;
+  let queued = value && typeof value === 'object' ? 1 : 0;
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current?.node || typeof current.node !== 'object') continue;
-    check(current.depth <= MAX_JSON_DEPTH && ++visited <= MAX_JSON_NODES);
+    check(current.depth <= MAX_JSON_DEPTH);
     for (const key of Object.keys(current.node)) {
       check(!['__proto__', 'constructor', 'prototype'].includes(key));
       const child = current.node[key];
-      if (child && typeof child === 'object') stack.push({ node: child, depth: current.depth + 1 });
+      if (child && typeof child === 'object') {
+        check(current.depth + 1 <= MAX_JSON_DEPTH && ++queued <= MAX_JSON_NODES);
+        stack.push({ node: child, depth: current.depth + 1 });
+      }
     }
   }
 }

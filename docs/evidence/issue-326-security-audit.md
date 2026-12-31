@@ -30,7 +30,7 @@
 
 | 編號 | 嚴重度 | 驗證方式 | 位置（修改前） | 問題說明與影響 | 處置狀態 |
 | --- | --- | --- | --- | --- | --- |
-| F-01 | P2 | 實測重現（PoC） | `web/library.js:16-21` | `rejectDangerous` 採無界遞迴；約 150 KB（25,000 層巢狀，遠小於 10 MiB）JSON 在 Bun 觸發 `RangeError: Maximum call stack size exceeded` 而非受控驗證錯誤。 | **已修復**：改為顯式堆疊巡覽，`MAX_JSON_DEPTH = 32`、`MAX_JSON_NODES = 500_000` 並匯出共用。 |
+| F-01 | P2 | 實測重現（PoC）＋外部審查 | `web/library.js:16-21` | `rejectDangerous` 採無界遞迴；約 150 KB（25,000 層巢狀，遠小於 10 MiB）JSON 在 Bun 觸發 `RangeError: Maximum call stack size exceeded` 而非受控驗證錯誤。後續 Greptile Review 另指出初版僅於出堆疊時檢查節點上限，寬陣列仍會先大量入堆疊。 | **已修復**：改為顯式堆疊巡覽，`MAX_JSON_DEPTH = 32`、`MAX_JSON_NODES = 500_000` 於入堆疊前即扣減預算並匯出共用。 |
 | F-02 | P2 | 實測重現（PoC） | `web/cloud-snapshot.js:30-40` | `validateSnapshot` 未對外層 JSON 執行 `rejectDangerous`、未捕捉 `JSON.parse` 例外、UUID regex `/^[a-f0-9-]{36}$/` 接受 36 個連字號，且遠端媒體（`fileId !== null`）接受 `text/html` 等非 `video/*` MIME。 | **已修復**：捕捉解析錯誤、重用 `rejectDangerous`、收緊標準 UUID 格式並於 `fileId !== null` 強制 `video/*` MIME。 |
 | F-03 | P2 | 實測重現（PoC） | `web/cloud-sharing.js:4, 73` | `prepareVideoShare` 接受 DEL（`0x7f`）與 Unicode 雙向控制字元（如 `\u202E`），可視覺偽裝分享檔名副檔名；`listVideoShares` 於單筆缺少 `appProperties` 時拋出 `TypeError`。 | **已修復**：拒絕 C0/C1 與 bidi 控制符；`listVideoShares` 安全讀取 `appProperties` 並檢查字串型別。 |
 | F-04 | P2 | 靜態推論＋單元回歸 | `web/cloud-share-ui.js:50-53` | 合併 `localStorage` 分享工作時未驗證 `local.id` 格式與 `key === prefix + local.id`，且 `{ ...known.get(local.id), ...local }` 讓損壞或遭竄改的本機紀錄覆寫遠端權威欄位（`permissionId`、`operation`、`size`、`name`）。 | **已修復**：抽出並匯出 `mergeLocalShareJob`；遠端欄位一律優先，僅在 `operation`/`size` 吻合時補回 `hashes` 或尚未補存之遠端 `permissionId` 收據以保留恢復能力。 |
