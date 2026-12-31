@@ -76,11 +76,12 @@ nav a { color: #c5ced0; padding: 10px 4px; min-height: 46px; }
 .overlay-layout, .adjusted-side-fields { grid-template-columns: 1fr; }
 /* 窄版先顯示調整滑桿，再顯示預覽，避免使用者得越過整張影片才找得到控制。 */
 @media (max-width: 800px) { .overlay-workspace, .adjusted-side-workspace { grid-template-columns: 1fr; } #overlay-layout, #adjusted-side-layout, .overlay-preview, .adjusted-side-preview { grid-column: 1; grid-row: auto; } .overlay-preview, .adjusted-side-preview { position: static; } }
-/* 局部放大鏡預設緊湊排成一區，選中預設按鈕時用明確對比框提示當前身體部位。 */
+/* 局部放大鏡預設緊湊排成一區，選中預設按鈕時用明確對比框提示當前身體部位；沿用 .settings 的 minmax(min(100%, 11rem), 1fr) 避免 320px/200% 放大溢出。 */
 .loupe-controls { margin: 12px 0; }
+#loupe-controls button { max-width: 100%; }
 .loupe-presets button[aria-pressed="true"] { border-color: #70ba9c; background: #11251e; color: #b9f2c8; }
-.loupe-fields { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
-.loupe-controls .check-label { flex-direction: row; align-items: center; }
+.loupe-controls .check-label { flex-direction: row; align-items: center; min-width: 0; max-width: 100%; }
+.loupe-controls .check-label input { flex-shrink: 0; }
 
 
 
