@@ -163,7 +163,9 @@ export function createDiffHotspotsUI(options) {
 
   /** @param {boolean} available */
   function update(available) {
-    const sourceKey = available ? options.sourceKey() : '';
+    // 即使暫時不可比較（例如微調參數造成無重疊），仍保留實際來源鍵，
+    // 避免誤判換片而清掉既有分析結果並讓下方 ephemeralNote 恢復分支變死碼。
+    const sourceKey = options.sourceKey();
     if (sourceKey !== lastSourceKey) {
       // 換片後舊時間點會指向錯誤影片，必須清空；同片微調則保留並標示過期。
       lastSourceKey = sourceKey;
