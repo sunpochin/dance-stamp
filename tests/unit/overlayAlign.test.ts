@@ -432,7 +432,7 @@ describe('web/main.js 疊影自動對齊 handler 回歸保護', () => {
 
     const run = new Function(
       'deps',
-      `const { $, urls, recipe, comparison, overlayPresentation, following, reference, self, mediaAction, abortIfNeeded, positions, align, status, frameCrop, overlay, detectOverlayPeople, alignDetectedOverlay, formatAutoAlignFailure, overlayAlignmentToSliderValues, drawOverlay, updateIntersection } = deps;
+      `const { $, urls, recipe, comparison, overlayPresentation, following, isDefaultLoupe, loupeState, reference, self, mediaAction, abortIfNeeded, positions, align, status, frameCrop, overlay, detectOverlayPeople, alignDetectedOverlay, formatAutoAlignFailure, overlayAlignmentToSliderValues, drawOverlay, updateIntersection } = deps;
        return (${handlerSource});`,
     )({
       $: (id: string) => elements[id],
@@ -441,6 +441,8 @@ describe('web/main.js 疊影自動對齊 handler 回歸保護', () => {
       comparison: () => ({ durationMs: 4000 }),
       overlayPresentation: () => ({ reference: { scale: 1, x: 0, y: 0 } }),
       following: { assertCoverage() {}, track: () => null },
+      isDefaultLoupe: () => true,
+      loupeState: { preset: 'full', zoom: 1, panX: 0, panY: 0 },
       reference,
       self,
       mediaAction: (video: typeof reference, eventName: string) => {
@@ -479,6 +481,38 @@ describe('web/main.js 疊影自動對齊 handler 回歸保護', () => {
     await promise;
     expect(detectCalls).toBe(1);
     expect(alignCalls).toBe(0);
+  });
+
+  test('局部放大鏡啟用時誠實拒絕自動等高對齊，避免 frameCrop 與 loupeCrop 投影不一致', async () => {
+    const handlerSource = extractMainClickHandler(mainSource, 'overlay-auto-align');
+    const elements: Record<string, { value: string; textContent: string }> = {
+      'overlay-auto-align-status': { value: '', textContent: '' },
+      'overlay-self-scale': { value: '125', textContent: '' },
+    };
+    let detectCalls = 0;
+    const statuses: string[] = [];
+    const run = new Function(
+      'deps',
+      `const { $, urls, recipe, comparison, overlayPresentation, following, isDefaultLoupe, loupeState, status, detectOverlayPeople } = deps;
+       return (${handlerSource});`,
+    )({
+      $: (id: string) => elements[id],
+      urls: new Map([['reference', 'blob:ref'], ['self', 'blob:self']]),
+      recipe: () => ({ referenceMirror: false, selfMirror: false }),
+      comparison: () => ({ durationMs: 4000 }),
+      overlayPresentation: () => ({ reference: { scale: 1, x: 0, y: 0 } }),
+      following: { assertCoverage() {}, track: () => null },
+      isDefaultLoupe: () => false,
+      loupeState: { preset: 'footwork', zoom: 2, panX: 0, panY: 0 },
+      status: (msg: string) => statuses.push(msg),
+      detectOverlayPeople: async () => { detectCalls += 1; return { reference: [], self: [] }; },
+    }) as (signal: AbortSignal) => Promise<void>;
+
+    await run(new AbortController().signal);
+    expect(detectCalls).toBe(0);
+    expect(elements['overlay-self-scale'].value).toBe('125');
+    expect(elements['overlay-auto-align-status'].textContent).toContain('全身 1×');
+    expect(statuses[0]).toContain('全身 1×');
   });
 
   test('音軌自動對齊成功更新 offset 與重設 scrub 時，會清除先前疊影對齊摘要', async () => {
