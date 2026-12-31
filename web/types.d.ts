@@ -105,6 +105,15 @@ export interface Elements {
   "copy-self": HTMLButtonElement;
   "reference-download": HTMLAnchorElement;
   "audio-status": HTMLParagraphElement;
+  "audio-monitor-section": HTMLElement;
+  "audio-monitor-controls": HTMLFieldSetElement;
+  "monitor-mode": HTMLSelectElement;
+  "monitor-blend-controls": HTMLDivElement;
+  "monitor-ref-gain": HTMLInputElement;
+  "monitor-ref-gain-value": HTMLOutputElement;
+  "monitor-self-gain": HTMLInputElement;
+  "monitor-self-gain-value": HTMLOutputElement;
+  "monitor-status": HTMLParagraphElement;
   "offset-controls": HTMLFieldSetElement;
   "library-panel": HTMLElement;
   "storage-status": HTMLParagraphElement;
