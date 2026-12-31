@@ -7,6 +7,7 @@ import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
+import { isDefaultLoupe, loupeLabel, normalizeLoupe, presetLoupe } from './zoom-loupe.js';
 import { createFollowUI } from './follow-ui.js';
 import { createCloudUI } from './cloud-ui.js';
 
@@ -51,6 +52,12 @@ const overlayLayoutFields = /** @type {const} */ ([
 const adjustedSideFields = /** @type {const} */ ([
   ['adjusted-reference-scale', 'adjusted-reference-scale-value'], ['adjusted-reference-x', 'adjusted-reference-x-value'], ['adjusted-reference-y', 'adjusted-reference-y-value'],
   ['adjusted-self-scale', 'adjusted-self-scale-value'], ['adjusted-self-x', 'adjusted-self-x-value'], ['adjusted-self-y', 'adjusted-self-y-value'],
+]);
+let loupeState = presetLoupe('full');
+const loupePresetButtons = /** @type {const} */ ([
+  ['full', 'loupe-full'],
+  ['footwork', 'loupe-footwork'],
+  ['upper-frame', 'loupe-upper-frame'],
 ]);
 const sourceTimelines = [
   { video: reference, slider: $('reference-seek'), time: $('reference-seek-time'), ruler: $('reference-ruler'), chosen: $('reference-chosen-start'), buttons: $('reference-seek-buttons'), duration: () => referenceDurationMs, start: () => Number($('start').value) },
@@ -213,10 +220,12 @@ function updateOverlayControls() {
   adjustedSide.hidden = !available; $('adjusted-side-empty').hidden = available;
   $('adjusted-side-layout').disabled = $('overlay-layout').disabled;
   $('adjusted-side-status').textContent = !available || $('adjusted-side-layout').disabled ? $('overlay-layout-status').textContent : '左右各自調大小與位置，試著讓兩邊的人物一樣大、靠近中間。';
+  $('loupe-controls').disabled = $('overlay-layout').disabled;
+  updateLoupeStatus(available);
   if (available) {
-    // 只認已提交成功的來源 URL；壞檔與取消回復舊片時，不能順便丟掉使用者的對齊。
+    // 只認已提交成功的來源 URL；壞檔與取消回復舊片時，不能順便丟掉使用者的對齊與放大鏡視角。
     const sources = `${urls.get('reference')}\n${urls.get('self')}`;
-    if (sources !== overlaySources) { overlaySources = sources; resetOverlayLayout(false); resetAdjustedSide(false); }
+    if (sources !== overlaySources) { overlaySources = sources; resetOverlayLayout(false); resetAdjustedSide(false); resetLoupe(false); }
   }
   $('export-controls').disabled = !available || !!active || storageUnconfirmed();
   if (available && !active) { const value = recipe(); drawOverlay(value); drawAdjustedSide(value); }
@@ -366,24 +375,59 @@ function resetAdjustedSide(repaint = true) {
   }
   if (repaint && !adjustedSide.hidden) drawAdjustedSide(recipe());
 }
+function currentLoupe() { return normalizeLoupe(loupeState); }
+// 回傳 null 而非 undefined，避免傳入 draw／drawOverlay 時誤觸預設參數 currentLoupe() 而把預覽放大鏡烘進未勾選的匯出成品。
+function currentExportLoupe() { return $('loupe-export').checked && !isDefaultLoupe(loupeState) ? currentLoupe() : null; }
+function updateLoupeStatus(available = !overlay.hidden) {
+  $('loupe-status').textContent = !available
+    ? '先選好老師與自己的影片，並確認兩片有共同的比較區間，即可使用腳步／手勢局部放大鏡。'
+    : $('loupe-controls').disabled
+      ? '正在處理影片，完成後即可繼續調整放大鏡。'
+      : `目前：${loupeLabel(loupeState)}（兩側同步放大，左右平移已配合單側鏡像）。`;
+}
+function syncLoupeControls() {
+  const state = currentLoupe();
+  for (const [preset, id] of loupePresetButtons) $(id).setAttribute('aria-pressed', String(state.preset === preset));
+  $('loupe-zoom').value = String(state.zoom); $('loupe-zoom-value').textContent = `${state.zoom.toFixed(1)}×`;
+  const panX = Math.round(state.panX * 100), panY = Math.round(state.panY * 100);
+  $('loupe-pan-x').value = String(panX); $('loupe-pan-x-value').textContent = `${panX}%`;
+  $('loupe-pan-y').value = String(panY); $('loupe-pan-y-value').textContent = `${panY}%`;
+}
+function applyLoupe(next, repaint = true) {
+  loupeState = normalizeLoupe(next);
+  syncLoupeControls();
+  updateLoupeStatus();
+  if (repaint && !overlay.hidden && !active) draw(recipe());
+  if ($('loupe-export').checked) updateIntersection();
+}
+function resetLoupe(repaint = true) {
+  loupeState = presetLoupe('full');
+  $('loupe-export').checked = false;
+  syncLoupeControls();
+  updateLoupeStatus();
+  if (repaint && !overlay.hidden && !active) draw(recipe());
+}
 function comparisonSources() {
   return {
     reference: { frame: videoFrame(reference), track: following.track('reference') },
     self: { frame: videoFrame(self), track: following.track('self') },
   };
 }
-function drawOverlay(value, target = overlay, targetContext = overlayContext, presentation = overlayPresentation()) {
-  renderOverlay(targetContext, target.width, target.height, comparisonSources(), value, presentation);
+/** @param {import('./types').Comparison} value @param {HTMLCanvasElement} [target] @param {CanvasRenderingContext2D} [targetContext] @param {import('./types').OverlayPresentation} [presentation] @param {import('./types').LoupeState | null} [loupe] */
+function drawOverlay(value, target = overlay, targetContext = overlayContext, presentation = overlayPresentation(), loupe = currentLoupe()) {
+  renderOverlay(targetContext, target.width, target.height, comparisonSources(), value, presentation, loupe);
 }
-function drawAdjustedSide(value) {
+/** @param {import('./types').Comparison} value @param {import('./types').LoupeState | null} [loupe] */
+function drawAdjustedSide(value, loupe = currentLoupe()) {
   if (adjustedSide.hidden) return;
   const values = adjustedSideFields.map(([input]) => Number($(input).value) / 100);
-  renderAdjustedSide(adjustedSideContext, canvas, comparisonSources(), value, values);
+  renderAdjustedSide(adjustedSideContext, canvas, comparisonSources(), value, values, loupe);
 }
-function draw(value, withOverlay = true) {
-  drawSideBySide(context, comparisonSources(), value);
+/** @param {import('./types').Comparison} value @param {boolean} [withOverlay] @param {import('./types').LoupeState | null} [loupe] */
+function draw(value, withOverlay = true, loupe = currentLoupe()) {
+  drawSideBySide(context, comparisonSources(), value, loupe);
   // 合成時只畫輸出來源，額外試看框不增加編碼期間的繪圖負擔。
-  if (withOverlay) { drawOverlay(value); drawAdjustedSide(value); }
+  if (withOverlay) { drawOverlay(value, overlay, overlayContext, overlayPresentation(), loupe); drawAdjustedSide(value, loupe); }
 }
 async function align(value, elapsedMs, signal, waitForFrame = false) {
   reference.pause(); self.pause();
@@ -805,6 +849,13 @@ for (const [input, output] of adjustedSideFields) $(input).addEventListener('inp
   if (!adjustedSide.hidden) drawAdjustedSide(recipe());
 });
 $('adjusted-side-reset').addEventListener('click', () => resetAdjustedSide());
+for (const [preset, id] of loupePresetButtons) $(id).addEventListener('click', () => applyLoupe(presetLoupe(preset)));
+$('loupe-zoom').addEventListener('input', () => applyLoupe({ ...loupeState, zoom: Number($('loupe-zoom').value) }));
+$('loupe-pan-x').addEventListener('input', () => applyLoupe({ ...loupeState, panX: Number($('loupe-pan-x').value) / 100 }));
+$('loupe-pan-y').addEventListener('input', () => applyLoupe({ ...loupeState, panY: Number($('loupe-pan-y').value) / 100 }));
+$('loupe-export').addEventListener('change', updateIntersection);
+$('loupe-reset').addEventListener('click', () => { resetLoupe(); updateIntersection(); });
+syncLoupeControls();
 $('export-layout').addEventListener('change', updateIntersection);
 $('scrub').addEventListener('change', () => operation(async signal => { await align(recipe(), Number($('scrub').value) * 1000, signal); status('已定位兩側畫面。'); }));
 // 兩區各有清楚入口，但共用操作鎖與時間映射，不能同時啟動兩套音訊或播放迴圈。
@@ -825,9 +876,9 @@ for (const [id, label] of /** @type {const} */ ([['play', '左右比較'], ['ove
 });
 $('export').addEventListener('click', () => operation(async signal => {
   following.assertCoverage();
-  const value = recipe(), presentation = currentPresentation();
-  // 操作鎖固定本輪可見度與位置；直接以輸出尺寸繪製，避免放大低解析預覽。
-  const render = () => presentation ? drawOverlay(value, canvas, context, presentation) : draw(value, false);
+  const value = recipe(), presentation = currentPresentation(), exportLoupe = currentExportLoupe();
+  // 操作鎖固定本輪可見度、位置與放大鏡；未勾選匯出放大時 exportLoupe 為 null，不會誤用預覽視角。
+  const render = () => presentation ? drawOverlay(value, canvas, context, presentation, exportLoupe) : draw(value, false, exportLoupe);
   let stream, recording, blob, buffer, bufferSource, destination, audioStartedAt;
   const muted = reference.muted;
   await saveCurrentRecipe(value, signal);
@@ -875,7 +926,7 @@ $('export').addEventListener('click', () => operation(async signal => {
       status('合成中，請保持此頁在前景。取消後仍可重試。');
     }, () => !bufferSource ? NaN : audio.state === 'running' ? Math.max(0, (audio.currentTime - audioStartedAt) * 1000) : Infinity, render);
     blob = await recording.stop();
-    diagnostics.export = { ...measured, mime: blob.type, bytes: blob.size, requestedWidth: 1280, requestedHeight: 720, recipe: value, ...(presentation ? { presentation } : {}) };
+    diagnostics.export = { ...measured, mime: blob.type, bytes: blob.size, requestedWidth: 1280, requestedHeight: 720, recipe: value, ...(presentation ? { presentation } : {}), ...(exportLoupe ? { loupe: exportLoupe } : {}) };
     const temporary = URL.createObjectURL(blob), validationVideo = document.createElement('video');
     validationVideo.muted = true; validationVideo.playsInline = true;
     // 用獨立元素驗證新檔，取消或壞檔不能破壞上一個成功輸出的播放器。
@@ -887,7 +938,7 @@ $('export').addEventListener('click', () => operation(async signal => {
     }
     finally { validationVideo.removeAttribute('src'); validationVideo.load(); URL.revokeObjectURL(temporary); }
     abortIfNeeded(signal);
-    outputBlob = blob; outputAssetId = null; outputRecipe = recipeSignature(value); download('output-download', blob, presentation ? 'dance-overlay' : 'dance-vs');
+    outputBlob = blob; outputAssetId = null; outputRecipe = recipeSignature(value, exportLoupe); download('output-download', blob, presentation ? 'dance-overlay' : 'dance-vs');
     $('output-download').textContent = presentation ? '下載疊影影片' : '下載 VS 影片';
     $('output-status').textContent = `這支${$('export-layout').value === 'overlay' ? '疊影' : '左右並排'}影片對應目前的比較設定。`;
     output.pause(); output.src = urls.get('output-download'); output.hidden = false;
@@ -1349,9 +1400,9 @@ function overlayPresentation() {
   return { layout: 'overlay', opacity: Number($('overlay-opacity').value) / 100, reference: layer(0), self: layer(3) };
 }
 function currentPresentation() { return $('export-layout').value === 'overlay' ? overlayPresentation() : undefined; }
-function recipeSignature(value) {
-  // 相同時間與原片仍可能輸出不同外觀；調整疊影不能誤標舊片為新結果。
-  return JSON.stringify({ referenceVideoId: currentVideoId, selfAssetId: state.data.takes.find(t => t.id === activeTakeId)?.cameraAssetId, ...value, presentation: currentPresentation(), following: following.signature() });
+function recipeSignature(value, exportLoupe = currentExportLoupe()) {
+  // 相同時間與原片仍可能輸出不同外觀；調整疊影或匯出放大視角不能誤標舊片為新結果。
+  return JSON.stringify({ referenceVideoId: currentVideoId, selfAssetId: state.data.takes.find(t => t.id === activeTakeId)?.cameraAssetId, ...value, presentation: currentPresentation(), ...(exportLoupe && !isDefaultLoupe(exportLoupe) ? { loupe: exportLoupe } : {}), following: following.signature() });
 }
 /** @param {import('./types').Comparison} [value] @param {AbortSignal} [signal] */
 async function saveCurrentRecipe(value = recipe(), signal) {
