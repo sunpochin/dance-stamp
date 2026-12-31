@@ -88,6 +88,23 @@ CI 沿用完整 check，另執行相同 package／check:package。只建立及�
 
 固定main `7dede9f` 的本輪建置有25檔（含`_headers`），最大為14,466,654bytes的WASM；檔數與每檔大小均低於上述Free靜態限制。這只核對此版公開程式資產，不能證明帳戶的共用額度或帳單。
 
+2026-12-29 部署前整備盤點（以 `e86ec22` 基底建置靜態版本 `56183fbb2bd528b1`）：當時 `dist/web/` 共 **39 檔**、**33,296,859 bytes（31.75 MiB）**，其中 SW manifest 涵蓋 **37 檔**（不含 `sw.js` 與 `_headers`），最大單檔仍為 `vision-simd.wasm`（14,466,654 bytes / 13.80 MiB），低於 Cloudflare Free 的 20,000 檔／單檔 25 MiB 上限。現階段主要缺口如下（保留現行政策，不擅自修改帳戶或執行正式部署）：
+
+- **Workers vs Pages 設定差異**：`wrangler.jsonc` 為 **Workers Static Assets**（`assets.directory: "./dist/web"`、`previews: {}`、`build.command: "bun run build"`、無 `main` 與 `run_worker_first`）；不含 Pages 專用的 `pages_build_output_dir`。若改用 Cloudflare Pages 須以 CLI 明確指定 `dist/web`。
+- **乾淨網址轉址與 `.tflite` MIME**：未明設 `assets.html_handling`（預設 `auto-trailing-slash` 會把 `/metronome.html` 307 轉址至 `/metronome`，目前靠 `web/sw.js` 的 `navigationResponse` 緩和）；`person-model.tflite` 未於 `_headers` 指定 `Content-Type: application/octet-stream`（`issue-15-hosted-preview.md` 曾實測託管站缺 MIME，且若改用分路徑規則須同步檢核 `web/sw.js`）。
+- **安全強化與 PWA 體驗**：`e86ec22` 快照當時 `_headers` 尚未加 `Referrer-Policy` 與 `X-Frame-Options: DENY`（該項已於後續 `#327` / `origin/main` `2b5bc42` 補齊，現行 `dist/web/` 共 **52 檔**、**35,025,821 bytes／33.40 MiB**、SW manifest **50 項**、版本 `b63226a4134a825a`）；`index.html` 尚未附 `<link rel="manifest">` 供加入主畫面顯示設定。
+- **追蹤防護與建置前置**：`vision-bundle.js` 含 MediaPipe 內建記錄端點字串 `odml.pa.googleapis.com/v1/log`，現行 CSP `connect-src` 已主動阻擋；Cloudflare 控制台 **Web Analytics 必須維持關閉**，以免邊緣注入 `cloudflareinsights.com`。另外 `scripts/build-web.ts` 乾淨建置會由官方 Storage 下載 4.6 MB 模型並驗 SHA-256，且不自行檢查 `.bun-version`。
+
+一鍵本機體檢與部署前檢查入口（**不會自動上傳或部署**）：
+
+```sh
+bun run preview:check                                          # 建置並檢查白名單、CSP、零追蹤、SW manifest 與大小上限
+bun --no-env-file scripts/preview-ready.ts --print-deploy-cmd  # 印出安全的 wrangler 預覽指令（僅乾跑／preview-alias）
+bun run preview:local                                          # 檢核通過後啟動 http://127.0.0.1:4174/ 靜態預覽
+```
+
+拿到 HTTPS 預覽網址後，請直接依 [免費預覽真機體檢清單](DEVICE_PREVIEW_CHECKLIST.md) 完成 iPhone／Android 實測並以匿名欄位回填 `#3`、`#14`、`#15`。
+
 Workers Builds另按建置時間計算：Free每月3,000分鐘、帳戶同時1個建置、單次20分鐘上限，見[官方建置限制](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/)。這和Pages每月500次建置、GitHub Actions測試工作時間、訪客的靜態請求都不同；剩餘分鐘與其他專案共用情況未查證。新增支出、必要外部服務、正式發行與來源切換仍依原核准規則處理。
 
 託管只放靜態應用，不放使用者的課程片、相機錄影或備份。主機仍會收到載入／更新請求與一般連線中繼資料，不能把「影片不自動上傳」解釋為完全沒有網路或主機紀錄。
