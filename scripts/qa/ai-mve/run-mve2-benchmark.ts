@@ -18,7 +18,8 @@ function parseArgs(argv: string[]) {
     const idx = argv.indexOf(flag);
     if (idx < 0) return undefined;
     const value = argv[idx + 1];
-    if (!value) throw new Error(`參數 ${flag} 缺少對應數值`);
+    // 拒絕緊接的另一個長選項旗標（如 --model --seconds），避免把旗標誤當檔名建立或下載。
+    if (!value || value.startsWith('--')) throw new Error(`參數 ${flag} 缺少對應數值`);
     return value;
   };
   const secondsRaw = get('--seconds');

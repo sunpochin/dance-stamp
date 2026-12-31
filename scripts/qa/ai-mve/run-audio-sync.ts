@@ -244,7 +244,8 @@ if (import.meta.main) {
     const idx = args.indexOf(flag);
     if (idx < 0) return undefined;
     const value = args[idx + 1];
-    if (!value) {
+    // 拒絕緊接的另一個長選項旗標（如 --output --anonymize），避免把旗標誤當路徑。
+    if (!value || value.startsWith('--')) {
       console.error(`參數 ${flag} 缺少對應數值`);
       process.exit(1);
     }
