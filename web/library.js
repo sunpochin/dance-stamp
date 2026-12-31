@@ -11,12 +11,27 @@ const id = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const text = (value, limit = 500) => typeof value === 'string' && value.length <= limit;
 export const moveStatuses = { wanted: '想練', practicing: '練習中', learned: '會了' };
-const courseDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toISOString().slice(0, 10) === value;
-function rejectDangerous(value) {
-  if (!value || typeof value !== 'object') return;
-  for (const key of Object.keys(value)) {
-    check(!['__proto__', 'constructor', 'prototype'].includes(key));
-    rejectDangerous(value[key]);
+const courseDate = value => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value);
+  // 9999-99-99 會產生 Invalid Date；先檢查時間戳有效再呼叫 toISOString，避免漏出未捕捉 RangeError。
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+const MAX_JSON_DEPTH = 32;
+const MAX_JSON_NODES = 500_000;
+export function rejectDangerous(value) {
+  // 改以顯式堆疊巡覽並限制深度與節點數，避免深層巢狀 JSON 炸彈（遠小於 10 MiB）觸發堆疊溢位或 CPU 停滯。
+  const stack = [{ node: value, depth: 0 }];
+  let visited = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current?.node || typeof current.node !== 'object') continue;
+    check(current.depth <= MAX_JSON_DEPTH && ++visited <= MAX_JSON_NODES);
+    for (const key of Object.keys(current.node)) {
+      check(!['__proto__', 'constructor', 'prototype'].includes(key));
+      const child = current.node[key];
+      if (child && typeof child === 'object') stack.push({ node: child, depth: current.depth + 1 });
+    }
   }
 }
 /** @returns {import('./types').OverlayPresentation | undefined} */
