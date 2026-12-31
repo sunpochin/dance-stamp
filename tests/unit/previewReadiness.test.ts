@@ -288,6 +288,26 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   }
   expect(auditExternalUrls('index.html', '<script data-x=a\'>alert(1)</script><p>\'</p>', ["'self'"], knownWithIndex).errors.some(err => err.includes('內嵌 script'))).toBe(true)
   expect(auditExternalUrls('index.html', '<a href="&#104;ttps://local.invalid/anything">x</a>', ["'self'"], knownWithIndex).errors.some(err => err.includes('未核准外部連結'))).toBe(true)
+  for (const html of [
+    '<!--><script src="//evil.example/x.js"></script>',
+    '<!---><script>alert(1)</script>',
+    '<!-- x --!><script src="//evil.example/x.js"></script><!-- -->',
+    '<title><!--</title><script src="//evil.example/x.js"></script>',
+    '<style>/*<!--*/</style><img src="//evil.example/a.png">',
+    '<textarea><!--</textarea><script src="//evil.example/x.js"></script>',
+    '<noscript><!--</noscript><script src="//evil.example/x.js"></script>',
+    '<script/>alert(1)</script>',
+    '<script src="main.js"/>alert(1)</script>',
+    '<div style="background:url(&quot; //evil.example/p.png&quot;)"></div>',
+    '<div style="background:url(&quot;ht&#x09;tps://evil.example/p.png&quot;)"></div>',
+    '<div style="background:url(&quot;ht\\\ntps://evil.example/p.png&quot;)"></div>',
+    '<div style="background:url(\\2f\\2f evil.example/p.png)"></div>',
+    '<div style="background:url&lpar;//evil.example/p.png&rpar;"></div>',
+    '<div style="background:image-set(&#x27;&#x2f;&#x2f;evil.example/p.png&#x27; 1x)"></div>',
+    '<div style="background:url(https://drive.google.com/a.png)"></div>',
+  ]) {
+    expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
+  }
   let nestedSrcdoc = '<img src="a.png">'
   for (let i = 0; i < 5; i++) {
     const escaped = nestedSrcdoc.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

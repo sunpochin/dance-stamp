@@ -339,8 +339,8 @@ function extractHttpUrls(content: string): string[] {
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
-  // 僅匹配帶引號／反引號的 //host... 字面量，避免誤判一般 // 單行註解。
-  for (const match of content.matchAll(/(['"`])\/\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[:/?#][^\s'"`<>)]*)?)\1/gi)) {
+  // 僅匹配帶引號／反引號的 //host... 與反斜線網路路徑字面量，避免誤判一般 // 單行註解。
+  for (const match of content.matchAll(/(['"`])(?:\/\/|\\\\|\/\\|\\\/)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[:/?#][^\s'"`<>)]*)?)\1/gi)) {
     urls.push(`https://${match[2]}`)
   }
   return urls
@@ -355,13 +355,15 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   colon: ':',
   sol: '/',
   bsol: '\\',
+  lpar: '(',
+  rpar: ')',
   tab: '\t',
   newline: '\n',
 }
 
 function decodeHtmlEntities(value: string): string {
-  // 先還原 HTML 字元參照再做 URL 正規化，防止以 &#104; / &#x2f; / &colon; 繞過靜態掃描。
-  return value.replace(/&#x([0-9a-f]+);?|&#([0-9]+);?|&(amp|lt|gt|quot|apos|colon|sol|bsol|tab|newline);/gi, (raw, hex, dec, named) => {
+  // 先還原 HTML 字元參照再做 URL 正規化，防止以 &#104; / &#x2f; / &colon; / &lpar; 繞過靜態掃描。
+  return value.replace(/&#x([0-9a-f]+);?|&#([0-9]+);?|&(amp|lt|gt|quot|apos|colon|sol|bsol|lpar|rpar|tab|newline);/gi, (raw, hex, dec, named) => {
     if (named) return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? raw
     const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
     return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD'
@@ -376,25 +378,60 @@ function trimControlAndSpace(value: string): string {
   return value.slice(start, end)
 }
 
+function decodeCssEscapes(css: string): string {
+  // 先展開 CSS 反斜線換行與十六進位跳脫字元（如 \2f、\\\n），避免透過跳脫躲過 url() 與協定掃描。
+  return css
+    .replace(/\\\r?\n/g, '')
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_raw, hex) => {
+      const cp = Number.parseInt(hex, 16)
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD'
+    })
+}
+
 interface ScannedHtmlTag {
   tag: string
   attrs: Map<string, string>
   body?: string
 }
 
+const RAW_HTML_TEXT_TAGS = new Set(['script', 'style', 'title', 'textarea', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes'])
+const TAG_NAME_STICKY = /([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>])/y
+
+function findHtmlCommentEnd(content: string, afterOpener: number): number {
+  if (content[afterOpener] === '>') return afterOpener + 1
+  if (content.startsWith('->', afterOpener)) return afterOpener + 2
+  const normalEnd = content.indexOf('-->', afterOpener)
+  const bangEnd = content.indexOf('--!>', afterOpener)
+  if (normalEnd === -1 && bangEnd === -1) return content.length
+  if (bangEnd !== -1 && (normalEnd === -1 || bangEnd < normalEnd)) return bangEnd + 4
+  return normalEnd + 3
+}
+
 function scanHtmlTags(content: string): ScannedHtmlTag[] {
   const tags: ScannedHtmlTag[] = []
   let i = 0
+  let foreignDepth = 0
   const len = content.length
   while (i < len) {
     const lt = content.indexOf('<', i)
     if (lt === -1) break
     if (content.startsWith('<!--', lt)) {
-      const endComment = content.indexOf('-->', lt + 4)
-      i = endComment === -1 ? len : endComment + 3
+      i = findHtmlCommentEnd(content, lt + 4)
       continue
     }
-    const nameMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>])/.exec(content.slice(lt + 1))
+    if (content[lt + 1] === '/') {
+      TAG_NAME_STICKY.lastIndex = lt + 2
+      const closeName = TAG_NAME_STICKY.exec(content)
+      if (closeName) {
+        const closeTag = closeName[1].toLowerCase()
+        if ((closeTag === 'svg' || closeTag === 'math') && foreignDepth > 0) foreignDepth--
+      }
+      const closeGt = content.indexOf('>', lt + 2)
+      i = closeGt === -1 ? len : closeGt + 1
+      continue
+    }
+    TAG_NAME_STICKY.lastIndex = lt + 1
+    const nameMatch = TAG_NAME_STICKY.exec(content)
     if (!nameMatch) {
       i = lt + 1
       continue
@@ -443,10 +480,14 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       }
       if (!attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal))
     }
+    const isForeignSelfClosing = selfClosing && foreignDepth > 0
+    if ((tag === 'svg' || tag === 'math') && !selfClosing) foreignDepth++
     let body: string | undefined
-    if (tag === 'script' && !selfClosing) {
+    // 在一般 HTML 環境中 <script/> 等原始文字標籤不會自閉合，唯有進入 <svg>/<math> 外部內容時才允許自閉合。
+    if (RAW_HTML_TEXT_TAGS.has(tag) && !isForeignSelfClosing) {
       const rest = content.slice(pos)
-      const closeMatch = /<\/script\b[^>]*>/i.exec(rest)
+      const closePattern = new RegExp(`</${tag}(?=[\\s/>])[^>]*>`, 'i')
+      const closeMatch = closePattern.exec(rest)
       if (closeMatch) {
         body = rest.slice(0, closeMatch.index)
         pos += closeMatch.index + closeMatch[0].length
@@ -521,6 +562,20 @@ function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassifi
   }
 }
 
+function auditCssExternalReferences(file: string, rawCss: string, errors: string[]): void {
+  const css = decodeCssEscapes(rawCss)
+  // 檢核樣式內的 scheme 字面量（含移除引號內控制字元與 tab/換行後的變形），且不套用 <a> 的使用者連結白名單。
+  for (const url of [...extractHttpUrls(css), ...extractHttpUrls(css.replace(/[\t\n\r]+/g, '')), ...extractProtocolRelativeUrls(css)]) {
+    errors.push(`${file}: 包含未核准外部網址：${url}`)
+  }
+  for (const match of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\)/gi)) {
+    const inner = match[1] ?? match[2] ?? match[3] ?? ''
+    if (classifyHtmlTarget(file, inner).kind === 'external') {
+      errors.push(`${file}: 禁止樣式外部資源引用：${inner}`)
+    }
+  }
+}
+
 function auditHtmlContent(
   file: string,
   content: string,
@@ -537,6 +592,9 @@ function auditHtmlContent(
     // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
     if (tag === 'script' && body && body.trim().length > 0) {
       errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
+    }
+    if (tag === 'style' && body) {
+      auditCssExternalReferences(file, body, errors)
     }
     const entries: Array<{ attr: string; target: string }> = []
     for (const attr of HTML_URL_ATTRS) {
@@ -584,15 +642,7 @@ function auditHtmlContent(
     }
     const style = attrs.get('style')
     if (style) {
-      for (const url of extractHttpUrls(style)) {
-        const origin = originOf(url)
-        if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
-          errors.push(`${file}: 包含未核准外部網址：${url}`)
-        }
-      }
-      for (const match of style.matchAll(/url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
-        errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1]}`)
-      }
+      auditCssExternalReferences(file, style, errors)
     }
     const srcdoc = attrs.get('srcdoc')
     if (srcdoc) {
