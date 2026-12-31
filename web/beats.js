@@ -15,6 +15,18 @@ export function beatPosition(grid, sourceMs) {
   const index = Math.floor((sourceMs - grid.firstBeatMs) * grid.bpm / 60_000 + 1e-9);
   return { eight: Math.floor(index / 8) + 1, beat: index % 8 + 1 };
 }
+/** @param {import('./types').BeatGrid} grid @param {number} eight @param {number} [beat] */
+export function beatTimestampMs(grid, eight, beat = 1) {
+  if (!grid || typeof grid !== 'object' || typeof grid.bpm !== 'number' || !Number.isFinite(grid.bpm) || grid.bpm < 20 || grid.bpm > 300
+    || !Number.isSafeInteger(grid.firstBeatMs) || grid.firstBeatMs < 0) {
+    throw new Error('拍點設定無效，無法反查時間。');
+  }
+  if (!Number.isSafeInteger(eight) || eight < 1 || !Number.isSafeInteger(beat) || beat < 1 || beat > 8) {
+    throw new Error('八拍編號須為正整數，拍數須介於 1–8。');
+  }
+  // 與 beatPosition 使用同一原片時間基準，避免慢速或重複 seek 累積浮點漂移。
+  return grid.firstBeatMs + ((eight - 1) * 8 + (beat - 1)) * 60_000 / grid.bpm;
+}
 /** @param {import('./types').BeatGrid} grid @param {number} rate */
 export function countInPlan(grid, rate) {
   if (![0.5, 0.75, 1].includes(rate) || ![4, 8].includes(grid.countInBeats)) throw new Error('請先保存拍數倒數及有效錄影速度。');
