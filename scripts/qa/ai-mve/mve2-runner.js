@@ -132,9 +132,12 @@ function drawSquarePadded(ctx, size, source, sw, sh) {
   return { dx, dy, dw, dh };
 }
 
-function waitVideoEvent(video, eventName) {
+function waitVideoEvent(video, eventName, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
+    // page.evaluate 不套用 page.setDefaultTimeout，需自行逾時避免影片卡死無限等待。
+    const timer = setTimeout(() => done(new Error(`video ${eventName} timeout (${timeoutMs}ms)`)), timeoutMs);
     const done = (err) => {
+      clearTimeout(timer);
       video.removeEventListener(eventName, ok);
       video.removeEventListener('error', fail);
       err ? reject(err) : resolve();
@@ -152,19 +155,22 @@ async function runBaselineSeekEfficientDet(blob, startSec, endSec, hz) {
   const { simd, instance: detector } = await createDetector('efficientdet', 'CPU');
   const video = /** @type {HTMLVideoElement} */ (document.getElementById('probe-video'));
   const url = URL.createObjectURL(blob);
-  video.src = url;
-  video.load();
-  await waitVideoEvent(video, 'loadeddata');
-  const initMs = performance.now() - initBegan;
-
-  const duration = Math.min(endSec, video.duration);
-  const timestamps = buildTimestamps(startSec, duration, hz);
-  const canvas = new OffscreenCanvas(640, 640);
-  const ctx = canvas.getContext('2d', { willReadFrequently: false });
   const decodeSamples = [], inferSamples = [], boxes = [], sampledBoxes = [];
+  let timestamps = [];
   let detectedFrames = 0;
+  let initMs = 0;
 
   try {
+    video.src = url;
+    video.load();
+    await waitVideoEvent(video, 'loadeddata');
+    initMs = performance.now() - initBegan;
+
+    const duration = Math.min(endSec, video.duration);
+    timestamps = buildTimestamps(startSec, duration, hz);
+    const canvas = new OffscreenCanvas(640, 640);
+    const ctx = canvas.getContext('2d', { willReadFrequently: false });
+
     for (let i = 0; i < timestamps.length; i++) {
       const t = timestamps[i];
       const dBegan = performance.now();
@@ -230,27 +236,30 @@ async function runMediabunnyAnalysis(blob, mode, kind, delegate, startSec, endSe
   const initBegan = performance.now();
   const { simd, instance } = await createDetector(kind, delegate);
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
-  const track = await input.getPrimaryVideoTrack();
-  if (!track || !await track.canDecode()) throw new Error('Mediabunny 無法解碼此影片軌');
-  const duration = Math.min(endSec, await track.computeDuration());
-  const sw = await track.getDisplayWidth();
-  const sh = await track.getDisplayHeight();
-  const timestamps = buildTimestamps(startSec, duration, hz);
-
-  // 控制最大長邊為 640，減少無謂像素拷貝，並兼顧對齊公平性。
-  const scale = Math.min(1, 640 / Math.max(sw, sh));
-  const dw = Math.max(2, Math.round((sw * scale) / 2) * 2);
-  const dh = Math.max(2, Math.round((sh * scale) / 2) * 2);
-  const canvas = kind === 'efficientdet' ? new OffscreenCanvas(640, 640) : new OffscreenCanvas(dw, dh);
-  const ctx = canvas.getContext('2d', { willReadFrequently: false });
-  const initMs = performance.now() - initBegan;
-
-  const sink = new VideoSampleSink(track);
-  const iterator = sink.samplesAtTimestamps(timestamps);
+  let iterator;
+  let initMs = 0;
   const decodeSamples = [], inferSamples = [], boxes = [], bodySpans = [], sampledBoxes = [];
   let detectedFrames = 0, lastPoseTsMs = -1;
 
   try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || !await track.canDecode()) throw new Error('Mediabunny 無法解碼此影片軌');
+    const duration = Math.min(endSec, await track.computeDuration());
+    const sw = await track.getDisplayWidth();
+    const sh = await track.getDisplayHeight();
+    const timestamps = buildTimestamps(startSec, duration, hz);
+
+    // 控制最大長邊為 640，減少無謂像素拷貝，並兼顧對齊公平性。
+    const scale = Math.min(1, 640 / Math.max(sw, sh));
+    const dw = Math.max(2, Math.round((sw * scale) / 2) * 2);
+    const dh = Math.max(2, Math.round((sh * scale) / 2) * 2);
+    const canvas = kind === 'efficientdet' ? new OffscreenCanvas(640, 640) : new OffscreenCanvas(dw, dh);
+    const ctx = canvas.getContext('2d', { willReadFrequently: false });
+    initMs = performance.now() - initBegan;
+
+    const sink = new VideoSampleSink(track);
+    iterator = sink.samplesAtTimestamps(timestamps);
+
     for (let i = 0; i < timestamps.length; i++) {
       const t = timestamps[i];
       const dBegan = performance.now();
@@ -313,7 +322,7 @@ async function runMediabunnyAnalysis(blob, mode, kind, delegate, startSec, endSe
       if (i % (hz * 10) === 0) sampledBoxes.push({ timeSec: t, box: normBox });
     }
   } finally {
-    await iterator.return?.();
+    await iterator?.return?.();
     instance.close();
     input.dispose();
   }
@@ -341,6 +350,7 @@ async function runMediabunnyExport10s(blob) {
   const totalBegan = performance.now();
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
   let output, videoIter, audioIter;
+  let finalized = false;
   try {
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack || !await videoTrack.canDecode()) throw new Error('無法解碼影片');
@@ -432,6 +442,7 @@ async function runMediabunnyExport10s(blob) {
       })(),
     ]);
     await output.finalize();
+    finalized = true;
     const bytes = output.target.buffer?.byteLength ?? 0;
     const totalExportMs = performance.now() - totalBegan;
     return {
@@ -445,6 +456,8 @@ async function runMediabunnyExport10s(blob) {
       realtimeSpeedup: Number(((exportSec * 1000) / totalExportMs).toFixed(2)),
     };
   } finally {
+    // 匯出未完成時主動 cancel，確保 Mediabunny 釋放內部編碼器資源。
+    if (output && !finalized) await output.cancel().catch(() => {});
     await videoIter?.return?.().catch(() => {});
     await audioIter?.return?.().catch(() => {});
     input.dispose();

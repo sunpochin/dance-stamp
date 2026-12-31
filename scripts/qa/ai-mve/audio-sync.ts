@@ -76,6 +76,12 @@ export function fftRadix2(re: Float64Array, im: Float64Array, inverse = false): 
  * 預設在 8 kHz 下每 10ms 一格（frameSize=256 / 32ms），只看每個節拍起音變化而非絕對音量。
  */
 export function spectralFluxEnvelope(pcm: Float32Array, sampleRate = 8000, hopMs = 10): Float64Array {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    throw new RangeError(`sampleRate 必須為正有限數值，收到 ${sampleRate}`);
+  }
+  if (!Number.isFinite(hopMs) || hopMs <= 0) {
+    throw new RangeError(`hopMs 必須為正有限數值，收到 ${hopMs}`);
+  }
   const frameSize = 256;
   const hopSamples = Math.max(1, Math.round((sampleRate * hopMs) / 1000));
   if (pcm.length < frameSize) return new Float64Array(0);
@@ -127,6 +133,9 @@ export function spectralFluxEnvelope(pcm: Float32Array, sampleRate = 8000, hopMs
 
 /** 依示範播放速度 rate 重取樣包絡：0.75× 示範代表 self 時間前進 1 秒時，ref 只前進 0.75 秒。 */
 export function resampleEnvelope(env: Float64Array, rate: number): Float64Array {
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new RangeError(`rate 必須為正有限數值，收到 ${rate}`);
+  }
   if (rate === 1 || env.length < 2) return env;
   const outLength = Math.floor((env.length - 1) / rate) + 1;
   const out = new Float64Array(outLength);
@@ -160,6 +169,12 @@ export function crossCorrelateFft(
   hopMs = 10,
   maxOffsetSec?: number,
 ): { lag: number; offsetMs: number; correlation: number; confidenceRatio: number } {
+  if (!Number.isFinite(hopMs) || hopMs <= 0) {
+    throw new RangeError(`hopMs 必須為正有限數值，收到 ${hopMs}`);
+  }
+  if (maxOffsetSec !== undefined && (!Number.isFinite(maxOffsetSec) || maxOffsetSec < 0)) {
+    throw new RangeError(`maxOffsetSec 必須為非負有限數值，收到 ${maxOffsetSec}`);
+  }
   const m = refEnv.length;
   const n = selfEnv.length;
   const minOverlap = Math.max(Math.round(2000 / hopMs), Math.floor(Math.min(m, n) * 0.4));
@@ -190,7 +205,8 @@ export function crossCorrelateFft(
 
   const refPref = prefixSums(refEnv);
   const selfPref = prefixSums(selfEnv);
-  const lagLimit = maxOffsetSec ? Math.round((maxOffsetSec * 1000) / hopMs) : Infinity;
+  // 區分明確傳入 0（僅搜尋零延遲）與未指定（不限制延遲），避免 falsy 判斷誤放寬成 Infinity。
+  const lagLimit = maxOffsetSec !== undefined ? Math.round((maxOffsetSec * 1000) / hopMs) : Infinity;
   const minLag = Math.max(-(m - minOverlap), -lagLimit);
   const maxLag = Math.min(n - minOverlap, lagLimit);
   const count = maxLag - minLag + 1;
@@ -223,25 +239,28 @@ export function crossCorrelateFft(
   // 避開主峰 ±250ms 的肩部，找第二高獨立峰計算區辨比（confidenceRatio）。
   const excludeRadius = Math.max(1, Math.round(250 / hopMs));
   let secondBest = 0;
+  let hasSecondPeak = false;
   for (let i = 0; i < count; i++) {
     if (Math.abs(i - bestIdx) <= excludeRadius) continue;
+    hasSecondPeak = true;
     if (scores[i] > secondBest) secondBest = scores[i];
   }
 
-  // 三點拋物線內插，取得低於 1 格（<10ms）的子格對齊偏移。
+  // 三點拋物線內插僅在嚴格凹向下（denom < 0）時微調極大值，避免平坦或凹向上區間推離主峰。
   let refinedLag = minLag + bestIdx;
   if (bestIdx > 0 && bestIdx < count - 1) {
     const left = scores[bestIdx - 1];
     const center = scores[bestIdx];
     const right = scores[bestIdx + 1];
     const denom = left - 2 * center + right;
-    if (Math.abs(denom) > 1e-9) {
+    if (denom < -1e-9) {
       const delta = Math.max(-0.5, Math.min(0.5, (0.5 * (left - right)) / denom));
       refinedLag += delta;
     }
   }
 
-  const confidenceRatio = bestScore > 0 ? bestScore / Math.max(secondBest, 1e-6) : 0;
+  // 若搜尋視窗窄到肩部外無任何可比較樣本（如 maxOffsetSec=0），不可用 1e-6 分母偽造超高區辨比。
+  const confidenceRatio = hasSecondPeak && bestScore > 0 ? bestScore / Math.max(secondBest, 1e-6) : 0;
   return {
     lag: refinedLag,
     offsetMs: Math.round(refinedLag * hopMs),
@@ -263,6 +282,11 @@ export function estimateAudioOffset(
   const started = performance.now();
   const hopMs = options.hopMs ?? 10;
   const rates = options.rates ?? [1, 0.75, 0.5];
+  for (const rate of rates) {
+    if (!Number.isFinite(rate) || rate <= 0) {
+      throw new RangeError(`rates 內每筆倍率必須為正有限數值，收到 ${rate}`);
+    }
+  }
   const refEnv = spectralFluxEnvelope(refPcm, sampleRate, hopMs);
   const selfEnv = spectralFluxEnvelope(selfPcm, sampleRate, hopMs);
 
