@@ -405,8 +405,9 @@ async function timeline(value, signal, exporting, captureFrame = () => {}, start
   const { durationMs } = comparison(value);
   const first = positions(value, 0);
   reference.playbackRate = value.rate; self.playbackRate = 1;
-  // 匯出強制鎖定老師單軌輸出並靜音監聽；共同預覽才套用使用者所選的監聽模式。
+  // 匯出強制鎖定老師單軌輸出並靜音監聽；共同預覽才套用使用者所選的監聽模式並同步最新實際狀態。
   audioMonitor.apply({ exporting, practicing: false });
+  if (!exporting) updateAudioMonitorUI();
   const starting = new AbortController(), cancelStart = () => starting.abort(signal.reason);
   signal.addEventListener('abort', cancelStart, { once: true }); if (signal.aborted) cancelStart();
   try {

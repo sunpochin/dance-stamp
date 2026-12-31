@@ -317,6 +317,7 @@ export function createAudioMonitor(config) {
   let merger = null;
   /** @type {'direct' | 'stereo-panner' | 'channel-merger'} */
   let graphRoute = 'direct';
+  let splitGraphUnavailable = false;
   /** @type {{ muted: boolean, volume: number } | null} */
   let nativeReferenceSnapshot = null;
 
@@ -346,12 +347,15 @@ export function createAudioMonitor(config) {
 
   /** @param {MonitorOptions} [options] @returns {MonitorPlan} */
   function plan(options = {}) {
-    const caps = audioContext
-      ? capabilities(audioContext)
-      : {
-          hasStereoPanner: typeof globalThis.StereoPannerNode === 'function',
-          hasChannelMerger: typeof globalThis.ChannelMergerNode === 'function',
-        };
+    // 執行期建立或接線分軌節點失敗後，plan() 必須同步反映降級，避免介面誤稱左右分軌成功。
+    const caps = splitGraphUnavailable
+      ? { hasStereoPanner: false, hasChannelMerger: false }
+      : audioContext
+        ? capabilities(audioContext)
+        : {
+            hasStereoPanner: typeof globalThis.StereoPannerNode === 'function',
+            hasChannelMerger: typeof globalThis.ChannelMergerNode === 'function',
+          };
     return computeMonitorGains(state, {
       allowElementSource,
       hasStereoPanner: caps.hasStereoPanner,
@@ -395,52 +399,89 @@ export function createAudioMonitor(config) {
     }
   }
 
+  function rollbackToDirectGraph() {
+    if (!audioContext) return;
+    if (refPanner) {
+      safeDisconnect(refGain, refPanner);
+      safeDisconnect(refPanner, audioContext.destination);
+    }
+    if (selfPanner) {
+      safeDisconnect(selfGain, selfPanner);
+      safeDisconnect(selfPanner, audioContext.destination);
+    }
+    if (merger) {
+      safeDisconnect(refGain, merger);
+      safeDisconnect(selfGain, merger);
+      safeDisconnect(merger, audioContext.destination);
+    }
+    refPanner = null;
+    selfPanner = null;
+    merger = null;
+    if (refGain) {
+      safeDisconnect(refGain, audioContext.destination);
+      refGain.connect(audioContext.destination);
+    }
+    if (selfGain) {
+      safeDisconnect(selfGain, audioContext.destination);
+      selfGain.connect(audioContext.destination);
+    }
+    graphRoute = 'direct';
+  }
+
   /** @param {MonitorPlan} next */
   function activateSplitGraph(next) {
     if (!audioContext || !refGain || !refSource) return false;
     if (!ensureSelfGraph() || !selfGain) return false;
-    if (next.route === 'stereo-panner') {
-      if (graphRoute === 'channel-merger') restoreDirectGraph();
-      if (!refPanner || !selfPanner) {
-        refPanner = audioContext.createStereoPanner();
-        selfPanner = audioContext.createStereoPanner();
-        safeDisconnect(refGain, audioContext.destination);
-        refGain.connect(refPanner);
-        refPanner.connect(audioContext.destination);
-        safeDisconnect(selfGain, audioContext.destination);
-        selfGain.connect(selfPanner);
-        selfPanner.connect(audioContext.destination);
-        graphRoute = 'stereo-panner';
-      }
-      refPanner.pan.value = next.referencePan;
-      selfPanner.pan.value = next.selfPan;
-      return true;
-    }
-    if (next.route === 'channel-merger') {
-      if (graphRoute !== 'channel-merger') {
-        if (!merger) merger = audioContext.createChannelMerger(2);
-        // 由直連或 StereoPanner 切換至 ChannelMerger 時先斷舊輸出，避免左右耳疊加造成雙倍音量。
-        if (graphRoute === 'stereo-panner') {
-          if (refPanner) {
-            safeDisconnect(refGain, refPanner);
-            safeDisconnect(refPanner, audioContext.destination);
-          }
-          if (selfPanner) {
-            safeDisconnect(selfGain, selfPanner);
-            safeDisconnect(selfPanner, audioContext.destination);
-          }
-          refPanner = null;
-          selfPanner = null;
-        } else {
+    try {
+      if (next.route === 'stereo-panner') {
+        if (graphRoute === 'channel-merger') restoreDirectGraph();
+        if (!refPanner || !selfPanner) {
+          const nextRefPanner = audioContext.createStereoPanner();
+          const nextSelfPanner = audioContext.createStereoPanner();
+          refPanner = nextRefPanner;
+          selfPanner = nextSelfPanner;
           safeDisconnect(refGain, audioContext.destination);
+          refGain.connect(nextRefPanner);
+          nextRefPanner.connect(audioContext.destination);
           safeDisconnect(selfGain, audioContext.destination);
+          selfGain.connect(nextSelfPanner);
+          nextSelfPanner.connect(audioContext.destination);
+          graphRoute = 'stereo-panner';
         }
-        refGain.connect(merger, 0, 0);
-        selfGain.connect(merger, 0, 1);
-        merger.connect(audioContext.destination);
-        graphRoute = 'channel-merger';
+        refPanner.pan.value = next.referencePan;
+        selfPanner.pan.value = next.selfPan;
+        return true;
       }
-      return true;
+      if (next.route === 'channel-merger') {
+        if (graphRoute !== 'channel-merger') {
+          if (!merger) merger = audioContext.createChannelMerger(2);
+          // 由直連或 StereoPanner 切換至 ChannelMerger 時先斷舊輸出，避免左右耳疊加造成雙倍音量。
+          if (graphRoute === 'stereo-panner') {
+            if (refPanner) {
+              safeDisconnect(refGain, refPanner);
+              safeDisconnect(refPanner, audioContext.destination);
+            }
+            if (selfPanner) {
+              safeDisconnect(selfGain, selfPanner);
+              safeDisconnect(selfPanner, audioContext.destination);
+            }
+            refPanner = null;
+            selfPanner = null;
+          } else {
+            safeDisconnect(refGain, audioContext.destination);
+            safeDisconnect(selfGain, audioContext.destination);
+          }
+          refGain.connect(merger, 0, 0);
+          selfGain.connect(merger, 0, 1);
+          merger.connect(audioContext.destination);
+          graphRoute = 'channel-merger';
+        }
+        return true;
+      }
+    } catch {
+      // 建立或接線失敗時立即還原直連，防止斷線後預覽永久靜音，並退回混音降級。
+      rollbackToDirectGraph();
+      return false;
     }
     return false;
   }
@@ -470,6 +511,7 @@ export function createAudioMonitor(config) {
     const useSplit = next.route === 'stereo-panner' || next.route === 'channel-merger';
     if (useSplit && audioContext && refSource && refGain) {
       if (!activateSplitGraph(next)) {
+        splitGraphUnavailable = true;
         next = computeMonitorGains(state, {
           allowElementSource,
           ...options,

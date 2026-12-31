@@ -379,6 +379,10 @@ describe('createAudioMonitor 單例節點與生命週期', () => {
     const degraded = monitor.apply()
     expect(degraded.route).toBe('native-fallback')
     expect(degraded.fallbackReason).toBe('no-split-node')
+    // 失敗後 plan() 與狀態文字皆須同步回報降級，避免介面仍宣稱耳機左右分軌。
+    expect(monitor.plan().route).toBe('native-fallback')
+    expect(monitor.plan().fallbackReason).toBe('no-split-node')
+    expect(formatMonitorControlStatus(monitor.plan())).not.toContain('左耳老師音樂')
 
     // 已在第一個 context 綁定成功的 self 元素，換到新 context 時不可再呼叫 createMediaElementSource。
     const ctx1 = createFakeAudioContext()
@@ -399,6 +403,69 @@ describe('createAudioMonitor 單例節點與生命週期', () => {
     m2.attach({ context: ctx2.context, referenceSource: ref2Src, referenceGain: ref2Gain })
     m2.setState({ mode: 'split-lr' })
     expect(m2.apply().route).toBe('native-fallback')
+    expect(m2.plan().fallbackReason).toBe('no-split-node')
     expect(ctx2.created.sources.length).toBe(1)
+  })
+
+  test('StereoPanner 與 ChannelMerger 建立或接線途中拋錯時還原直連並降級混音', () => {
+    // 1) createStereoPanner 拋錯
+    const pannerCreateErr = createFakeAudioContext({ stereoPanner: true, channelMerger: true })
+    pannerCreateErr.context.createStereoPanner = () => { throw new Error('boom createStereoPanner') }
+    const refA = createFakeMedia(false, 1), selfA = createFakeMedia(true, 0)
+    const refSrcA = pannerCreateErr.context.createMediaElementSource(refA)
+    const refGainA = pannerCreateErr.context.createGain()
+    refSrcA.connect(refGainA).connect(pannerCreateErr.context.destination)
+    const mA = createAudioMonitor({ reference: refA, self: selfA, allowElementSource: true })
+    mA.attach({ context: pannerCreateErr.context, referenceSource: refSrcA, referenceGain: refGainA })
+    mA.setState({ mode: 'split-lr' })
+    const resA = mA.apply()
+    expect(resA.route).toBe('native-fallback')
+    expect(resA.fallbackReason).toBe('no-split-node')
+    expect(mA.getGraphRoute()).toBe('direct')
+    expect(mA.plan().fallbackReason).toBe('no-split-node')
+    expect(pannerCreateErr.connections.filter(c => c.from === 'gain-1' && c.to === 'destination').length).toBe(1)
+    expect(pannerCreateErr.connections.filter(c => c.from === 'gain-2' && c.to === 'destination').length).toBe(1)
+
+    // 2) StereoPanner 斷開舊連線後 connect 拋錯
+    const pannerConnErr = createFakeAudioContext({ stereoPanner: true, channelMerger: true })
+    pannerConnErr.context.createStereoPanner = () => {
+      const node = createFakeNode('bad-panner', pannerConnErr.connections)
+      node.connect = () => { throw new Error('boom panner connect') }
+      return node
+    }
+    const refB = createFakeMedia(false, 1), selfB = createFakeMedia(true, 0)
+    const refSrcB = pannerConnErr.context.createMediaElementSource(refB)
+    const refGainB = pannerConnErr.context.createGain()
+    refSrcB.connect(refGainB).connect(pannerConnErr.context.destination)
+    const mB = createAudioMonitor({ reference: refB, self: selfB, allowElementSource: true })
+    mB.attach({ context: pannerConnErr.context, referenceSource: refSrcB, referenceGain: refGainB })
+    mB.setState({ mode: 'split-lr' })
+    const resB = mB.apply()
+    expect(resB.route).toBe('native-fallback')
+    expect(mB.getGraphRoute()).toBe('direct')
+    expect(pannerConnErr.connections.filter(c => c.from === 'gain-1' && c.to === 'destination').length).toBe(1)
+    expect(pannerConnErr.connections.filter(c => c.from === 'gain-2' && c.to === 'destination').length).toBe(1)
+
+    // 3) ChannelMerger 建立後 connect 拋錯
+    const mergerConnErr = createFakeAudioContext({ stereoPanner: false, channelMerger: true })
+    mergerConnErr.context.createChannelMerger = () => {
+      const node = createFakeNode('bad-merger', mergerConnErr.connections)
+      node.connect = () => { throw new Error('boom merger connect') }
+      return node
+    }
+    const refC = createFakeMedia(false, 1), selfC = createFakeMedia(true, 0)
+    const refSrcC = mergerConnErr.context.createMediaElementSource(refC)
+    const refGainC = mergerConnErr.context.createGain()
+    refSrcC.connect(refGainC).connect(mergerConnErr.context.destination)
+    const mC = createAudioMonitor({ reference: refC, self: selfC, allowElementSource: true })
+    mC.attach({ context: mergerConnErr.context, referenceSource: refSrcC, referenceGain: refGainC })
+    mC.setState({ mode: 'split-lr' })
+    const resC = mC.apply()
+    expect(resC.route).toBe('native-fallback')
+    expect(resC.fallbackReason).toBe('no-split-node')
+    expect(mC.getGraphRoute()).toBe('direct')
+    expect(mergerConnErr.connections.filter(c => c.from === 'gain-1' && c.to === 'destination').length).toBe(1)
+    expect(mergerConnErr.connections.filter(c => c.from === 'gain-2' && c.to === 'destination').length).toBe(1)
+    expect(mergerConnErr.connections.some(c => c.to === 'bad-merger')).toBe(false)
   })
 })
