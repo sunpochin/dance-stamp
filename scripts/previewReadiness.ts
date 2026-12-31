@@ -417,7 +417,7 @@ function decodeJsStringEscape(content: string, backslashIndex: number): { text: 
 }
 
 function extractJsStringLiterals(content: string): string[] {
-  // 依 JS 詞法掃描註解（含 Annex B <!-- / -->）、正規表示式（區分 .prop / ++ / if() / label: / function & class 表達式）、單／雙引號與樣板字面量。
+  // 依 JS 詞法掃描註解（含 Annex B <!-- / -->）、正規表示式（區分 .prop / ++ / if() / for await / label: / function & class 表達式 / 物件方法），以及字串與樣板字面量。
   const literals: string[] = []
   const len = content.length
   type OpenerEntry =
@@ -426,18 +426,36 @@ function extractJsStringLiterals(content: string): string[] {
     | { type: 'brace'; kind: 'block' | 'expr' | 'exprBody' | 'template'; ternaryDepth: number; inAsync: boolean; inGenerator: boolean; inFunction: boolean }
   const openers: OpenerEntry[] = []
   type LexToken = 'semiOrBlockEnd' | 'dot' | 'ctrl' | 'for' | 'declKw' | 'regexPrefixKw' | 'blockPrefixKw' | 'arrow' | 'exprOp' | 'otherExprEnd'
+  interface PendingAsyncState {
+    isExprPos: boolean
+    afterExportDefault: boolean
+    isMethodCandidate: boolean
+  }
+  interface PendingBraceState {
+    kind: 'block' | 'exprBody'
+    inAsync: boolean
+    inGenerator: boolean
+    inFunction: boolean
+  }
   let lastToken: LexToken = 'semiOrBlockEnd'
   let canStartRegex = true
   let atLineStart = true
   let rootTernaryDepth = 0
   let asiOnNewline = false
+  let labelAsiPending = false
   let afterExport = false
   let afterExportDefault = false
+  let justSawComma = false
+  let justClosedNormalParen = false
+  let arrowIsAsync = false
+  let inTopLevelDecl = false
+  let inTopLevelDeclLhs = false
   let topLevelDeclaredAwait = false
-  let pendingAsync: { targetDepth: number; isExprPos: boolean } | null = null
-  let pendingGenerator: { targetDepth: number } | null = null
-  let pendingBrace: { targetDepth: number; kind: 'block' | 'exprBody'; inAsync: boolean; inGenerator: boolean; inFunction: boolean } | null = null
-  let pendingArrowAsync: { targetDepth: number; mode: 'ident' | 'parenClosed' } | null = null
+  const pendingAsyncByDepth = new Map<number, PendingAsyncState>()
+  const pendingMethodAsyncByDepth = new Set<number>()
+  const pendingGeneratorByDepth = new Set<number>()
+  const pendingBraceByDepth = new Map<number, PendingBraceState>()
+  const pendingArrowAsyncByDepth = new Set<number>()
   let i = 0
 
   const currentScopeFlags = () => {
@@ -476,10 +494,30 @@ function extractJsStringLiterals(content: string): string[] {
     }
   }
 
+  const prunePendingAbove = (depth: number): void => {
+    for (const key of pendingAsyncByDepth.keys()) if (key > depth) pendingAsyncByDepth.delete(key)
+    for (const key of pendingMethodAsyncByDepth) if (key > depth) pendingMethodAsyncByDepth.delete(key)
+    for (const key of pendingGeneratorByDepth) if (key > depth) pendingGeneratorByDepth.delete(key)
+    for (const key of pendingBraceByDepth.keys()) if (key > depth) pendingBraceByDepth.delete(key)
+    for (const key of pendingArrowAsyncByDepth) if (key > depth) pendingArrowAsyncByDepth.delete(key)
+  }
+
   const resetPendingStatementFlags = () => {
     asiOnNewline = false
+    labelAsiPending = false
     afterExport = false
     afterExportDefault = false
+    justSawComma = false
+    justClosedNormalParen = false
+    arrowIsAsync = false
+  }
+
+  const clearNonArrowPendingAtCurrentDepth = () => {
+    const depth = openers.length
+    pendingAsyncByDepth.delete(depth)
+    pendingArrowAsyncByDepth.delete(depth)
+    pendingMethodAsyncByDepth.delete(depth)
+    pendingGeneratorByDepth.delete(depth)
   }
 
   const readTemplateChunk = (start: number): number => {
@@ -498,6 +536,7 @@ function extractJsStringLiterals(content: string): string[] {
         canStartRegex = false
         lastToken = 'otherExprEnd'
         atLineStart = false
+        clearNonArrowPendingAtCurrentDepth()
         resetPendingStatementFlags()
         return pos + 1
       }
@@ -523,10 +562,16 @@ function extractJsStringLiterals(content: string): string[] {
     const code = content.charCodeAt(i)
     if (isJsLineTerminator(code)) {
       atLineStart = true
+      // ECMAScript [no LineTerminator here]：換行會切斷待接續的 async / arrow，並觸發 return/yield/break/continue 之 ASI。
+      pendingAsyncByDepth.delete(openers.length)
+      pendingArrowAsyncByDepth.delete(openers.length)
       if (asiOnNewline) {
         lastToken = 'semiOrBlockEnd'
         canStartRegex = true
         asiOnNewline = false
+        labelAsiPending = false
+        inTopLevelDecl = false
+        inTopLevelDeclLhs = false
       }
       i++
       continue
@@ -551,10 +596,17 @@ function extractJsStringLiterals(content: string): string[] {
           break
         }
       }
-      if (hadNewline && asiOnNewline) {
-        lastToken = 'semiOrBlockEnd'
-        canStartRegex = true
-        asiOnNewline = false
+      if (hadNewline) {
+        pendingAsyncByDepth.delete(openers.length)
+        pendingArrowAsyncByDepth.delete(openers.length)
+        if (asiOnNewline) {
+          lastToken = 'semiOrBlockEnd'
+          canStartRegex = true
+          asiOnNewline = false
+          labelAsiPending = false
+          inTopLevelDecl = false
+          inTopLevelDeclLhs = false
+        }
       }
       i = end + 2
       continue
@@ -582,6 +634,7 @@ function extractJsStringLiterals(content: string): string[] {
       canStartRegex = false
       lastToken = 'otherExprEnd'
       atLineStart = false
+      clearNonArrowPendingAtCurrentDepth()
       resetPendingStatementFlags()
       continue
     }
@@ -609,16 +662,21 @@ function extractJsStringLiterals(content: string): string[] {
       literals.push(parts.join(''))
       canStartRegex = false
       lastToken = 'otherExprEnd'
+      clearNonArrowPendingAtCurrentDepth()
       resetPendingStatementFlags()
       continue
     }
     if (ch === '`') {
+      clearNonArrowPendingAtCurrentDepth()
       i = readTemplateChunk(i + 1)
       continue
     }
     if (ch === '(') {
-      const afterAsync = Boolean(pendingAsync && pendingAsync.targetDepth === openers.length)
-      if (afterAsync) pendingAsync = null
+      const depth = openers.length
+      const pendingAsyncHere = pendingAsyncByDepth.get(depth)
+      const afterAsync = Boolean(pendingAsyncHere)
+      pendingAsyncByDepth.delete(depth)
+      pendingArrowAsyncByDepth.delete(depth)
       openers.push({
         type: 'paren',
         kind: lastToken === 'for' ? 'for' : lastToken === 'ctrl' ? 'condition' : 'normal',
@@ -633,22 +691,31 @@ function extractJsStringLiterals(content: string): string[] {
     }
     if (ch === ')') {
       const popped = openers.pop()
+      prunePendingAbove(openers.length)
+      resetPendingStatementFlags()
       if (popped?.type === 'paren') {
         if (popped.afterAsync) {
-          pendingArrowAsync = { targetDepth: openers.length, mode: 'parenClosed' }
+          pendingArrowAsyncByDepth.add(openers.length)
         }
         const isCond = popped.kind === 'condition' || popped.kind === 'for'
         canStartRegex = isCond
         lastToken = isCond ? 'ctrl' : 'otherExprEnd'
+        justClosedNormalParen = !isCond
       } else {
         canStartRegex = false
         lastToken = 'otherExprEnd'
       }
-      resetPendingStatementFlags()
       i++
       continue
     }
     if (ch === '[') {
+      const depth = openers.length
+      const pendingAsyncHere = pendingAsyncByDepth.get(depth)
+      pendingAsyncByDepth.delete(depth)
+      pendingArrowAsyncByDepth.delete(depth)
+      if (pendingAsyncHere?.isMethodCandidate) {
+        pendingMethodAsyncByDepth.add(depth)
+      }
       openers.push({ type: 'bracket', ternaryDepth: 0 })
       canStartRegex = true
       lastToken = 'exprOp'
@@ -658,6 +725,7 @@ function extractJsStringLiterals(content: string): string[] {
     }
     if (ch === ']') {
       if (openers[openers.length - 1]?.type === 'bracket') openers.pop()
+      prunePendingAbove(openers.length)
       canStartRegex = false
       lastToken = 'otherExprEnd'
       resetPendingStatementFlags()
@@ -665,46 +733,47 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '{') {
+      const depth = openers.length
       const scope = currentScopeFlags()
-      if (pendingBrace && pendingBrace.targetDepth === openers.length) {
+      const pendingBraceHere = pendingBraceByDepth.get(depth)
+      pendingBraceByDepth.delete(depth)
+      pendingAsyncByDepth.delete(depth)
+      pendingArrowAsyncByDepth.delete(depth)
+      if (pendingBraceHere) {
+        pendingMethodAsyncByDepth.delete(depth)
+        pendingGeneratorByDepth.delete(depth)
         openers.push({
           type: 'brace',
-          kind: pendingBrace.kind,
+          kind: pendingBraceHere.kind,
           ternaryDepth: 0,
-          inAsync: pendingBrace.inAsync,
-          inGenerator: pendingBrace.inGenerator,
-          inFunction: pendingBrace.inFunction,
+          inAsync: pendingBraceHere.inAsync,
+          inGenerator: pendingBraceHere.inGenerator,
+          inFunction: pendingBraceHere.inFunction,
         })
-        pendingBrace = null
       } else if (lastToken === 'arrow') {
-        const isAsyncArrow = Boolean(pendingArrowAsync && pendingArrowAsync.targetDepth === openers.length)
-        pendingArrowAsync = null
+        pendingMethodAsyncByDepth.delete(depth)
+        pendingGeneratorByDepth.delete(depth)
         openers.push({
           type: 'brace',
           kind: 'block',
           ternaryDepth: 0,
-          inAsync: isAsyncArrow,
+          inAsync: arrowIsAsync,
           inGenerator: false,
           inFunction: true,
         })
       } else {
-        const isExprBrace = lastToken === 'exprOp' || lastToken === 'regexPrefixKw'
-        const isMethodBody =
-          !isExprBrace &&
-          ((pendingAsync !== null && pendingAsync.targetDepth === openers.length) ||
-            (pendingGenerator !== null && pendingGenerator.targetDepth === openers.length))
-        const bodyAsync = pendingAsync?.targetDepth === openers.length ? true : isMethodBody ? false : scope.inAsync
-        const bodyGen = pendingGenerator?.targetDepth === openers.length ? true : isMethodBody ? false : scope.inGenerator
-        const bodyFn = isMethodBody ? true : scope.inFunction
-        if (pendingAsync?.targetDepth === openers.length) pendingAsync = null
-        if (pendingGenerator?.targetDepth === openers.length) pendingGenerator = null
+        const isExprBrace = lastToken === 'exprOp' || lastToken === 'regexPrefixKw' || lastToken === 'declKw'
+        const hasMethodAsync = pendingMethodAsyncByDepth.delete(depth)
+        const hasMethodGen = pendingGeneratorByDepth.delete(depth)
+        // 物件字面量與類別內之方法/getter/setter（如 `{ m() {} }`、`{ get x() {} }`）擁有獨立函式邊界，不可繼承外層 async/generator 狀態。
+        const isMethodBody = !isExprBrace && (hasMethodAsync || hasMethodGen || justClosedNormalParen)
         openers.push({
           type: 'brace',
           kind: isExprBrace ? 'expr' : 'block',
           ternaryDepth: 0,
-          inAsync: bodyAsync,
-          inGenerator: bodyGen,
-          inFunction: bodyFn,
+          inAsync: isMethodBody ? hasMethodAsync : scope.inAsync,
+          inGenerator: isMethodBody ? hasMethodGen : scope.inGenerator,
+          inFunction: isMethodBody ? true : scope.inFunction,
         })
       }
       canStartRegex = true
@@ -715,8 +784,11 @@ function extractJsStringLiterals(content: string): string[] {
     }
     if (ch === '}') {
       const popped = openers.pop()
+      prunePendingAbove(openers.length)
+      clearNonArrowPendingAtCurrentDepth()
       if (popped?.type === 'brace') {
         if (popped.kind === 'template') {
+          resetPendingStatementFlags()
           i = readTemplateChunk(i + 1)
           continue
         }
@@ -736,6 +808,7 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '?' && content[i + 1] === '.' && !(content[i + 2] >= '0' && content[i + 2] <= '9')) {
+      clearNonArrowPendingAtCurrentDepth()
       canStartRegex = false
       lastToken = 'dot'
       resetPendingStatementFlags()
@@ -743,6 +816,7 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '?') {
+      clearNonArrowPendingAtCurrentDepth()
       if (content[i + 1] === '?') {
         i += content[i + 2] === '=' ? 3 : 2
       } else {
@@ -755,6 +829,7 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === ':') {
+      clearNonArrowPendingAtCurrentDepth()
       if (getTernaryDepth() > 0) {
         decTernaryDepth()
         lastToken = 'exprOp'
@@ -772,6 +847,7 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '.') {
+      clearNonArrowPendingAtCurrentDepth()
       if (content[i + 1] === '.' && content[i + 2] === '.') {
         canStartRegex = true
         lastToken = 'exprOp'
@@ -795,6 +871,7 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if ((ch === '+' && content[i + 1] === '+') || (ch === '-' && content[i + 1] === '-')) {
+      clearNonArrowPendingAtCurrentDepth()
       canStartRegex = false
       lastToken = 'otherExprEnd'
       resetPendingStatementFlags()
@@ -802,9 +879,15 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '=' && content[i + 1] === '>') {
+      const depth = openers.length
+      const wasArrowAsync = pendingArrowAsyncByDepth.delete(depth)
+      pendingAsyncByDepth.delete(depth)
+      pendingMethodAsyncByDepth.delete(depth)
+      pendingGeneratorByDepth.delete(depth)
       canStartRegex = true
       lastToken = 'arrow'
       resetPendingStatementFlags()
+      arrowIsAsync = wasArrowAsync
       i += 2
       continue
     }
@@ -812,13 +895,32 @@ function extractJsStringLiterals(content: string): string[] {
       const start = i
       while (i < len && /[a-zA-Z0-9_$]/.test(content[i])) i++
       const word = content.slice(start, i)
+      const depth = openers.length
       const prevToken = lastToken
-      const prevAsi = asiOnNewline
+      const prevLabelAsi = labelAsiPending
       const wasExportDefault = afterExportDefault
+      const wasMethodSep = prevToken === 'semiOrBlockEnd' || justSawComma
+      const pendingAsyncHere = pendingAsyncByDepth.get(depth)
       const scope = currentScopeFlags()
+
+      pendingAsyncByDepth.delete(depth)
+      pendingArrowAsyncByDepth.delete(depth)
       asiOnNewline = false
+      labelAsiPending = false
+      justSawComma = false
+      justClosedNormalParen = false
+      arrowIsAsync = false
 
       if (prevToken === 'dot') {
+        pendingMethodAsyncByDepth.delete(depth)
+        pendingGeneratorByDepth.delete(depth)
+        canStartRegex = false
+        lastToken = 'otherExprEnd'
+        afterExport = false
+        afterExportDefault = false
+      } else if (prevLabelAsi) {
+        // `break label` / `continue label` 之標籤識別字後方遇到換行時仍須觸發 ASI。
+        asiOnNewline = true
         canStartRegex = false
         lastToken = 'otherExprEnd'
         afterExport = false
@@ -826,6 +928,8 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'export') {
         afterExport = true
         afterExportDefault = false
+        inTopLevelDecl = false
+        inTopLevelDeclLhs = false
         canStartRegex = true
         lastToken = 'semiOrBlockEnd'
       } else if (word === 'default' && afterExport) {
@@ -836,30 +940,44 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'function' || word === 'class') {
         afterExport = false
         afterExportDefault = false
-        const hasAsyncPrefix = Boolean(pendingAsync && pendingAsync.targetDepth === openers.length)
+        if (depth === 0 && inTopLevelDecl && inTopLevelDeclLhs) {
+          inTopLevelDecl = false
+          inTopLevelDeclLhs = false
+        }
+        const isAsyncFn = word === 'function' && Boolean(pendingAsyncHere)
         const exprFromPrev =
           prevToken === 'exprOp' ||
           prevToken === 'arrow' ||
           prevToken === 'regexPrefixKw' ||
-          (hasAsyncPrefix && pendingAsync!.isExprPos)
-        const isExpr = word === 'function' || word === 'class' ? exprFromPrev && !wasExportDefault : false
-        pendingAsync = null
-        pendingBrace = {
-          targetDepth: openers.length,
+          (isAsyncFn && pendingAsyncHere!.isExprPos)
+        const isExpr = exprFromPrev && !wasExportDefault && !(isAsyncFn && pendingAsyncHere!.afterExportDefault)
+        pendingBraceByDepth.set(depth, {
           kind: isExpr ? 'exprBody' : 'block',
-          inAsync: word === 'function' && hasAsyncPrefix,
+          inAsync: isAsyncFn,
           inGenerator: false,
           inFunction: word === 'function',
-        }
+        })
         canStartRegex = false
         lastToken = 'otherExprEnd'
       } else if (word === 'async') {
         afterExport = false
         afterExportDefault = false
-        const isExprPos = prevToken === 'exprOp' || prevToken === 'arrow' || prevToken === 'regexPrefixKw'
-        pendingAsync = { targetDepth: openers.length, isExprPos }
-        canStartRegex = false
-        lastToken = 'otherExprEnd'
+        if (pendingAsyncHere) {
+          // `async async =>` 的第二個 `async` 為參數識別字；物件字面量 `{ async async() {} }` 則為方法名。
+          if (pendingAsyncHere.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
+          pendingArrowAsyncByDepth.add(depth)
+          canStartRegex = false
+          lastToken = 'otherExprEnd'
+        } else {
+          const isExprPos = prevToken === 'exprOp' || prevToken === 'arrow' || prevToken === 'regexPrefixKw'
+          pendingAsyncByDepth.set(depth, {
+            isExprPos,
+            afterExportDefault: wasExportDefault,
+            isMethodCandidate: wasMethodSep,
+          })
+          canStartRegex = false
+          lastToken = 'otherExprEnd'
+        }
       } else if (word === 'for') {
         afterExport = false
         afterExportDefault = false
@@ -868,12 +986,21 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'const' || word === 'let' || word === 'var') {
         afterExport = false
         afterExportDefault = false
+        if (depth === 0 && !scope.inFunction) {
+          inTopLevelDecl = true
+          inTopLevelDeclLhs = true
+        }
         canStartRegex = false
         lastToken = 'declKw'
       } else if (word === 'of') {
         afterExport = false
         afterExportDefault = false
-        if (innermostParenKind() === 'for' && prevToken === 'otherExprEnd') {
+        if (pendingAsyncHere) {
+          if (pendingAsyncHere.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
+          pendingArrowAsyncByDepth.add(depth)
+          canStartRegex = false
+          lastToken = 'otherExprEnd'
+        } else if (innermostParenKind() === 'for' && prevToken === 'otherExprEnd') {
           canStartRegex = true
           lastToken = 'regexPrefixKw'
         } else {
@@ -883,7 +1010,12 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'yield') {
         afterExport = false
         afterExportDefault = false
-        if (scope.inGenerator) {
+        if (pendingAsyncHere) {
+          if (pendingAsyncHere.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
+          pendingArrowAsyncByDepth.add(depth)
+          canStartRegex = false
+          lastToken = 'otherExprEnd'
+        } else if (scope.inGenerator) {
           canStartRegex = true
           lastToken = 'regexPrefixKw'
           asiOnNewline = true
@@ -894,13 +1026,14 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'await') {
         afterExport = false
         afterExportDefault = false
-        if (prevToken === 'declKw') {
+        if (prevToken === 'for') {
+          // `for await (... of ...)` 須保留 `for` 狀態，後續 `(` 才會被辨識為 for 迴圈標頭。
+          canStartRegex = true
+          lastToken = 'for'
+        } else if (prevToken === 'declKw' || (inTopLevelDecl && inTopLevelDeclLhs)) {
           if (!scope.inFunction) topLevelDeclaredAwait = true
           canStartRegex = false
           lastToken = 'otherExprEnd'
-        } else if (prevToken === 'for') {
-          canStartRegex = true
-          lastToken = 'ctrl'
         } else if (scope.inAsync) {
           canStartRegex = true
           lastToken = 'regexPrefixKw'
@@ -942,30 +1075,54 @@ function extractJsStringLiterals(content: string): string[] {
         canStartRegex = false
         lastToken = 'otherExprEnd'
         asiOnNewline = true
+        labelAsiPending = true
       } else {
         afterExport = false
         afterExportDefault = false
-        if (pendingAsync && pendingAsync.targetDepth === openers.length) {
-          pendingArrowAsync = { targetDepth: openers.length, mode: 'ident' }
+        if (pendingAsyncHere) {
+          if (pendingAsyncHere.isMethodCandidate) pendingMethodAsyncByDepth.add(depth)
+          pendingArrowAsyncByDepth.add(depth)
         }
         canStartRegex = false
         lastToken = 'otherExprEnd'
-        if (prevAsi) asiOnNewline = false
       }
       continue
     }
     if (/[0-9]/.test(ch)) {
-      while (i < len && /[0-9a-fA-FxXoObBn._]/.test(content[i])) i++
+      clearNonArrowPendingAtCurrentDepth()
+      let seenDot = false
+      while (i < len) {
+        const nc = content[i]
+        if (nc === '.') {
+          // `1..toString()` 或 `1.0.prop` 的第二個 `.` 為屬性存取運算子，不可一併吞入數值字面量。
+          if (seenDot) break
+          seenDot = true
+          i++
+          continue
+        }
+        if (!/[0-9a-fA-FxXoObBn_]/.test(nc)) break
+        i++
+      }
       canStartRegex = false
       lastToken = 'otherExprEnd'
       resetPendingStatementFlags()
       continue
     }
     if (ch === '*') {
-      if (pendingBrace && pendingBrace.targetDepth === openers.length) {
-        pendingBrace.inGenerator = true
-      } else if (lastToken === 'semiOrBlockEnd' || lastToken === 'exprOp') {
-        pendingGenerator = { targetDepth: openers.length }
+      const depth = openers.length
+      const pendingBraceHere = pendingBraceByDepth.get(depth)
+      const pendingAsyncHere = pendingAsyncByDepth.get(depth)
+      pendingArrowAsyncByDepth.delete(depth)
+      if (pendingBraceHere) {
+        pendingBraceHere.inGenerator = true
+      } else if (lastToken === 'semiOrBlockEnd' || justSawComma || pendingAsyncHere?.isMethodCandidate) {
+        pendingGeneratorByDepth.add(depth)
+        if (pendingAsyncHere?.isMethodCandidate) {
+          pendingAsyncByDepth.delete(depth)
+          pendingMethodAsyncByDepth.add(depth)
+        }
+      } else {
+        pendingAsyncByDepth.delete(depth)
       }
       canStartRegex = true
       lastToken = 'exprOp'
@@ -974,10 +1131,13 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === ';') {
-      pendingBrace = null
-      pendingAsync = null
-      pendingGenerator = null
-      pendingArrowAsync = null
+      const depth = openers.length
+      clearNonArrowPendingAtCurrentDepth()
+      pendingBraceByDepth.delete(depth)
+      if (depth === 0) {
+        inTopLevelDecl = false
+        inTopLevelDeclLhs = false
+      }
       canStartRegex = true
       lastToken = 'semiOrBlockEnd'
       resetPendingStatementFlags()
@@ -985,10 +1145,20 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === ',') {
-      if (pendingAsync && pendingAsync.targetDepth === openers.length) pendingAsync = null
-      if (pendingGenerator && pendingGenerator.targetDepth === openers.length) pendingGenerator = null
-      if (pendingArrowAsync && pendingArrowAsync.targetDepth === openers.length) pendingArrowAsync = null
+      const depth = openers.length
+      clearNonArrowPendingAtCurrentDepth()
+      if (depth === 0 && inTopLevelDecl) inTopLevelDeclLhs = true
+      canStartRegex = true
+      lastToken = 'exprOp'
+      resetPendingStatementFlags()
+      justSawComma = true
+      i++
+      continue
     }
+    if (ch === '=' && content[i + 1] !== '=') {
+      if (openers.length === 0 && inTopLevelDecl) inTopLevelDeclLhs = false
+    }
+    clearNonArrowPendingAtCurrentDepth()
     canStartRegex = true
     lastToken = 'exprOp'
     resetPendingStatementFlags()
@@ -1002,8 +1172,10 @@ function stripJsControlAndContinuations(content: string): string {
   return content.replace(/[\t\r]|\\[tnrf]|\\(?:\r\n|[\r\n\f\u2028\u2029])/g, '')
 }
 
+const HOST_DOT_SEP = '(?:\\.|%2e|\\u3002|\\uff0e|\\uff61)'
+const HOST_LABEL_CHAR = '(?:[a-z0-9_-]|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])'
 const HOST_CORE_PATTERN =
-  '(?:\\[[0-9a-f:.]+\\]|localhost(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|\\d+(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|0x[0-9a-f]+(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|(?:[a-z0-9-]|%[0-9a-f]{2})*%[0-9a-f]{2}(?:[a-z0-9-]|%[0-9a-f]{2})*(?:\\.|%2e)?(?=$|[:/?#\\s\'"`\\\\$])|(?:[a-z0-9]|%[0-9a-f]{2})(?:(?:[a-z0-9-]|%[0-9a-f]{2})*(?:[a-z0-9]|%[0-9a-f]{2}))?(?:(?:\\.|%2e)(?:[a-z0-9]|%[0-9a-f]{2})(?:(?:[a-z0-9-]|%[0-9a-f]{2})*(?:[a-z0-9]|%[0-9a-f]{2}))?)+(?:\\.|%2e)?)'
+  `(?:\\[[0-9a-f:.]+\\]|localhost${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|\\d+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|0x[0-9a-f]+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|(?:[a-z0-9-]|%[0-9a-f]{2})*%[0-9a-f]{2}(?:[a-z0-9-]|%[0-9a-f]{2})*${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|${HOST_LABEL_CHAR}+(?:${HOST_DOT_SEP}${HOST_LABEL_CHAR}+)+${HOST_DOT_SEP}?)`
 
 function shouldKeepPercentSingleLabelUrl(rawUrl: string): boolean {
   try {
@@ -1013,13 +1185,13 @@ function shouldKeepPercentSingleLabelUrl(rawUrl: string): boolean {
     if (cleanHost === 'localhost' || /^\d+$/.test(cleanHost) || /^0x[0-9a-f]+$/i.test(cleanHost)) return true
     return false
   } catch {
-    // 若無 `.` 或 `%2e` 的單一標籤含 `%` 且無法解析為合法 URL（如 "//foo%20bar/x"），不誤判為外部網域。
+    // 若無 `.`、`%2e` 或 UTS #46 點號之單一標籤含 `%` 且無法解析為合法 URL（如 "//foo%20bar/x"），不誤判為外部網域。
     const withoutScheme = rawUrl.replace(/^[a-z]+:\/\//i, '')
     const authority = withoutScheme.split(/[/?#]/)[0]
     const hostPart = authority.includes('@') ? authority.slice(authority.lastIndexOf('@') + 1) : authority
     const hostOnly = hostPart.startsWith('[') ? hostPart : hostPart.split(':')[0]
-    const stripped = hostOnly.replace(/(?:\.|%2e)$/i, '')
-    if (!stripped.includes('.') && !/%2e/i.test(stripped) && stripped.includes('%')) return false
+    const stripped = hostOnly.replace(/(?:\.|%2e|\u3002|\uff0e|\uff61)$/i, '')
+    if (!/[.\u3002\uff0e\uff61]/.test(stripped) && !/%2e/i.test(stripped) && stripped.includes('%')) return false
     return true
   }
 }
