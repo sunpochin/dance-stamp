@@ -1,7 +1,7 @@
 {
-  "sourceHead": "5015ccd272a0e016140b911218c6a22824b64f12",
-  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/53037275384",
-  "generatedAt": "2026-12-31T21:26:58.305Z",
+  "sourceHead": "3a4d950c9c4d2a9ae27cd76fbd444c1372e50e30",
+  "workflowRun": "https://github.com/sunpochin/dance-stamp/actions/runs/53045510785",
+  "generatedAt": "2026-12-31T22:33:35.797Z",
   "scope": "All web/*.js; Linux complete platform catalog (83 cases); unit + VM + isolated Chromium. Three native AAC success cases are required on macOS separately; counters are not combined.",
   "platformPlan": {
     "matrix": "linux-full",
@@ -120,18 +120,22 @@
     "web/google-drive.js": "c8078b7d38d0b82f13cf9b931bc6b18de80635da6e37290c4c1982196c1ad195",
     "web/library.js": "ad329bf5a5bb07cbdcade65f6d1fde1d05a3028122b1282155fa2e209b548593",
     "web/local-audio.js": "1d6228a34f4cfd57cce0edff842ac38765177a7eee079fe2b95ec4c2de88180e",
-    "web/main.js": "8a1a0097cc9a1d1fe3176014970c7b2c7b4aeb74ef8d5798c75ef9b783c24d7c",
+    "web/main.js": "96fc0f34275ea5c245cb2c3c4aa46250249a86e76060c0db874dd6837a22e968",
     "web/metronome-shortcuts.js": "7fa15aacde37831cca4e6481cdf92558c5c0736092e683b691810423f1079ea6",
     "web/metronome.js": "aad9d6408b7230940151e16652cdd486f0107a87c53b0a2d65dee60130f93d90",
     "web/offline.js": "84e0032d931798ca571966d94fa6103f2d6c67f271bfb0ae7fe19e780ab0b59a",
+    "web/overlay-align-ui.js": "0a5aa5a160696293c54e72cc978259c49fac4385531ddbce3919e6cf71b42aac",
+    "web/overlay-align.js": "5df049e00943709c54c8d6ce06c5639aface025928f15d29d28a3cc141a10dbf",
     "web/person-worker.js": "c1d9138d81c0a139a9e0bf8077d40abebf8f4a064fc2860ef3441448b824c7da",
+    "web/practice-dashboard-ui.js": "d94dfcddf251dd81f43d75b72b4e59df7b7fb31cd95f6f21d242aebb0cc15154",
+    "web/practice-dashboard.js": "832f49b8ff20327401391575615e9dd0e1752422c4781555b19571773117a3a8",
     "web/pts-audio.js": "a0361fbecc098fbefb8ab4374c028e300946c682aafaecfbd25682c594741336",
     "web/pts-input.js": "35496b5ee2661b52a4e31695d07e6e356534dc2df8fb9c88d1c34d685b52dd5f",
     "web/pts-lifecycle.js": "649043900d1b0eaf94c6bc12f86922d269398658080e125467c0fa5586d7f976",
     "web/pts-plan.js": "f0c14e8a0f66a71cf2d1b5ea95e9e2858371072e7c77615561aa44ea54d5b635",
     "web/recall-mask.js": "60302d1442b493659dac43aaf1d86f0134332eba869d461ca37c2bb1af3e95b6",
     "web/recorder.js": "f1e217b85e8fa8c068fc024a552da6ae939d8da5dec6b0c585b670b613c4deb7",
-    "web/storage.js": "3a73a0da0af0fe1aed3220a46f386eddc2c0781a0c879b54c72fb286aaae265d",
+    "web/storage.js": "904298db6101dc7324560447fccdc0ea42a478070335ccbd919bb19cfd4c10a1",
     "web/sw.js": "02428cb6a73b2940a5ea457c1a110ba93688c77b3ef3adb9936ed92a936096ac",
     "web/tempo-worklet.js": "06a12d1398fe10f61d887b2e6348b68dbd5d0ebef02b46356612ad22066e87ea",
     "web/tempo.js": "314903ceba9db568b61c29b0832970e6b6cbaa3d4ceff3cbff4e58c47cd06a9b",
@@ -141,28 +145,28 @@
   "scenarios": 83,
   "total": {
     "lines": {
-      "total": 5884,
-      "covered": 5127,
+      "total": 6672,
+      "covered": 5726,
       "skipped": 0,
-      "pct": 87.13
+      "pct": 85.82
     },
     "statements": {
-      "total": 9495,
-      "covered": 7973,
+      "total": 10414,
+      "covered": 8644,
       "skipped": 0,
-      "pct": 83.97
+      "pct": 83
     },
     "functions": {
-      "total": 1467,
-      "covered": 1271,
+      "total": 1589,
+      "covered": 1370,
       "skipped": 0,
-      "pct": 86.63
+      "pct": 86.21
     },
     "branches": {
-      "total": 6201,
-      "covered": 4638,
+      "total": 6905,
+      "covered": 5087,
       "skipped": 0,
-      "pct": 74.79
+      "pct": 73.67
     },
     "branchesTrue": {
       "total": 0,
@@ -774,9 +778,9 @@
       },
       "branches": {
         "total": 41,
-        "covered": 35,
+        "covered": 36,
         "skipped": 0,
-        "pct": 85.36
+        "pct": 87.8
       },
       "uncoveredLines": [],
       "uncoveredFunctions": []
@@ -1564,126 +1568,116 @@
     },
     "web/main.js": {
       "lines": {
-        "total": 2003,
-        "covered": 1654,
+        "total": 2072,
+        "covered": 1671,
         "skipped": 0,
-        "pct": 82.57
+        "pct": 80.64
       },
       "functions": {
-        "total": 529,
-        "covered": 447,
+        "total": 536,
+        "covered": 449,
         "skipped": 0,
-        "pct": 84.49
+        "pct": 83.76
       },
       "statements": {
-        "total": 3290,
-        "covered": 2656,
+        "total": 3382,
+        "covered": 2676,
         "skipped": 0,
-        "pct": 80.72
+        "pct": 79.12
       },
       "branches": {
-        "total": 2130,
-        "covered": 1440,
+        "total": 2194,
+        "covered": 1453,
         "skipped": 0,
-        "pct": 67.6
+        "pct": 66.22
       },
       "uncoveredLines": [
-        169,
-        289,
-        294,
-        295,
-        296,
-        297,
-        298,
-        300,
+        177,
         301,
-        365,
-        366,
-        367,
-        405,
-        549,
-        550,
-        551,
-        552,
-        553,
-        850,
-        851,
-        852,
-        857,
-        858,
-        859,
-        860,
-        861,
-        862,
+        306,
+        307,
+        308,
+        309,
+        310,
+        312,
+        313,
+        377,
+        378,
+        379,
+        417,
+        563,
+        564,
+        565,
+        566,
+        567,
         864,
         865,
         866,
-        867,
-        892,
-        893,
-        894,
-        895,
-        896,
-        897,
-        898,
-        900,
-        902,
-        903,
-        904,
-        905,
+        871,
+        872,
+        873,
+        874,
+        875,
+        876,
+        878,
+        879,
+        880,
+        881,
         906,
         907,
+        908,
         909,
         910,
         911,
         912,
-        913,
-        915,
+        914,
         916,
         917,
+        918,
+        919,
         920,
         921,
-        922,
+        923,
+        924,
+        925,
+        926,
         927,
-        928,
         929,
         930,
-        932,
-        933,
+        931,
         934,
         935,
-        937,
-        938,
-        939,
-        940,
+        936,
         941,
         942,
+        943,
+        944,
+        946,
+        947,
+        948,
+        949,
         951,
         952,
         953,
         954,
         955,
-        957,
-        959,
-        960,
-        961,
-        962,
-        963,
-        964,
+        956,
         965,
         966,
         967,
         968,
         969,
-        970,
         971,
-        972,
         973,
         974,
         975,
+        976,
+        977,
         978,
+        979,
         980,
         981,
+        982,
         983,
         984,
         985,
@@ -1691,70 +1685,84 @@
         987,
         988,
         989,
+        992,
         994,
-        996,
+        995,
         997,
+        998,
+        999,
         1000,
+        1001,
         1002,
         1003,
-        1004,
-        1006,
         1008,
+        1010,
+        1011,
+        1014,
+        1016,
         1017,
-        1019,
-        1021,
+        1018,
+        1020,
         1022,
-        1023,
-        1025,
-        1026,
-        1027,
-        1028,
-        1030,
         1031,
-        1032,
         1033,
         1035,
         1036,
         1037,
-        1038,
         1039,
         1040,
+        1041,
+        1042,
         1044,
-        1081,
-        1082,
-        1083,
-        1159,
-        1160,
+        1045,
+        1046,
+        1047,
+        1049,
+        1050,
+        1051,
+        1052,
+        1053,
+        1054,
+        1058,
+        1095,
+        1096,
+        1097,
+        1161,
+        1162,
         1163,
-        1164,
         1165,
-        1166,
         1167,
         1168,
         1169,
         1172,
-        1173,
         1174,
-        1175,
-        1176,
         1178,
         1179,
         1180,
         1181,
         1182,
+        1183,
+        1185,
+        1186,
+        1187,
+        1189,
+        1191,
         1192,
+        1193,
+        1194,
+        1195,
+        1196,
+        1200,
+        1201,
         1202,
-        1203,
-        1204,
-        1205,
-        1206,
-        1207,
-        1208,
-        1209,
-        1219,
+        1210,
+        1212,
+        1213,
+        1215,
+        1216,
+        1221,
         1222,
         1223,
-        1224,
         1225,
         1226,
         1227,
@@ -1763,509 +1771,577 @@
         1230,
         1231,
         1232,
-        1233,
         1234,
         1235,
         1236,
-        1267,
-        1268,
+        1237,
+        1256,
+        1257,
+        1260,
+        1261,
+        1262,
+        1263,
+        1264,
+        1265,
+        1266,
+        1269,
+        1270,
         1271,
         1272,
+        1273,
+        1275,
+        1276,
         1277,
         1278,
-        1282,
-        1283,
-        1285,
-        1286,
-        1291,
-        1292,
-        1293,
-        1294,
-        1314,
-        1315,
+        1279,
+        1289,
+        1299,
+        1300,
+        1301,
+        1302,
+        1303,
+        1304,
+        1305,
+        1306,
         1316,
-        1317,
+        1319,
         1320,
+        1321,
         1322,
         1323,
-        1431,
-        1432,
-        1433,
-        2089,
-        2091,
-        2092,
-        2106,
-        2107,
-        2108,
-        2214,
-        2216,
-        2219,
-        2220,
-        2223,
-        2224,
-        2229,
-        2238,
-        2243,
-        2245,
-        2253,
-        2254,
-        2284,
-        2294,
-        2296,
-        2297,
-        2298,
-        2300,
-        2301,
-        2302,
-        2303,
-        2304,
-        2309,
-        2312,
-        2328,
-        2329,
+        1324,
+        1325,
+        1326,
+        1327,
+        1328,
+        1329,
+        1330,
+        1331,
+        1332,
+        1333,
+        1364,
+        1365,
+        1368,
+        1369,
+        1374,
+        1375,
+        1379,
+        1380,
+        1382,
+        1383,
+        1388,
+        1389,
+        1390,
+        1391,
+        1411,
+        1412,
+        1413,
+        1414,
+        1417,
+        1419,
+        1420,
+        1531,
+        1532,
+        1533,
+        2190,
+        2192,
+        2193,
+        2207,
+        2208,
+        2209,
+        2315,
+        2317,
+        2320,
+        2321,
+        2324,
+        2325,
         2330,
-        2331,
-        2333,
-        2334,
-        2335,
-        2337,
-        2338,
         2339,
-        2341,
-        2358,
-        2359,
-        2360,
-        2362,
-        2367,
-        2368,
-        2369,
-        2370,
-        2372,
-        2373,
-        2374,
-        2377,
-        2378,
-        2382,
-        2384,
+        2344,
+        2346,
+        2354,
+        2355,
         2385,
-        2387,
-        2388,
-        2389,
-        2390,
-        2391,
-        2392,
-        2393,
-        2394,
         2395,
         2397,
-        2400,
+        2398,
+        2399,
         2401,
         2402,
         2403,
+        2404,
         2405,
-        2406,
-        2407,
         2410,
-        2411,
-        2412,
-        2414,
-        2415,
-        2416,
-        2417,
-        2418,
-        2420,
-        2421,
-        2422,
-        2423,
-        2424,
-        2428,
+        2413,
         2429,
-        2433,
+        2430,
+        2431,
+        2432,
         2434,
+        2435,
+        2436,
+        2438,
         2439,
         2440,
         2442,
-        2443,
-        2444,
-        2446,
-        2447,
-        2448,
-        2450,
-        2452,
-        2454,
-        2455,
-        2456,
-        2457,
         2459,
+        2460,
         2461,
-        2462,
         2463,
-        2465,
-        2466,
-        2467,
         2468,
         2469,
+        2470,
         2471,
-        2472,
         2473,
+        2474,
+        2475,
+        2478,
+        2479,
+        2483,
+        2485,
+        2486,
+        2488,
+        2489,
+        2490,
+        2491,
+        2492,
+        2493,
+        2494,
+        2495,
+        2496,
+        2498,
+        2501,
+        2502,
+        2503,
+        2504,
+        2506,
+        2507,
+        2508,
+        2511,
+        2512,
+        2513,
+        2515,
+        2516,
+        2517,
+        2518,
+        2519,
+        2521,
+        2522,
+        2523,
+        2524,
+        2525,
+        2529,
+        2530,
+        2534,
+        2535,
+        2540,
+        2541,
+        2543,
+        2544,
+        2545,
+        2547,
+        2548,
+        2549,
+        2551,
+        2553,
+        2555,
+        2556,
+        2557,
+        2558,
+        2560,
+        2562,
+        2563,
         2564,
-        2565,
         2566,
+        2567,
+        2568,
+        2569,
+        2570,
         2572,
-        2575,
-        2576,
-        2577,
-        2578,
-        2589,
-        2590,
-        2592,
-        2593,
-        2594,
-        2599,
-        2600,
-        2758,
-        2761,
-        2772,
-        2773,
-        2774,
-        2775,
-        2851,
-        2857,
-        2858,
-        2891,
-        2892,
-        2893,
-        2894,
-        2917
+        2573,
+        2574,
+        2665,
+        2666,
+        2667,
+        2673,
+        2676,
+        2677,
+        2678,
+        2679,
+        2690,
+        2691,
+        2693,
+        2694,
+        2695,
+        2700,
+        2701,
+        2860,
+        2863,
+        2874,
+        2875,
+        2876,
+        2877,
+        2955,
+        2961,
+        2962,
+        2995,
+        2996,
+        2997,
+        2998,
+        3017,
+        3018,
+        3021,
+        3022,
+        3037
       ],
       "uncoveredFunctions": [
         {
           "name": "(anonymous_26)",
-          "line": 199
+          "line": 207
         },
         {
           "name": "contactSheetLayoutValue",
-          "line": 288
-        },
-        {
-          "name": "blobToDataUrl",
-          "line": 292
-        },
-        {
-          "name": "(anonymous_32)",
-          "line": 294
-        },
-        {
-          "name": "(anonymous_33)",
-          "line": 296
-        },
-        {
-          "name": "(anonymous_34)",
           "line": 300
         },
         {
+          "name": "blobToDataUrl",
+          "line": 304
+        },
+        {
+          "name": "(anonymous_32)",
+          "line": 306
+        },
+        {
+          "name": "(anonymous_33)",
+          "line": 308
+        },
+        {
+          "name": "(anonymous_34)",
+          "line": 312
+        },
+        {
           "name": "(anonymous_43)",
-          "line": 446
+          "line": 459
         },
         {
           "name": "applyLoupe",
-          "line": 548
+          "line": 562
         },
         {
           "name": "(anonymous_87)",
-          "line": 698
+          "line": 712
         },
         {
           "name": "(anonymous_110)",
-          "line": 814
+          "line": 828
         },
         {
           "name": "(anonymous_118)",
-          "line": 857
+          "line": 871
         },
         {
           "name": "(anonymous_119)",
-          "line": 858
+          "line": 872
         },
         {
           "name": "(anonymous_120)",
-          "line": 864
+          "line": 878
         },
         {
           "name": "(anonymous_127)",
-          "line": 892
+          "line": 906
         },
         {
           "name": "(anonymous_128)",
-          "line": 893
+          "line": 907
         },
         {
           "name": "(anonymous_129)",
-          "line": 899
+          "line": 913
         },
         {
           "name": "(anonymous_130)",
-          "line": 902
+          "line": 916
         },
         {
           "name": "(anonymous_131)",
-          "line": 909
+          "line": 923
         },
         {
           "name": "(anonymous_132)",
-          "line": 910
+          "line": 924
         },
         {
           "name": "(anonymous_133)",
-          "line": 920
+          "line": 934
         },
         {
           "name": "(anonymous_135)",
-          "line": 1006
+          "line": 1020
         },
         {
           "name": "(anonymous_136)",
-          "line": 1015
+          "line": 1029
         },
         {
           "name": "(anonymous_137)",
-          "line": 1019
-        },
-        {
-          "name": "(anonymous_138)",
-          "line": 1021
-        },
-        {
-          "name": "(anonymous_139)",
-          "line": 1025
-        },
-        {
-          "name": "(anonymous_140)",
-          "line": 1032
-        },
-        {
-          "name": "(anonymous_141)",
           "line": 1033
         },
         {
-          "name": "(anonymous_142)",
-          "line": 1036
+          "name": "(anonymous_138)",
+          "line": 1035
         },
         {
-          "name": "(anonymous_143)",
-          "line": 1037
-        },
-        {
-          "name": "(anonymous_144)",
-          "line": 1038
-        },
-        {
-          "name": "(anonymous_145)",
+          "name": "(anonymous_139)",
           "line": 1039
         },
         {
+          "name": "(anonymous_140)",
+          "line": 1046
+        },
+        {
+          "name": "(anonymous_141)",
+          "line": 1047
+        },
+        {
+          "name": "(anonymous_142)",
+          "line": 1050
+        },
+        {
+          "name": "(anonymous_143)",
+          "line": 1051
+        },
+        {
+          "name": "(anonymous_144)",
+          "line": 1052
+        },
+        {
+          "name": "(anonymous_145)",
+          "line": 1053
+        },
+        {
+          "name": "(anonymous_154)",
+          "line": 1160
+        },
+        {
+          "name": "(anonymous_155)",
+          "line": 1160
+        },
+        {
+          "name": "(anonymous_156)",
+          "line": 1175
+        },
+        {
           "name": "(anonymous_157)",
-          "line": 1150
-        },
-        {
-          "name": "(anonymous_158)",
-          "line": 1151
-        },
-        {
-          "name": "(anonymous_159)",
-          "line": 1152
-        },
-        {
-          "name": "(anonymous_160)",
-          "line": 1153
+          "line": 1176
         },
         {
           "name": "(anonymous_161)",
-          "line": 1155
+          "line": 1247
         },
         {
           "name": "(anonymous_162)",
-          "line": 1158
+          "line": 1248
         },
         {
           "name": "(anonymous_163)",
-          "line": 1162
+          "line": 1249
         },
         {
           "name": "(anonymous_164)",
-          "line": 1162
+          "line": 1250
         },
         {
           "name": "(anonymous_165)",
-          "line": 1168
+          "line": 1252
         },
         {
           "name": "(anonymous_166)",
-          "line": 1218
+          "line": 1255
         },
         {
           "name": "(anonymous_167)",
-          "line": 1232
+          "line": 1259
         },
         {
-          "name": "(anonymous_175)",
-          "line": 1275
+          "name": "(anonymous_168)",
+          "line": 1259
+        },
+        {
+          "name": "(anonymous_169)",
+          "line": 1265
+        },
+        {
+          "name": "(anonymous_170)",
+          "line": 1315
+        },
+        {
+          "name": "(anonymous_171)",
+          "line": 1329
         },
         {
           "name": "(anonymous_179)",
-          "line": 1317
+          "line": 1372
         },
         {
           "name": "(anonymous_183)",
-          "line": 1366
+          "line": 1414
         },
         {
-          "name": "(anonymous_191)",
-          "line": 1390
+          "name": "(anonymous_187)",
+          "line": 1463
         },
         {
-          "name": "(anonymous_193)",
-          "line": 1395
+          "name": "(anonymous_195)",
+          "line": 1487
         },
         {
-          "name": "(anonymous_194)",
-          "line": 1396
+          "name": "(anonymous_197)",
+          "line": 1492
         },
         {
-          "name": "(anonymous_425)",
-          "line": 2219
+          "name": "(anonymous_198)",
+          "line": 1493
         },
         {
-          "name": "(anonymous_426)",
-          "line": 2223
+          "name": "(anonymous_429)",
+          "line": 2320
         },
         {
-          "name": "(anonymous_427)",
-          "line": 2229
+          "name": "(anonymous_430)",
+          "line": 2324
+        },
+        {
+          "name": "(anonymous_431)",
+          "line": 2330
         },
         {
           "name": "toggleRecallPeekUI",
-          "line": 2293
-        },
-        {
-          "name": "beatGuideBlocked",
-          "line": 2308
-        },
-        {
-          "name": "beatGuideGrid",
-          "line": 2311
-        },
-        {
-          "name": "(anonymous_435)",
-          "line": 2360
-        },
-        {
-          "name": "(anonymous_436)",
-          "line": 2362
-        },
-        {
-          "name": "scheduleBeatGuideTick",
-          "line": 2366
-        },
-        {
-          "name": "(anonymous_438)",
           "line": 2394
         },
         {
-          "name": "resetBeatGuideSchedule",
-          "line": 2399
-        },
-        {
-          "name": "(anonymous_440)",
-          "line": 2406
-        },
-        {
-          "name": "warmBeatGuideAudio",
+          "name": "beatGuideBlocked",
           "line": 2409
         },
         {
-          "name": "(anonymous_442)",
-          "line": 2415
+          "name": "beatGuideGrid",
+          "line": 2412
         },
         {
-          "name": "(anonymous_443)",
-          "line": 2422
+          "name": "(anonymous_439)",
+          "line": 2461
+        },
+        {
+          "name": "(anonymous_440)",
+          "line": 2463
+        },
+        {
+          "name": "scheduleBeatGuideTick",
+          "line": 2467
+        },
+        {
+          "name": "(anonymous_442)",
+          "line": 2495
+        },
+        {
+          "name": "resetBeatGuideSchedule",
+          "line": 2500
         },
         {
           "name": "(anonymous_444)",
-          "line": 2424
+          "line": 2507
         },
         {
-          "name": "(anonymous_445)",
-          "line": 2426
+          "name": "warmBeatGuideAudio",
+          "line": 2510
         },
         {
-          "name": "startBeatGuide",
-          "line": 2438
+          "name": "(anonymous_446)",
+          "line": 2516
         },
         {
           "name": "(anonymous_447)",
-          "line": 2468
+          "line": 2523
         },
         {
-          "name": "(anonymous_460)",
-          "line": 2563
+          "name": "(anonymous_448)",
+          "line": 2525
         },
         {
-          "name": "(anonymous_461)",
+          "name": "(anonymous_449)",
+          "line": 2527
+        },
+        {
+          "name": "startBeatGuide",
+          "line": 2539
+        },
+        {
+          "name": "(anonymous_451)",
           "line": 2569
         },
         {
-          "name": "(anonymous_462)",
-          "line": 2570
-        },
-        {
-          "name": "(anonymous_463)",
-          "line": 2571
-        },
-        {
           "name": "(anonymous_464)",
-          "line": 2572
+          "line": 2664
         },
         {
           "name": "(anonymous_465)",
-          "line": 2574
+          "line": 2670
         },
         {
           "name": "(anonymous_466)",
-          "line": 2577
+          "line": 2671
         },
         {
           "name": "(anonymous_467)",
-          "line": 2578
+          "line": 2672
         },
         {
           "name": "(anonymous_468)",
-          "line": 2582
+          "line": 2673
         },
         {
           "name": "(anonymous_469)",
-          "line": 2583
+          "line": 2675
+        },
+        {
+          "name": "(anonymous_470)",
+          "line": 2678
+        },
+        {
+          "name": "(anonymous_471)",
+          "line": 2679
+        },
+        {
+          "name": "(anonymous_472)",
+          "line": 2683
         },
         {
           "name": "(anonymous_473)",
-          "line": 2598
+          "line": 2684
         },
         {
-          "name": "(anonymous_486)",
-          "line": 2659
+          "name": "(anonymous_477)",
+          "line": 2699
+        },
+        {
+          "name": "(anonymous_490)",
+          "line": 2760
         },
         {
           "name": "onMonitorChange",
-          "line": 2850
+          "line": 2954
         },
         {
-          "name": "(anonymous_521)",
-          "line": 2891
+          "name": "(anonymous_525)",
+          "line": 2995
         },
         {
-          "name": "(anonymous_526)",
-          "line": 2917
+          "name": "(anonymous_530)",
+          "line": 3016
+        },
+        {
+          "name": "(anonymous_533)",
+          "line": 3037
         }
       ]
     },
@@ -2486,6 +2562,114 @@
         }
       ]
     },
+    "web/overlay-align-ui.js": {
+      "lines": {
+        "total": 73,
+        "covered": 58,
+        "skipped": 0,
+        "pct": 79.45
+      },
+      "functions": {
+        "total": 12,
+        "covered": 8,
+        "skipped": 0,
+        "pct": 66.66
+      },
+      "statements": {
+        "total": 84,
+        "covered": 64,
+        "skipped": 0,
+        "pct": 76.19
+      },
+      "branches": {
+        "total": 48,
+        "covered": 29,
+        "skipped": 0,
+        "pct": 60.41
+      },
+      "uncoveredLines": [
+        38,
+        66,
+        67,
+        68,
+        79,
+        80,
+        93,
+        94,
+        116,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122
+      ],
+      "uncoveredFunctions": [
+        {
+          "name": "(anonymous_1)",
+          "line": 15
+        },
+        {
+          "name": "(anonymous_8)",
+          "line": 58
+        },
+        {
+          "name": "(anonymous_9)",
+          "line": 61
+        },
+        {
+          "name": "defaultCaptureBitmap",
+          "line": 115
+        }
+      ]
+    },
+    "web/overlay-align.js": {
+      "lines": {
+        "total": 143,
+        "covered": 125,
+        "skipped": 0,
+        "pct": 87.41
+      },
+      "functions": {
+        "total": 36,
+        "covered": 36,
+        "skipped": 0,
+        "pct": 100
+      },
+      "statements": {
+        "total": 174,
+        "covered": 153,
+        "skipped": 0,
+        "pct": 87.93
+      },
+      "branches": {
+        "total": 171,
+        "covered": 148,
+        "skipped": 0,
+        "pct": 86.54
+      },
+      "uncoveredLines": [
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        88,
+        92,
+        161,
+        305,
+        367,
+        372,
+        373,
+        375,
+        376,
+        378
+      ],
+      "uncoveredFunctions": []
+    },
     "web/person-worker.js": {
       "lines": {
         "total": 42,
@@ -2512,6 +2696,177 @@
         "pct": 95.65
       },
       "uncoveredLines": [],
+      "uncoveredFunctions": []
+    },
+    "web/practice-dashboard-ui.js": {
+      "lines": {
+        "total": 253,
+        "covered": 178,
+        "skipped": 0,
+        "pct": 70.35
+      },
+      "functions": {
+        "total": 32,
+        "covered": 23,
+        "skipped": 0,
+        "pct": 71.87
+      },
+      "statements": {
+        "total": 273,
+        "covered": 187,
+        "skipped": 0,
+        "pct": 68.49
+      },
+      "branches": {
+        "total": 190,
+        "covered": 94,
+        "skipped": 0,
+        "pct": 49.47
+      },
+      "uncoveredLines": [
+        47,
+        49,
+        78,
+        83,
+        101,
+        102,
+        103,
+        104,
+        126,
+        127,
+        128,
+        129,
+        130,
+        132,
+        155,
+        198,
+        199,
+        200,
+        201,
+        204,
+        205,
+        206,
+        219,
+        220,
+        322,
+        328,
+        329,
+        330,
+        331,
+        334,
+        335,
+        343,
+        344,
+        346,
+        347,
+        348,
+        349,
+        350,
+        351,
+        352,
+        354,
+        355,
+        357,
+        358,
+        359,
+        362,
+        364,
+        365,
+        371,
+        372,
+        373,
+        374,
+        375,
+        376,
+        377,
+        378,
+        380,
+        381,
+        383,
+        384,
+        385,
+        387,
+        389,
+        390,
+        433,
+        434,
+        435,
+        436,
+        453,
+        454,
+        455,
+        456,
+        458,
+        459,
+        460
+      ],
+      "uncoveredFunctions": [
+        {
+          "name": "parseCustomLines",
+          "line": 46
+        },
+        {
+          "name": "(anonymous_7)",
+          "line": 49
+        },
+        {
+          "name": "(anonymous_12)",
+          "line": 100
+        },
+        {
+          "name": "readCheckedMoveIds",
+          "line": 125
+        },
+        {
+          "name": "(anonymous_17)",
+          "line": 154
+        },
+        {
+          "name": "(anonymous_21)",
+          "line": 321
+        },
+        {
+          "name": "(anonymous_22)",
+          "line": 327
+        },
+        {
+          "name": "(anonymous_23)",
+          "line": 370
+        },
+        {
+          "name": "(anonymous_31)",
+          "line": 452
+        }
+      ]
+    },
+    "web/practice-dashboard.js": {
+      "lines": {
+        "total": 219,
+        "covered": 218,
+        "skipped": 0,
+        "pct": 99.54
+      },
+      "functions": {
+        "total": 29,
+        "covered": 29,
+        "skipped": 0,
+        "pct": 100
+      },
+      "statements": {
+        "total": 247,
+        "covered": 243,
+        "skipped": 0,
+        "pct": 98.38
+      },
+      "branches": {
+        "total": 179,
+        "covered": 162,
+        "skipped": 0,
+        "pct": 90.5
+      },
+      "uncoveredLines": [
+        175
+      ],
       "uncoveredFunctions": []
     },
     "web/pts-audio.js": {
@@ -2693,34 +3048,83 @@
     },
     "web/storage.js": {
       "lines": {
-        "total": 113,
-        "covered": 113,
+        "total": 144,
+        "covered": 116,
         "skipped": 0,
-        "pct": 100
+        "pct": 80.55
       },
       "functions": {
-        "total": 46,
-        "covered": 45,
+        "total": 52,
+        "covered": 46,
         "skipped": 0,
-        "pct": 97.82
+        "pct": 88.46
       },
       "statements": {
-        "total": 214,
-        "covered": 205,
+        "total": 263,
+        "covered": 209,
         "skipped": 0,
-        "pct": 95.79
+        "pct": 79.46
       },
       "branches": {
-        "total": 90,
-        "covered": 82,
+        "total": 142,
+        "covered": 84,
         "skipped": 0,
-        "pct": 91.11
+        "pct": 59.15
       },
-      "uncoveredLines": [],
+      "uncoveredLines": [
+        155,
+        156,
+        157,
+        160,
+        167,
+        168,
+        169,
+        170,
+        173,
+        174,
+        178,
+        179,
+        180,
+        181,
+        183,
+        184,
+        186,
+        187,
+        188,
+        189,
+        192,
+        193,
+        195,
+        196,
+        197,
+        199,
+        200,
+        201
+      ],
       "uncoveredFunctions": [
         {
           "name": "(anonymous_17)",
-          "line": 53
+          "line": 54
+        },
+        {
+          "name": "partyGoalRevision",
+          "line": 154
+        },
+        {
+          "name": "(anonymous_42)",
+          "line": 169
+        },
+        {
+          "name": "(anonymous_43)",
+          "line": 173
+        },
+        {
+          "name": "writePartyGoal",
+          "line": 177
+        },
+        {
+          "name": "(anonymous_45)",
+          "line": 184
         }
       ]
     },
