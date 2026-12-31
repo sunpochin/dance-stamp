@@ -19,8 +19,9 @@
     }
   ],
   "review": {
-    "kind": "codex",
+    "kind": "any-bot",
     "logins": [
+      "coderabbitai[bot]",
       "chatgpt-codex-connector[bot]"
     ],
     "minimum": 1

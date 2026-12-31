@@ -124,14 +124,14 @@
     {
       "source": "vendor/reviewlatch/src/gate.ts",
       "destination": "vendor/reviewlatch/src/gate.ts",
-      "sha256": "fe406e04cd8e84478c0ead751946fb1880d12bcb3e5a2d6ad1b457e508ae6046",
+      "sha256": "6247285ad8442d9511784264f510011cd2596792d348c4bcd4c333a56696a9ad",
       "treatment": "active-copy",
       "distribution": "public"
     },
     {
       "source": "vendor/reviewlatch/src/github.ts",
       "destination": "vendor/reviewlatch/src/github.ts",
-      "sha256": "fe8ca932198616dfa6646dd2861ac90eaf4a9f523f997d9a0548f5d3745784b6",
+      "sha256": "4501c236bee5f9c2c3d01817141fd30a7ebfc52f13884952f329fd0b4b1ab0dc",
       "treatment": "active-copy",
       "distribution": "public"
     },
@@ -159,7 +159,7 @@
     {
       "source": "vendor/reviewlatch/src/policy.ts",
       "destination": "vendor/reviewlatch/src/policy.ts",
-      "sha256": "3f08b1d76a40c763c79df5293ce8cc044c386a7279cde03f3e5292548e80780f",
+      "sha256": "2f17c7ff625a68036c9489918513586faaf3498ab8cd3da70c243cb2a0bc78f0",
       "treatment": "active-copy",
       "distribution": "public"
     },
@@ -194,7 +194,7 @@
     {
       "source": "vendor/reviewlatch/manifest.json",
       "destination": "vendor/reviewlatch/manifest.json",
-      "sha256": "dc95d41bc44a8ff463b0e1f29c2f60758f70149028971f9068d186f6c4cc0bb2",
+      "sha256": "cb9569ad7c32752e5c3dbf7966cde890e2c4adc1a60064526c2505fb4a460608",
       "treatment": "active-copy",
       "distribution": "public"
     }

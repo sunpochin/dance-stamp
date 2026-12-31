@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { currentReviewers, evaluate, sameRevision } from '../../vendor/reviewlatch/src/gate'
 import { inspectPrState, inspectThreads } from '../../vendor/reviewlatch/src/readiness'
 import type { Snapshot } from '../../vendor/reviewlatch/src/model'
-import type { Policy } from '../../vendor/reviewlatch/src/policy'
+import { parsePolicy, type Policy } from '../../vendor/reviewlatch/src/policy'
 
 const head = 'a'.repeat(40), at = '2026-01-02T00:00:00Z'
 const policy: Policy = { schemaVersion: 1, baseBranches: ['main'], releaseBranches: ['main'], requiredChecks: [{ name: 'synthetic-check', appId: 1 }], review: { kind: 'approval', logins: ['synthetic-reviewer'], minimum: 1 }, mergeMethod: 'squash' }
@@ -46,4 +46,94 @@ test('同版本必須核對 repository、PR、兩端 SHA 與兩個分支', () =>
   const pr = snapshot()
   expect(sameRevision(pr, { ...pr, repository: 'EXAMPLE/PROJECT' })).toBe(true)
   for (const change of [{ number: 8 }, { repository: 'example/other' }, { head: 'c'.repeat(40) }, { base: 'c'.repeat(40) }, { headBranch: 'other' }, { baseBranch: 'other' }]) expect(sameRevision(pr, { ...pr, ...change })).toBe(false)
+})
+
+test('parsePolicy 支援 coderabbit 與 any-bot 並拒絕未知種類', () => {
+  const base = {
+    schemaVersion: 1,
+    baseBranches: ['main'],
+    releaseBranches: [],
+    requiredChecks: [{ name: 'harness', appId: 15368 }],
+    mergeMethod: 'merge',
+  }
+  expect(parsePolicy({ ...base, review: { kind: 'coderabbit', logins: ['coderabbitai[bot]'], minimum: 1 } }).review.kind).toBe('coderabbit')
+  expect(parsePolicy({ ...base, review: { kind: 'any-bot', logins: ['coderabbitai[bot]', 'chatgpt-codex-connector[bot]'], minimum: 1 } }).review.kind).toBe('any-bot')
+  expect(() => parsePolicy({ ...base, review: { kind: 'unknown-bot', logins: ['coderabbitai[bot]'], minimum: 1 } })).toThrow()
+})
+
+test('any-bot 模式接受 CodeRabbit 或 Codex 任一最新 HEAD 嚴格審查，對限流／過期／偽造與未解討論串 fail closed', () => {
+  const anyBotPolicy: Policy = {
+    schemaVersion: 1,
+    baseBranches: ['main'],
+    releaseBranches: [],
+    requiredChecks: [{ name: 'synthetic-check', appId: 1 }],
+    review: { kind: 'any-bot', logins: ['coderabbitai[bot]', 'chatgpt-codex-connector[bot]'], minimum: 1 },
+    mergeMethod: 'merge',
+  }
+  const crV1Review = {
+    login: 'coderabbitai[bot]',
+    state: 'COMMENTED',
+    commit: head,
+    body: '<!-- coderabbit-ai-generated:v1 -->\n## Review comments',
+    at,
+  }
+  const crRiskSummary = {
+    login: 'coderabbitai[bot]',
+    state: 'COMMENTED',
+    commit: head,
+    body: `<!-- final_review_risk_coverage:{"sourceCommitId":"${head}","coveredCommitId":"${head}","kind":"reviewed"} -->`,
+    at,
+  }
+  const codexSummary = {
+    login: 'chatgpt-codex-connector[bot]',
+    state: 'COMMENTED',
+    commit: head,
+    body: [
+      '<!-- codex-pull-request-review-summary -->',
+      `<!-- codex-review-state:v1 {"code_review":{"status":"completed","commit_sha":"${head}","has_any_findings":false,"has_unresolved_findings":false}} -->`,
+      `| Task | Status | Commit |`,
+      `| **Code Review** | ✅ **Completed** <relative-time datetime="${at}">${at}</relative-time> | \`${head.slice(0, 7)}\` |`,
+    ].join('\n'),
+    at,
+  }
+
+  // 1. CodeRabbit v1 PR review + 0 unresolved threads 放行
+  const crV1Decision = evaluate(snapshot({ reviews: [crV1Review] }), anyBotPolicy)
+  expect(crV1Decision.ready).toBe(true)
+  expect(crV1Decision.reviewers).toEqual(['coderabbitai[bot]'])
+
+  // 2. CodeRabbit final_review_risk_coverage 摘要涵蓋最新 HEAD 放行
+  const crSummaryDecision = evaluate(snapshot({ reviews: [crRiskSummary] }), anyBotPolicy)
+  expect(crSummaryDecision.ready).toBe(true)
+  expect(crSummaryDecision.reviewers).toEqual(['coderabbitai[bot]'])
+
+  // 3. 含限流或額度標記時即使同時附帶風險覆蓋標記與相符 SHA 仍須擋下
+  const rateLimited = {
+    ...crRiskSummary,
+    body: `<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n## Review limit reached\n${crRiskSummary.body}`,
+  }
+  expect(evaluate(snapshot({ reviews: [rateLimited] }), anyBotPolicy).reasons).toContainEqual({ code: 'reviewMissing' })
+
+  // 4. 有未解討論串時即使審查涵蓋最新 HEAD 仍須阻擋
+  const withThread = evaluate(snapshot({
+    reviews: [crV1Review],
+    threads: [{ id: 't1', resolved: false, path: 'web/main.js' }],
+  }), anyBotPolicy)
+  expect(withThread.ready).toBe(false)
+  expect(withThread.reasons.map(reason => reason.code)).toContain('threads')
+
+  // 5. 審查停在舊 commit SHA 時須回報 reviewMissing
+  const staleHead = evaluate(snapshot({ reviews: [{ ...crV1Review, commit: 'c'.repeat(40) }] }), anyBotPolicy)
+  expect(staleHead.ready).toBe(false)
+  expect(staleHead.reasons).toContainEqual({ code: 'reviewMissing' })
+
+  // 6. 僅有 Codex v1 完成摘要涵蓋最新 HEAD 時同樣放行
+  const codexDecision = evaluate(snapshot({ reviews: [codexSummary] }), anyBotPolicy)
+  expect(codexDecision.ready).toBe(true)
+  expect(codexDecision.reviewers).toEqual(['chatgpt-codex-connector[bot]'])
+
+  // 7. 未受信任帳號偽造 final_review_risk_coverage 留言必須被擋下
+  const forged = evaluate(snapshot({ reviews: [{ ...crRiskSummary, login: 'evil-user' }] }), anyBotPolicy)
+  expect(forged.ready).toBe(false)
+  expect(forged.reasons).toContainEqual({ code: 'reviewMissing' })
 })

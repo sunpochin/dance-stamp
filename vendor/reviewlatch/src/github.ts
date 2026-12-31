@@ -4,7 +4,7 @@
 */
 import { spawnSync } from 'node:child_process';
 import { array, boolean, InputError, object, parseSnapshot, repository, sha, type Snapshot } from './model.ts';
-import { completedCodexSummary, isCodexSummary, reviewedCommit, sameRevision } from './gate.ts';
+import { CODERABBIT_LOGIN, CODEX_LOGIN, completedCodeRabbitSummary, completedCodexSummary, isCodexSummary, reviewedCommit, sameRevision } from './gate.ts';
 import type { Policy } from './policy.ts';
 
 export type Runner = (args: string[]) => unknown;
@@ -101,24 +101,37 @@ export function collectSnapshot(run: Runner, repo: string, number: number, polic
     .filter((r) => r.state !== 'PENDING')
     .map((r) => ({ login: object(r.user, 'review.user').login, state: r.state,
       commit: r.commit_id, body: r.body ?? '', at: r.submitted_at }));
-  if (policy.review.kind === 'codex') {
+  if (policy.review.kind === 'codex' || policy.review.kind === 'coderabbit' || policy.review.kind === 'any-bot') {
     const resolved = new Map<string, string>();
     for (const comment of restPages(run, `${endpoint}/issues/${number}/comments?per_page=100`)) {
       const login = object(comment.user, 'comment.user').login;
-      if (typeof login !== 'string' || !policy.review.logins.includes(login.toLowerCase()) || typeof comment.body !== 'string') continue;
-      if (isCodexSummary(comment.body)) {
-        // 新版 Codex 摘要若未完成、有未解意見或格式異常則 fail closed，不退回舊正規表示式以免誤採計引用字串。
-        const summary = completedCodexSummary(comment.body);
-        if (summary && summary.sha === head) {
-          reviews.push({ login, state: 'COMMENTED', commit: head, body: comment.body, at: summary.at });
+      if (typeof login !== 'string' || typeof comment.body !== 'string') continue;
+      const lowerLogin = login.toLowerCase();
+      if (!policy.review.logins.includes(lowerLogin)) continue;
+      if ((policy.review.kind === 'codex' || policy.review.kind === 'any-bot') && (policy.review.kind === 'codex' || lowerLogin === CODEX_LOGIN)) {
+        if (isCodexSummary(comment.body)) {
+          // 新版 Codex 摘要若未完成、有未解意見或格式異常則 fail closed，不退回舊正規表示式以免誤採計引用字串。
+          const summary = completedCodexSummary(comment.body);
+          if (summary && summary.sha === head) {
+            reviews.push({ login, state: 'COMMENTED', commit: head, body: comment.body, at: summary.at });
+          }
+          continue;
         }
+        const short = reviewedCommit(comment.body);
+        if (!short || !head.startsWith(short)) continue;
+        // 縮寫必須由 GitHub 解析成唯一完整 SHA，不能靠字首碰巧相同就放行。
+        if (!resolved.has(short)) resolved.set(short, sha(object(run([`${endpoint}/commits/${short}`]), 'commit').sha, 'commit.sha'));
+        if (resolved.get(short) === head) reviews.push({ login, state: 'COMMENTED', commit: head, body: comment.body, at: comment.created_at });
         continue;
       }
-      const short = reviewedCommit(comment.body);
-      if (!short || !head.startsWith(short)) continue;
-      // 縮寫必須由 GitHub 解析成唯一完整 SHA，不能靠字首碰巧相同就放行。
-      if (!resolved.has(short)) resolved.set(short, sha(object(run([`${endpoint}/commits/${short}`]), 'commit').sha, 'commit.sha'));
-      if (resolved.get(short) === head) reviews.push({ login, state: 'COMMENTED', commit: head, body: comment.body, at: comment.created_at });
+      if ((policy.review.kind === 'coderabbit' || policy.review.kind === 'any-bot') && lowerLogin === CODERABBIT_LOGIN) {
+        // CodeRabbit 的一般摘要留言須通過結構化覆蓋檢查且不含限流／失敗標記，才可納入審查證據。
+        const crSummary = completedCodeRabbitSummary(comment.body, head);
+        if (crSummary) {
+          const at = typeof comment.updated_at === 'string' ? comment.updated_at : comment.created_at;
+          reviews.push({ login, state: 'COMMENTED', commit: head, body: comment.body, at });
+        }
+      }
     }
   }
   const threads = connection(run, repo, number, 'reviewThreads', 'id isResolved path');

@@ -3,7 +3,7 @@
 主要關聯：model.ts、policy.ts、tests/unit/gate.test.ts；來源脈絡見 NOTICE.md。
 */
 import type { Review, Snapshot } from './model.ts';
-import type { Policy } from './policy.ts';
+import type { Policy, ReviewKind } from './policy.ts';
 import { inspectPrState, inspectThreads } from './readiness.ts';
 
 export type ReasonCode = 'closed' | 'draft' | 'base' | 'release' | 'mergeable' | 'mergeState' |
@@ -67,21 +67,73 @@ export function codexReviewedCommit(body: string): string | null {
   return reviewedCommit(body);
 }
 
+export const CODERABBIT_LOGIN = 'coderabbitai[bot]';
+export const CODEX_LOGIN = 'chatgpt-codex-connector[bot]';
+
+const CODERABBIT_FAILURE_RE =
+  /<!--\s*This is an auto-generated comment:\s*(?:rate limited|skip review|review in progress) by coderabbit\.ai\s*-->|^ {0,3}#{1,3}\s*Review limit reached\b|Review skipped\b|Automatic review is disabled|review paused|incremental review skipped|(?:rate|review)\s+limit\s+(?:exceeded|reached)|(?:unable|could not|failed) to (?:complete|perform|generate) (?:the |this )?(?:code )?review/im;
+const CODERABBIT_RISK_COVERAGE_RE = /<!--\s*final_review_risk_coverage:(\{[^\n]+\})\s*-->/g;
+
+// 偵測 CodeRabbit 的限流、跳過或審查失敗標記；遇此訊號一律視為未完成審查（fail closed）。
+export function isCodeRabbitFailure(body: string): boolean {
+  return CODERABBIT_FAILURE_RE.test(body);
+}
+
+// 驗證 CodeRabbit 的結構化 final_review_risk_coverage 摘要，必須剛好一筆、kind 為 reviewed 且精確涵蓋預期 40 碼 HEAD SHA。
+export function completedCodeRabbitSummary(body: string, expectedHead?: string): { sha: string } | null {
+  if (isCodeRabbitFailure(body)) return null;
+  const matches = [...body.matchAll(new RegExp(CODERABBIT_RISK_COVERAGE_RE, 'g'))];
+  if (matches.length !== 1) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(matches[0]![1]!); } catch { return null; }
+  if (!isPlainRecord(parsed)) return null;
+  if (parsed.kind !== 'reviewed' || typeof parsed.coveredCommitId !== 'string' || !/^[0-9a-f]{40}$/i.test(parsed.coveredCommitId)) return null;
+  const fullSha = parsed.coveredCommitId.toLowerCase();
+  if (expectedHead !== undefined && fullSha !== expectedHead.toLowerCase()) return null;
+  return { sha: fullSha };
+}
+
+// CodeRabbit 審查須綁定最新 HEAD、狀態有效且不含失敗標記；行內問題另由 unresolvedThreads === 0 閘門阻擋。
+export function isValidCodeRabbitReview(review: Review, head: string): boolean {
+  if (review.commit.toLowerCase() !== head.toLowerCase()) return false;
+  if (review.state !== 'APPROVED' && review.state !== 'COMMENTED') return false;
+  if (isCodeRabbitFailure(review.body)) return false;
+  return completedCodeRabbitSummary(review.body, head) !== null || review.body.includes('<!-- coderabbit-ai-generated:v1 -->');
+}
+
+function isValidCodexReview(r: Review, head: string): boolean {
+  const stated = codexReviewedCommit(r.body);
+  return ['APPROVED', 'COMMENTED'].includes(r.state) && Boolean(stated && head.startsWith(stated));
+}
+
+function isValidReviewForPolicy(login: string, r: Review, head: string, kind: ReviewKind): boolean {
+  switch (kind) {
+    case 'approval':
+      return r.state === 'APPROVED';
+    case 'codex':
+      return isValidCodexReview(r, head);
+    case 'coderabbit':
+      return login === CODERABBIT_LOGIN && isValidCodeRabbitReview(r, head);
+    case 'any-bot':
+      if (login === CODERABBIT_LOGIN) return isValidCodeRabbitReview(r, head);
+      if (login === CODEX_LOGIN) return isValidCodexReview(r, head);
+      return false;
+  }
+}
+
 export function currentReviewers(snapshot: Snapshot, policy: Policy): string[] {
   const trusted = new Set(policy.review.logins);
   const latest = new Map<string, Review>();
   for (const r of [...snapshot.reviews].sort((a, b) => a.at.localeCompare(b.at))) {
     const login = r.login.toLowerCase();
     if (!trusted.has(login) || login === snapshot.author.toLowerCase()) continue;
-    // 一般 COMMENTED 不撤銷人工 approval；Codex 必須有完整的版本聲明或已完成摘要才算一輪。
-    if (r.state === 'COMMENTED' && (policy.review.kind !== 'codex' || !codexReviewedCommit(r.body))) continue;
+    // 一般 COMMENTED 不撤銷人工 approval；bot 模式也略過不符合有效審查格式的留言，避免覆蓋既有合格紀錄。
+    if (r.state === 'COMMENTED' && (policy.review.kind === 'approval' || !isValidReviewForPolicy(login, r, snapshot.head, policy.review.kind))) continue;
     latest.set(login, r);
   }
-  return [...latest.entries()].filter(([, r]) => {
+  return [...latest.entries()].filter(([login, r]) => {
     if (r.commit !== snapshot.head || (snapshot.lastBaseChange && r.at <= snapshot.lastBaseChange)) return false;
-    if (policy.review.kind === 'approval') return r.state === 'APPROVED';
-    const stated = codexReviewedCommit(r.body);
-    return ['APPROVED', 'COMMENTED'].includes(r.state) && Boolean(stated && snapshot.head.startsWith(stated));
+    return isValidReviewForPolicy(login, r, snapshot.head, policy.review.kind);
   }).map(([login]) => login).sort();
 }
 export function evaluate(snapshot: Snapshot, policy: Policy, options: { releaseAuthorized?: boolean; purpose?: 'merge' | 'review' } = {}): Decision {

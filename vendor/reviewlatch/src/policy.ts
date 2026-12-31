@@ -4,12 +4,38 @@
 */
 import { array, InputError, integer, object, string } from './model.ts';
 
+export type ReviewKind = 'approval' | 'codex' | 'coderabbit' | 'any-bot';
+
+// 透過 switch 縮窄聯合型別，避免對設定欄位使用非 const 的 `as` 型別斷言。
+function parseReviewKind(value: unknown): ReviewKind | null {
+  switch (value) {
+    case 'approval':
+    case 'codex':
+    case 'coderabbit':
+    case 'any-bot':
+      return value;
+    default:
+      return null;
+  }
+}
+
+function parseMergeMethod(value: unknown): Policy['mergeMethod'] | null {
+  switch (value) {
+    case 'merge':
+    case 'squash':
+    case 'rebase':
+      return value;
+    default:
+      return null;
+  }
+}
+
 export type Policy = {
   schemaVersion: 1;
   baseBranches: string[];
   releaseBranches: string[];
   requiredChecks: { name: string; appId: number | null }[];
-  review: { kind: 'approval' | 'codex'; logins: string[]; minimum: number };
+  review: { kind: ReviewKind; logins: string[]; minimum: number };
   mergeMethod: 'merge' | 'squash' | 'rebase';
 };
 function strings(value: unknown, field: string): string[] {
@@ -38,12 +64,14 @@ export function parsePolicy(value: unknown): Policy {
   if (!requiredChecks.length) throw new InputError('requiredChecks');
   const r = object(v.review, 'review');
   keys(r, ['kind', 'logins', 'minimum'], 'review.keys');
-  if (r.kind !== 'approval' && r.kind !== 'codex') throw new InputError('review.kind');
+  const kind = parseReviewKind(r.kind);
+  if (kind === null) throw new InputError('review.kind');
   const logins = strings(r.logins, 'review.logins').map((login) => login.toLowerCase());
   if (logins.some((login) => !/^[a-z0-9][a-z0-9-]*(?:\[bot\])?$/.test(login)) || new Set(logins).size !== logins.length) throw new InputError('review.logins');
   const minimum = integer(r.minimum, 'review.minimum');
   if (minimum > logins.length) throw new InputError('review.minimum');
-  if (!['merge', 'squash', 'rebase'].includes(String(v.mergeMethod))) throw new InputError('mergeMethod');
+  const mergeMethod = parseMergeMethod(v.mergeMethod);
+  if (mergeMethod === null) throw new InputError('mergeMethod');
   return { schemaVersion: 1, baseBranches, releaseBranches, requiredChecks,
-    review: { kind: r.kind, logins, minimum }, mergeMethod: v.mergeMethod as Policy['mergeMethod'] };
+    review: { kind, logins, minimum }, mergeMethod };
 }

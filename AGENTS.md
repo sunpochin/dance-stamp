@@ -62,9 +62,9 @@
 6. 看完整 diff，commit、push、開 PR；列出測試結果、限制與下一步。
 7. 收到 review 先重現與判斷，同意且修好才結案；不同意要留理由。
 
-合併、發布、變更授權與新增必要外部服務都需要使用者明確授權。
+本人自有非 fork 且以 `main` 為目標的一般 PR，通過 `reviewlatch`（`bun run pr:status`：必要 CI 全數 `SUCCESS`、`coderabbitai[bot]` 或 `chatgpt-codex-connector[bot]` 任一完成最新 40 碼 `HEAD` 嚴格審查且非限流／跳過、未解討論串為 `0`、無外部真人留言）時，可直接以 `bun run pr:merge <N> --execute --expect-head <40-char SHA>` 合併，不需逐張人工確認；惟治理／安全／工作流／發布變更（`reviewlatch.json`、`AGENTS.md`、`.github/workflows/*`、變更授權、新增必要外部服務與正式發布）、外部真人留言或互斥架構衝突，以及單一 PR 達 3 輪停損之未解阻擋項，仍必須由使用者明確授權。
 PR 合併、程式驗證、真機驗收、發布分開記錄，不能互相代替。
-目前沒有產品 app、部署或 bot 審查服務；GitHub Actions 只執行 harness 檢查，不能把工具檢查寫成產品已可用。
+目前沒有正式產品部署；GitHub Actions 與審查機器人只驗證自動化檢查與程式碼審查，不能把工具檢查寫成產品或真機已可用。
 
 ## 6. 按需閱讀
 
