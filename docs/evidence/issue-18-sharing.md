@@ -44,3 +44,13 @@ Bun 1.4.4 `bun run check` 通過：347 tests／681 expects／0 fail、TypeScript
 匿名人工步驟：兩台已獲使用者允許的裝置以同一版本開 App，甲只用合成片，先預設分享一個標記，再明確加入正文／一份練習作第二輪。自行用上述每種途徑傳 JSON；乙有相同原片可只傳筆記，否則分開傳 reference／自己的原片／VS。由乙下載到本機後選檔、預覽、確認匯入、逐側實播核對原片與標記時間，再確認重連與跳片段。各途徑另記裝置、版本、可找到的檔案與結果；不要公開帳號、檔名、分享連結或憑證。若容量、權限或連結失效，改用本機檔案；不要求付費。
 
 分享前須確認影片畫面／聲音／內嵌資訊不受 JSON 篩選保護，已下載副本不能撤回。雲端停用分享不能當作對方副本已刪。另一裝置、Safari、iPhone／Android、真人易用性／讀屏、所有真實外部傳送途徑、Claude Code 或使用者最終審查、#15 與發布仍未驗證／未完成。#18 保持開啟；未合併、發布、建立帳號或必要外部服務。
+
+## 2026-12-31 程式碼稽核與邊界補強（repo 內）
+
+基線 `origin/main` `22b13a5`；在獨立 worktree 重新稽核既有 #18 實作（`web/library.js`、`web/main.js`、`web/index.html`、`tests/unit/share.test.ts`）：
+
+- 補齊 `#share-readable` 白話預覽中的 `takes`／`recipes`／`exports`（時間範圍、倍速、狀態、對齊偏移、鏡像與 `overlay` 透明度），仍以 `textContent` 安全渲染。
+- 修正 `#share-system` 遇到 `shareDraft.revision !== state.revision` 時靜默無反應的缺陷，改清除舊預覽並在 `#share-summary` 提示重新預覽；`#share-download` 於過期版本或下載失敗時同步寫入 `#share-summary`，避免錯誤被 modal 遮擋。
+- `#import-media` 依 `incoming.kind === 'share'` 顯示「分享筆記涵蓋影片」，區隔於完整備份。
+- 擴充 `tests/unit/share.test.ts` 覆蓋多份練習／輸出並存閉包、重複選取去重、`recording`→`interrupted` 正規化、`take`／`vs` 原檔名白名單、缺配方拒絕、不同 `exportedAt` 重匯冪等、`overlay` 匯入保存、偽造 `mediaIncluded: true` 清除與 `__proto__` 拒絕。
+- 本機無第二實體裝置、外部雲端帳號與真實 OS 分享目標，本次未重跑 `tests/browser/share.js`（僅以 unit／型別／lint／build 與 CI 驗證），真實跨裝置、Safari／手機、讀屏與 Google Drive／Dropbox／iCloud Drive／AirDrop 寄件接收仍為**未驗證**；本票保持開啟（PR 以 `Refs #18` 關聯）。

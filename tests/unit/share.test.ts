@@ -118,3 +118,66 @@ test('疊影輸出外觀保留於備份及選定分享，越界資料拒絕', ()
     expect(() => validateBackup(data)).toThrow()
   }
 })
+
+test('多份練習與輸出並存時僅匯出選定閉包，單選影片不帶標記或練習', () => {
+  const local = sample(), videoId = local.videos[0].id
+  const otherSelfId = crypto.randomUUID(), otherTakeId = crypto.randomUUID(), otherRecipeId = crypto.randomUUID(), otherVsId = crypto.randomUUID(), otherExportId = crypto.randomUUID()
+  local.assets.push(
+    { id: otherSelfId, kind: 'take', byteLength: 21, mimeType: 'video/mp4', originalName: 'other-self-private.mp4' },
+    { id: otherVsId, kind: 'vs', byteLength: 31, mimeType: 'video/mp4', originalName: 'other-vs-private.mp4' },
+  )
+  local.takes.push({ id: otherTakeId, referenceVideoId: videoId, cameraAssetId: otherSelfId, referenceStartMs: 2000, referenceEndMs: 4000, rate: 0.75, state: 'recording', createdAt: '2026-10-03T00:00:00Z' })
+  local.recipes.push({ id: otherRecipeId, takeId: otherTakeId, offsetMs: -250, referenceMirror: false, selfMirror: true, layout: 'side-by-side', audioSource: 'reference', revision: 1 })
+  local.exports.push({ id: otherExportId, recipeId: otherRecipeId, recipeRevision: 1, assetId: otherVsId, mimeType: 'video/mp4', state: 'ready', createdAt: '2026-10-03T00:00:05Z' })
+
+  const videoOnly = createShare(local, { videoIds: [videoId], markerIds: [], takeIds: [], exportIds: [], fields: [] })
+  expect(videoOnly.videos).toHaveLength(1)
+  expect(videoOnly.assets).toHaveLength(1)
+  expect(videoOnly.markers).toHaveLength(0)
+  expect(videoOnly.takes).toHaveLength(0)
+  expect(videoOnly.recipes).toHaveLength(0)
+  expect(videoOnly.exports).toHaveLength(0)
+
+  const takeOnly = createShare(local, { videoIds: [], markerIds: [], takeIds: [otherTakeId, otherTakeId], exportIds: [], fields: [] })
+  expect(takeOnly.takes).toHaveLength(1)
+  // recording 狀態在可攜格式須正規化為 interrupted，避免接收端誤認仍在錄影。
+  expect(takeOnly.takes[0].state).toBe('interrupted')
+  expect(takeOnly.recipes).toHaveLength(1)
+  expect(takeOnly.recipes[0].id).toBe(otherRecipeId)
+  expect(takeOnly.exports).toHaveLength(0)
+  expect(takeOnly.assets.map(a => a.kind).sort()).toEqual(['reference', 'take'])
+  expect(JSON.stringify(takeOnly)).not.toContain('other-self-private')
+  expect(JSON.stringify(takeOnly)).not.toContain('other-vs-private')
+  expect(JSON.stringify(takeOnly)).not.toContain(local.takes[0].id)
+
+  const takeWithName = createShare(local, { videoIds: [], markerIds: [], takeIds: [otherTakeId], exportIds: [], fields: ['originalName'] })
+  expect(takeWithName.assets.find(a => a.id === otherSelfId)?.originalName).toBe('other-self-private.mp4')
+  expect(takeWithName.assets.some(a => a.id === otherVsId)).toBe(false)
+
+  const exportOnly = createShare(local, { videoIds: [], markerIds: [], takeIds: [], exportIds: [otherExportId], fields: [] })
+  expect(exportOnly.exports.map(e => e.id)).toEqual([otherExportId])
+  expect(exportOnly.recipes.map(r => r.id)).toEqual([otherRecipeId])
+  expect(exportOnly.takes.map(t => t.id)).toEqual([otherTakeId])
+  expect(exportOnly.assets.map(a => a.kind).sort()).toEqual(['reference', 'take', 'vs'])
+})
+
+test('缺少配方的練習被拒絕；不同時間重匯、疊影外觀與危險鍵／假媒體旗標安全處理', async () => {
+  const local = sample()
+  const presentation = { layout: 'overlay', opacity: 0.4, reference: { scale: 1.2, x: 0, y: 0 }, self: { scale: 1, x: 0.1, y: -0.1 } } as const
+  Object.assign(local.exports[0], { presentation })
+  const firstExport = createShare(local, { videoIds: [], markerIds: [local.markers[0].id], takeIds: [], exportIds: [local.exports[0].id], fields: [] })
+  const secondExport = { ...createShare(local, { videoIds: [], markerIds: [local.markers[0].id], takeIds: [], exportIds: [local.exports[0].id], fields: [] }), exportedAt: '2026-12-31T15:00:00.000Z' }
+  const firstPlan = await planBackupImport(newLibrary(), firstExport)
+  expect(firstPlan.data.exports[0].presentation).toEqual(presentation)
+  expect((await planBackupImport(firstPlan.data, secondExport)).added).toBe(0)
+
+  // 偽造 mediaIncluded: true 不可讓匯入端誤認 JSON 已夾帶影片。
+  const forgedMedia = structuredClone(firstExport)
+  forgedMedia.assets[0].mediaIncluded = true
+  expect(validateBackup(forgedMedia).assets[0].mediaIncluded).toBe(false)
+  expect(() => parseBackup('{"__proto__":{"polluted":true},"format":"dance-stamp","schemaVersion":2,"kind":"share"}')).toThrow()
+
+  const orphanTake = sample()
+  orphanTake.recipes = []
+  expect(() => createShare(orphanTake, { videoIds: [], markerIds: [], takeIds: [orphanTake.takes[0].id], exportIds: [], fields: [] })).toThrow('缺少配方')
+})
