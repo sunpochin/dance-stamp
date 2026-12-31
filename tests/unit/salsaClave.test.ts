@@ -355,6 +355,7 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
       getScheduledCues: () => scheduledCues,
       setUnconfirmed: (value: boolean) => { unconfirmed = value },
       setHasGrid: (value: boolean) => { hasGrid = value },
+      getWaiting: () => Boolean(vm.runInContext('beatGuideWaiting', context)),
       setWaiting: (value: boolean) => { vm.runInContext(`beatGuideWaiting = ${value ? 'true' : 'false'}`, context) },
     }
   }
@@ -455,12 +456,24 @@ test('main.js 微弱拍點引導控制器於拒絕、暫停、中斷與儲存未
   expect(seeking.api.scheduleBeatGuideTick(seeking.created[0])).toBe(false)
   expect(seeking.getScheduledCues()).toBe(cuesBeforeSeek)
 
-  // 緩衝等待（waiting）期間不得啟動或排程拍點，避免緩衝中多敲一聲；且 main.js 須綁定 waiting/playing。
-  const buffering = createHarness({ initialState: 'suspended' })
+  // 緩衝等待（waiting）期間不得啟動或排程拍點，且不可誤清 beatGuideWaiting 或呼叫 suspend()，
+  // 否則解除緩衝觸發 playing 後拍點引導會永久啞音。
+  const buffering = createHarness({ initialState: 'running' })
+  await buffering.api.startBeatGuide()
+  const cuesBeforeWait = buffering.getScheduledCues()
+  const intervalsBeforeWait = buffering.getIntervals()
   buffering.setWaiting(true)
   await buffering.api.startBeatGuide()
-  expect(buffering.getScheduledCues()).toBe(0)
-  expect(buffering.getIntervals()).toBe(0)
+  expect(buffering.getWaiting()).toBe(true)
+  expect(buffering.created[0].suspendCalls).toBe(0)
+  expect(buffering.api.scheduleBeatGuideTick(buffering.created[0])).toBe(false)
+  expect(buffering.getWaiting()).toBe(true)
+  expect(buffering.created[0].suspendCalls).toBe(0)
+  expect(buffering.getScheduledCues()).toBe(cuesBeforeWait)
+  expect(buffering.getIntervals()).toBe(intervalsBeforeWait)
+  buffering.setWaiting(false)
+  buffering.api.resetBeatGuideSchedule()
+  expect(buffering.getIntervals()).toBe(intervalsBeforeWait + 1)
   expect(mainJs).toContain("reference.addEventListener('waiting'")
   expect(mainJs).toContain("reference.addEventListener('playing'")
 })

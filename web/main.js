@@ -2197,6 +2197,12 @@ function scheduleBeatGuideTick(ctx) {
   const grid = beatGuideGrid();
   const storageLocked = typeof storageUnconfirmed === 'function' && storageUnconfirmed();
   if (!grid || !$('beat-guide').checked || active || storageLocked || reference.seeking || beatGuideWaiting || reference.paused || document.hidden || ctx.state !== 'running') {
+    if (beatGuideWaiting && grid && $('beat-guide').checked && !active && !storageLocked && !reference.seeking && !reference.paused && !document.hidden) {
+      // 緩衝等待期間僅清佇列，不可清掉 beatGuideWaiting 或 suspend，以免 playing 無法自動恢復。
+      clearBeatGuideQueue();
+      refreshBeatGuideStatus();
+      return false;
+    }
     // 影片仍在播放但音訊系統中斷時給明確訊息，避免 stopBeatGuide() 後誤顯示「播放中」。
     const interrupted = grid && $('beat-guide').checked && !active && !storageLocked && !reference.seeking && !beatGuideWaiting && !reference.paused && !document.hidden && ctx.state !== 'running';
     stopBeatGuide({
@@ -2263,8 +2269,17 @@ async function startBeatGuide(preparedCtx, preparedResume) {
   if (!$('beat-guide').checked) {
     stopBeatGuide({ close: true }); return;
   }
+  const storageLocked = typeof storageUnconfirmed === 'function' && storageUnconfirmed();
   if (active || beatGuideBlocked() || !beatGuideGrid() || reference.paused || document.hidden) {
-    stopBeatGuide({ close: false }); return;
+    if (beatGuideWaiting && !active && !storageLocked && !reference.seeking && beatGuideGrid() && !reference.paused && !document.hidden) {
+      // 緩衝等待期間若又收到 play/reset，只取消舊啟動並清佇列，避免誤清 beatGuideWaiting 造成後續啞音。
+      beatGuideToken++;
+      clearBeatGuideQueue();
+      refreshBeatGuideStatus();
+    } else {
+      stopBeatGuide({ close: false });
+    }
+    return;
   }
   const token = ++beatGuideToken;
   try {
