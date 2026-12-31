@@ -346,14 +346,59 @@ function extractProtocolRelativeUrls(content: string): string[] {
   return urls
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  colon: ':',
+  sol: '/',
+  bsol: '\\',
+  tab: '\t',
+  newline: '\n',
+}
+
+function decodeHtmlEntities(value: string): string {
+  // 先還原 HTML 字元參照再做 URL 正規化，防止以 &#104; / &#x2f; / &colon; 繞過靜態掃描。
+  return value.replace(/&#x([0-9a-f]+);?|&#([0-9]+);?|&(amp|lt|gt|quot|apos|colon|sol|bsol|tab|newline);/gi, (raw, hex, dec, named) => {
+    if (named) return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? raw
+    const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
+    return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD'
+  })
+}
+
 function parseHtmlAttributes(attrs: string): Map<string, string> {
   const map = new Map<string, string>()
   // 使用固定正則解析完整屬性名稱，避免 \bsrc 誤抓 data-src，並符合 HTML 首個同名屬性生效規範。
   for (const match of attrs.matchAll(/([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) {
     const key = match[1].toLowerCase()
-    if (!map.has(key)) map.set(key, match[2] ?? match[3] ?? match[4] ?? '')
+    if (!map.has(key)) map.set(key, decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? ''))
   }
   return map
+}
+
+function parseSrcsetUrls(rawSrcset: string): string[] {
+  const urls: string[] = []
+  let i = 0
+  const len = rawSrcset.length
+  while (i < len) {
+    while (i < len && /[\s,]/.test(rawSrcset[i])) i++
+    if (i >= len) break
+    const start = i
+    while (i < len && !/\s/.test(rawSrcset[i])) i++
+    let url = rawSrcset.slice(start, i)
+    // 依 HTML srcset 規範，非 data: URI 尾端逗號為候選分隔符，避免把 data:image/...;base64,xxx 誤切成兩段。
+    if (url.endsWith(',') && !/^data:[^,]*,$/i.test(url)) {
+      url = url.replace(/,+$/, '')
+      if (url) urls.push(url)
+      continue
+    }
+    if (url) urls.push(url)
+    while (i < len && rawSrcset[i] !== ',') i++
+    if (i < len && rawSrcset[i] === ',') i++
+  }
+  return urls
 }
 
 type HtmlTargetClassification =
@@ -361,13 +406,24 @@ type HtmlTargetClassification =
   | { kind: 'local'; path: string }
   | { kind: 'external'; origin: string | null }
 
-const HTML_URL_ATTRS = ['src', 'href', 'poster', 'data', 'action', 'formaction'] as const
-const LOCAL_RESOURCE_TAGS = new Set(['link', 'img', 'iframe', 'source', 'video', 'audio', 'embed', 'object', 'track'])
+const HTML_URL_ATTRS = ['src', 'href', 'xlink:href', 'poster', 'data', 'action', 'formaction', 'background', 'codebase'] as const
+const LOCAL_RESOURCE_TAGS = new Set(['link', 'img', 'iframe', 'source', 'video', 'audio', 'embed', 'object', 'track', 'script'])
 
 function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassification {
   const target = rawTarget.trim()
-  if (!target || target.startsWith('#') || /^(?:data|blob|mailto|tel|javascript):/i.test(target)) {
+  const schemeTarget = target.replace(/[\t\n\r]+/g, '')
+  if (!schemeTarget || schemeTarget.startsWith('#') || /^(?:data|blob|mailto|tel|javascript):/i.test(schemeTarget)) {
     return { kind: 'ignored' }
+  }
+  // 任何 //、\\、/\、\/ 網路路徑都屬外部來源，不可因主機恰巧為合成基準 local.invalid 而冒充本機檔案。
+  if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(schemeTarget)) {
+    try {
+      const resolved = new URL(schemeTarget, 'https://local.invalid/')
+      const origin = resolved.origin === 'null' || resolved.origin === 'https://local.invalid' ? null : resolved.origin
+      return { kind: 'external', origin }
+    } catch {
+      return { kind: 'external', origin: null }
+    }
   }
   try {
     // 先依 HTML 文件位置正規化 URL 再判斷 origin，避免前置空白或相對寫法繞過外部來源檢查。
@@ -378,10 +434,89 @@ function classifyHtmlTarget(file: string, rawTarget: string): HtmlTargetClassifi
     const pathname = resolved.pathname.replace(/^\/+/, '')
     return { kind: 'local', path: pathname || 'index.html' }
   } catch {
-    if (/^(?:[a-z][a-z\d+.-]*:)?\/\//i.test(target)) {
+    if (/^(?:[a-z][a-z\d+.-]*:)?(?:\/\/|\\\\|\/\\|\\\/)/i.test(schemeTarget)) {
       return { kind: 'external', origin: null }
     }
     return { kind: 'ignored' }
+  }
+}
+
+function auditHtmlContent(
+  file: string,
+  content: string,
+  connectSrc: string[],
+  knownFiles: Set<string> | undefined,
+  depth: number,
+  errors: string[],
+  warnings: string[],
+): void {
+  if (/<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(content)) errors.push(`${file}: 不可包含 meta refresh 轉址`)
+  // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
+  for (const match of content.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/gi)) {
+    if (match[2].trim().length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
+  }
+  // 採引號感知屬性掃描（含自閉合標籤與 SVG script），避免屬性值內的 `>` 截斷後續屬性檢查。
+  for (const match of content.matchAll(/<([a-zA-Z][a-zA-Z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g)) {
+    const tag = match[1].toLowerCase()
+    const attrs = parseHtmlAttributes(match[2])
+    const entries: Array<{ attr: string; target: string }> = []
+    for (const attr of HTML_URL_ATTRS) {
+      const value = attrs.get(attr)
+      if (value) entries.push({ attr, target: value })
+    }
+    for (const attr of ['srcset', 'imagesrcset'] as const) {
+      const value = attrs.get(attr)
+      if (value) {
+        for (const urlPart of parseSrcsetUrls(value)) entries.push({ attr, target: urlPart })
+      }
+    }
+    const ping = attrs.get('ping')
+    if (ping) {
+      for (const urlPart of ping.trim().split(/\s+/).filter(Boolean)) entries.push({ attr: 'ping', target: urlPart })
+    }
+    for (const { attr, target } of entries) {
+      const classified = classifyHtmlTarget(file, target)
+      if (tag === 'a' && attr === 'href') {
+        if (classified.kind === 'external') {
+          if (!classified.origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === classified.origin)) {
+            errors.push(`${file}: <a> 包含未核准外部連結：${target}`)
+          }
+        }
+        continue
+      }
+      if (classified.kind === 'external') {
+        errors.push(
+          tag === 'script'
+            ? `${file}: 禁止載入外部 script：${target}`
+            : `${file}: <${tag}> 不可自動載入外部資源：${target}`,
+        )
+      } else if (
+        classified.kind === 'local' &&
+        knownFiles &&
+        LOCAL_RESOURCE_TAGS.has(tag) &&
+        !knownFiles.has(classified.path)
+      ) {
+        errors.push(
+          tag === 'script' && attr === 'src'
+            ? `${file}: 找不到本機 script 目標：${target}`
+            : `${file}: 找不到本機資源目標：${target}`,
+        )
+      }
+    }
+    const srcdoc = attrs.get('srcdoc')
+    if (srcdoc && depth < 4) {
+      auditHtmlContent(file, srcdoc, connectSrc, knownFiles, depth + 1, errors, warnings)
+    }
+  }
+  // 額外掃描整份 HTML 所有 http(s)/ws(s) 與 CSS url(//...)，防堵未加引號屬性、inline style 或 srcset 夾帶外部請求。
+  for (const url of extractHttpUrls(content)) {
+    const origin = originOf(url)
+    if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
+      errors.push(`${file}: 包含未核准外部網址：${url}`)
+    }
+  }
+  for (const match of content.matchAll(/url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
+    errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1]}`)
   }
 }
 
@@ -397,69 +532,7 @@ export function auditExternalUrls(
     if (pattern.test(content)) errors.push(`${file}: 偵測到疑似外部追蹤／分析特徵（${label}）`)
   }
   if (file.endsWith('.html')) {
-    if (/<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(content)) errors.push(`${file}: 不可包含 meta refresh 轉址`)
-    // CSP 禁止 inline script；建置前先靜態攔截，避免推上預覽才在瀏覽器靜默失效。
-    for (const match of content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-      const attrs = parseHtmlAttributes(match[1])
-      const body = match[2].trim()
-      if (body.length > 0) errors.push(`${file}: 包含內嵌 script 程式碼，將被 CSP 阻擋`)
-      const src = attrs.get('src')
-      if (src) {
-        const classified = classifyHtmlTarget(file, src)
-        if (classified.kind === 'external') errors.push(`${file}: 禁止載入外部 script：${src}`)
-        else if (classified.kind === 'local' && knownFiles && !knownFiles.has(classified.path)) {
-          errors.push(`${file}: 找不到本機 script 目標：${src}`)
-        }
-      }
-    }
-    for (const match of content.matchAll(/<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*)>/g)) {
-      const tag = match[1].toLowerCase()
-      if (tag === 'script') continue
-      const attrs = parseHtmlAttributes(match[2])
-      const entries: Array<{ attr: string; target: string }> = []
-      for (const attr of HTML_URL_ATTRS) {
-        const value = attrs.get(attr)
-        if (value) entries.push({ attr, target: value })
-      }
-      const srcset = attrs.get('srcset')
-      if (srcset) {
-        for (const candidate of srcset.split(',')) {
-          const urlPart = candidate.trim().split(/\s+/)[0]
-          if (urlPart) entries.push({ attr: 'srcset', target: urlPart })
-        }
-      }
-      for (const { attr, target } of entries) {
-        const classified = classifyHtmlTarget(file, target)
-        if (tag === 'a' && attr === 'href') {
-          if (classified.kind === 'external') {
-            if (!classified.origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === classified.origin)) {
-              errors.push(`${file}: <a> 包含未核准外部連結：${target}`)
-            }
-          }
-          continue
-        }
-        if (classified.kind === 'external') {
-          errors.push(`${file}: <${tag}> 不可自動載入外部資源：${target}`)
-        } else if (
-          classified.kind === 'local' &&
-          knownFiles &&
-          LOCAL_RESOURCE_TAGS.has(tag) &&
-          !knownFiles.has(classified.path)
-        ) {
-          errors.push(`${file}: 找不到本機資源目標：${target}`)
-        }
-      }
-    }
-    // 額外掃描整份 HTML 所有 http(s)/ws(s) 與 CSS url(//...)，防堵未加引號屬性、inline style 或 srcset 夾帶外部請求。
-    for (const url of extractHttpUrls(content)) {
-      const origin = originOf(url)
-      if (!origin || !ALLOWED_USER_LINK_ORIGINS.some(allowed => allowed === origin)) {
-        errors.push(`${file}: 包含未核准外部網址：${url}`)
-      }
-    }
-    for (const match of content.matchAll(/url\(\s*["']?(\/\/[^"')]+)["']?\s*\)/gi)) {
-      errors.push(`${file}: 禁止 protocol-relative 外部引用：${match[1]}`)
-    }
+    auditHtmlContent(file, content, connectSrc, knownFiles, 0, errors, warnings)
     if (!/<link\b[^>]*\brel\s*=\s*["']manifest["']/i.test(content) && file === 'index.html') {
       warnings.push('index.html 尚未附 Web App Manifest（<link rel="manifest">），iPhone／Android 加入主畫面模式將缺少獨立圖示與顯示設定')
     }

@@ -231,6 +231,45 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   expect(auditExternalUrls('main.js', 'fetch("HTTPS://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('main.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-wasm.js', 'new WebSocket("ws://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('mediabunny.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'new WebSocket("ws://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+
+  // 合成基準主機 local.invalid、HTML 字元參照、屬性內 `>`、SVG/擴充屬性、srcset data: URI 與惡意反斜線皆須正確處理。
+  const knownWithIndex = new Set(['index.html', 'main.js', 'a.png'])
+  for (const html of [
+    '<script src="//local.invalid/main.js"></script>',
+    '<script src="\\\\local.invalid/main.js"></script>',
+    '<script src="&#104;ttps://evil.example/x.js"></script>',
+    '<script title=">" src="//evil.example/x.js"></script>',
+    '<svg><script href="//evil.example/x.js"/></svg>',
+    '<svg><script xlink:href="//evil.example/x.js"></script></svg>',
+  ]) {
+    expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.some(err => err.includes('外部 script'))).toBe(true)
+  }
+  for (const html of [
+    '<a href="//local.invalid/x">x</a>',
+    '<a href="&#104;ttps://evil.example/">x</a>',
+    '<a href="&#x2f;&#x2f;evil.example/">x</a>',
+    '<a title=">" href="//evil.example/x">x</a>',
+  ]) {
+    expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.some(err => err.includes('未核准外部連結'))).toBe(true)
+  }
+  for (const html of [
+    '<a href="https://drive.google.com/" src="//evil.example/x">x</a>',
+    '<a href="https://drive.google.com/" ping="//evil.example/t">x</a>',
+    '<link rel="preload" as="image" href="https://drive.google.com/a.png">',
+    '<img alt="a > b" src="//evil.example/x.png">',
+    '<img src="&#x2f;&#x2f;evil.example/x.png">',
+    '<img src="\\\\evil.example:bad/a.png">',
+    '<svg><use xlink:href="//evil.example/s.svg#a"/></svg>',
+    '<link rel="preload" as="image" imagesrcset="//evil.example/a.png 1x">',
+    '<iframe srcdoc="&lt;img src=//evil.example/a.png&gt;"></iframe>',
+    '<body background="//evil.example/b.png"></body>',
+    '<object codebase="//evil.example/"></object>',
+  ]) {
+    expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.some(err => err.includes('外部資源'))).toBe(true)
+  }
+  expect(auditExternalUrls('index.html', '<img srcset="data:image/png;base64,iVBORw0KGgo= 1x">', ["'self'"], knownWithIndex).errors).toEqual([])
 
   expect(auditExternalUrls('vision-bundle.js', 'fetch("//www.googleapis.com/upload/v1/track")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-wasm.js', 'fetch("//www.googleapis.com/exfil")', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
