@@ -14,6 +14,7 @@ import {
   hasUserData,
   isDemoId,
   stripDemoRecords,
+  synthesizeDemoPair,
   synthesizeSalsaPcm,
 } from '../../web/demo-synth.js'
 import { newLibrary, validateBackup } from '../../web/library.js'
@@ -241,5 +242,265 @@ describe('Salsa 8 拍鼓點合成與 WebM 封裝', () => {
 
     const normalized = await normalizedVideo(new Blob([webm], { type: 'application/octet-stream' }))
     expect(normalized.type).toBe('video/webm')
+
+    // 簡易 EBML 解析器：逐一核對容器尺寸、Cluster 時間碼、SimpleBlock 軌號／相對時間／關鍵影格與 Cues 偏移。
+    const readVintId = (bytes: Uint8Array, pos: number) => {
+      const first = bytes[pos]
+      let len = 1
+      let mask = 0x80
+      while (len <= 4 && (first & mask) === 0) { len++; mask >>= 1 }
+      let value = 0
+      for (let i = 0; i < len; i++) value = value * 256 + bytes[pos + i]
+      return { id: value, len }
+    }
+    const readVintSize = (bytes: Uint8Array, pos: number) => {
+      const first = bytes[pos]
+      let len = 1
+      let mask = 0x80
+      while (len <= 8 && (first & mask) === 0) { len++; mask >>= 1 }
+      let value = first & (mask - 1)
+      for (let i = 1; i < len; i++) value = value * 256 + bytes[pos + i]
+      return { size: value, len }
+    }
+    const parseChildren = (bytes: Uint8Array, start: number, end: number) => {
+      const items: Array<{ id: number; dataStart: number; dataEnd: number; relOffset: number }> = []
+      let pos = start
+      while (pos < end) {
+        const relOffset = pos - start
+        const idInfo = readVintId(bytes, pos)
+        const sizeInfo = readVintSize(bytes, pos + idInfo.len)
+        const dataStart = pos + idInfo.len + sizeInfo.len
+        const dataEnd = dataStart + sizeInfo.size
+        expect(dataEnd).toBeLessThanOrEqual(end)
+        items.push({ id: idInfo.id, dataStart, dataEnd, relOffset })
+        pos = dataEnd
+      }
+      expect(pos).toBe(end)
+      return items
+    }
+    const readUint = (bytes: Uint8Array, start: number, end: number) => {
+      let value = 0
+      for (let i = start; i < end; i++) value = value * 256 + bytes[i]
+      return value
+    }
+
+    const top = parseChildren(webm, 0, webm.byteLength)
+    expect(top.map(el => el.id)).toEqual([0x1a45dfa3, 0x18538067])
+    const seg = top[1]
+    const segChildren = parseChildren(webm, seg.dataStart, seg.dataEnd)
+    const infoEl = segChildren.find(el => el.id === 0x1549a966)
+    expect(infoEl).toBeDefined()
+    const infoChildren = parseChildren(webm, infoEl!.dataStart, infoEl!.dataEnd)
+    const durationEl = infoChildren.find(el => el.id === 0x4489)
+    expect(durationEl).toBeDefined()
+    const durView = new DataView(webm.buffer, webm.byteOffset + durationEl!.dataStart, durationEl!.dataEnd - durationEl!.dataStart)
+    expect(durView.getFloat64(0, false)).toBe(2_000)
+
+    const clusters = segChildren.filter(el => el.id === 0x1f43b675)
+    expect(clusters.length).toBe(2)
+    const parsedBlocks: Array<{ clusterTime: number; track: number; relTimeMs: number; key: boolean; payloadLen: number }> = []
+    for (const cluster of clusters) {
+      const items = parseChildren(webm, cluster.dataStart, cluster.dataEnd)
+      const tcEl = items.find(el => el.id === 0xe7)
+      expect(tcEl).toBeDefined()
+      const clusterTime = readUint(webm, tcEl!.dataStart, tcEl!.dataEnd)
+      for (const block of items.filter(el => el.id === 0xa3)) {
+        const track = webm[block.dataStart] & 0x7f
+        const relTimeMs = new DataView(webm.buffer, webm.byteOffset + block.dataStart + 1, 2).getInt16(0, false)
+        const key = (webm[block.dataStart + 3] & 0x80) !== 0
+        parsedBlocks.push({ clusterTime, track, relTimeMs, key, payloadLen: block.dataEnd - block.dataStart - 4 })
+      }
+    }
+    expect(parsedBlocks).toEqual([
+      { clusterTime: 0, track: 1, relTimeMs: 0, key: true, payloadLen: 6 },
+      { clusterTime: 0, track: 2, relTimeMs: 0, key: true, payloadLen: 3 },
+      { clusterTime: 1_000, track: 1, relTimeMs: 0, key: true, payloadLen: 6 },
+      { clusterTime: 1_000, track: 2, relTimeMs: 0, key: true, payloadLen: 3 },
+    ])
+
+    const cuesEl = segChildren.find(el => el.id === 0x1c53bb6b)
+    expect(cuesEl).toBeDefined()
+    const cuePoints = parseChildren(webm, cuesEl!.dataStart, cuesEl!.dataEnd)
+    expect(cuePoints.length).toBe(2)
+    cuePoints.forEach((cue, index) => {
+      const fields = parseChildren(webm, cue.dataStart, cue.dataEnd)
+      const timeEl = fields.find(el => el.id === 0xb3)
+      const trackPosEl = fields.find(el => el.id === 0xb7)
+      expect(readUint(webm, timeEl!.dataStart, timeEl!.dataEnd)).toBe(index * 1_000)
+      const posFields = parseChildren(webm, trackPosEl!.dataStart, trackPosEl!.dataEnd)
+      const clusterPosEl = posFields.find(el => el.id === 0xf1)
+      expect(readUint(webm, clusterPosEl!.dataStart, clusterPosEl!.dataEnd)).toBe(clusters[index].relOffset)
+    })
+  })
+})
+
+describe('synthesizeDemoPair MediaRecorder 回退與取消清理', () => {
+  function withFallbackGlobals(options: {
+    failDestinationOnCall?: number
+    failResumeOnCall?: number
+    closeDelayOnCall?: number
+    onCloseSettled?: (callIndex: number) => void
+  }) {
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const setGlobal = (key: string, value: unknown) => {
+      if (!saved.has(key)) saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+      Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+    }
+    let ctxCalls = 0
+    let closedCount = 0
+    let videoTracksStopped = 0
+    let audioTracksStopped = 0
+    let nowMs = 0
+    let rafHandle = 0
+    const pendingRaf = new Map<number, () => void>()
+
+    const makeTrack = (kind: 'video' | 'audio') => {
+      let ended = false
+      return {
+        stop() {
+          // 同一條音軌可能同時掛在 stream 與 destination.stream，stop() 為冪等，只計數首次停止的唯一軌道。
+          if (ended) return
+          ended = true
+          if (kind === 'video') videoTracksStopped++
+          else audioTracksStopped++
+        },
+      }
+    }
+
+    class FakeAudioContext extends EventTarget {
+      state = 'running'
+      callIndex: number
+      constructor() {
+        super()
+        this.callIndex = ++ctxCalls
+        if (options.failResumeOnCall === this.callIndex) this.state = 'suspended'
+      }
+      createMediaStreamDestination() {
+        if (options.failDestinationOnCall === this.callIndex) throw new Error('synthetic destination setup failure')
+        const track = makeTrack('audio')
+        return { stream: { getTracks: () => [track], getAudioTracks: () => [track] }, disconnect() {} }
+      }
+      createBuffer(_ch: number, len: number) {
+        const data = new Float32Array(len)
+        return { getChannelData: () => data }
+      }
+      createBufferSource() {
+        return { buffer: null, connect() {}, start() {}, stop() {}, disconnect() {} }
+      }
+      async resume() {
+        if (options.failResumeOnCall === this.callIndex) throw new Error('synthetic resume failure')
+        this.state = 'running'
+        this.dispatchEvent(new Event('statechange'))
+      }
+      async close() {
+        if (options.closeDelayOnCall === this.callIndex) {
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+        closedCount++
+        options.onCloseSettled?.(this.callIndex)
+      }
+    }
+
+    class FakeMediaRecorder extends EventTarget {
+      static isTypeSupported(mime: string) { return mime === 'video/webm' }
+      state = 'inactive'
+      mimeType = 'video/webm'
+      start() {
+        this.state = 'recording'
+        this.dispatchEvent(new Event('start'))
+      }
+      stop() {
+        this.state = 'inactive'
+        queueMicrotask(() => {
+          this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'video/webm' }) }))
+          this.dispatchEvent(new Event('stop'))
+        })
+      }
+    }
+
+    setGlobal('VideoEncoder', undefined)
+    setGlobal('AudioEncoder', undefined)
+    setGlobal('AudioContext', FakeAudioContext)
+    setGlobal('MediaRecorder', FakeMediaRecorder)
+    setGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => mockCanvasContext().ctx,
+        captureStream: () => {
+          const tracks = [makeTrack('video')]
+          return { getTracks: () => tracks, addTrack: (t: ReturnType<typeof makeTrack>) => tracks.push(t) }
+        },
+      }),
+    })
+    setGlobal('requestAnimationFrame', (cb: () => void) => {
+      const id = ++rafHandle
+      pendingRaf.set(id, cb)
+      queueMicrotask(() => {
+        const fn = pendingRaf.get(id)
+        if (!fn) return
+        pendingRaf.delete(id)
+        nowMs += 3_500
+        fn()
+      })
+      return id
+    })
+    setGlobal('cancelAnimationFrame', (id: number) => { pendingRaf.delete(id) })
+    const origPerfNow = performance.now.bind(performance)
+    performance.now = () => nowMs
+
+    return {
+      stats: () => ({ ctxCalls, closedCount, videoTracksStopped, audioTracksStopped }),
+      restore() {
+        performance.now = origPerfNow
+        for (const [key, desc] of saved.entries()) {
+          if (desc) Object.defineProperty(globalThis, key, desc)
+          else Reflect.deleteProperty(globalThis, key)
+        }
+      },
+    }
+  }
+
+  test('無 WebCodecs 時自動回退 MediaRecorder，產出 3.0s / 3.4s 雙片並正常關閉資源', async () => {
+    const env = withFallbackGlobals({})
+    try {
+      const result = await synthesizeDemoPair()
+      expect(result.engine).toBe('mediarecorder')
+      expect(result.referenceDurationMs).toBe(3_000)
+      expect(result.selfDurationMs).toBe(3_400)
+      expect(result.offsetMs).toBe(DEMO_SPEC.practiceOffsetMs)
+      expect(result.referenceFile.size).toBeGreaterThan(0)
+      expect(result.selfFile.size).toBeGreaterThan(0)
+      expect(env.stats()).toEqual({ ctxCalls: 2, closedCount: 2, videoTracksStopped: 2, audioTracksStopped: 2 })
+    } finally {
+      env.restore()
+    }
+  })
+
+  test('設定階段拋錯仍關閉 AudioContext 與視訊軌道，且兄弟片拒絕前等待另一片完成非同步清理', async () => {
+    const envSetup = withFallbackGlobals({ failDestinationOnCall: 1 })
+    try {
+      await expect(synthesizeDemoPair()).rejects.toThrow('synthetic destination setup failure')
+      expect(envSetup.stats().closedCount).toBe(2)
+      expect(envSetup.stats().videoTracksStopped).toBe(2)
+    } finally {
+      envSetup.restore()
+    }
+
+    const events: string[] = []
+    const envSibling = withFallbackGlobals({
+      failResumeOnCall: 1,
+      closeDelayOnCall: 2,
+      onCloseSettled: callIndex => events.push(`closed:${callIndex}`),
+    })
+    try {
+      await expect(synthesizeDemoPair()).rejects.toThrow('synthetic resume failure')
+      events.push('caller-resumed')
+      expect(events).toContain('closed:1')
+      expect(events).toContain('closed:2')
+      expect(events.indexOf('closed:2')).toBeLessThan(events.indexOf('caller-resumed'))
+    } finally {
+      envSibling.restore()
+    }
   })
 })

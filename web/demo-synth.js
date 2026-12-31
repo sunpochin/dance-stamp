@@ -972,33 +972,53 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
   if (!ctx) throw new Error('無法建立內建範例畫布。');
   drawDemoFrame(ctx, width, height, 0, variant, bpm);
 
-  const audioCtx = new AudioContext({ sampleRate });
-  const stream = canvas.captureStream(fps);
-  const destination = audioCtx.createMediaStreamDestination();
-  const buffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
-  buffer.getChannelData(0).set(pcm);
-  const source = audioCtx.createBufferSource();
-  source.buffer = buffer;
-  source.connect(destination);
-  for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
-
   const controller = new AbortController();
   const activeSignal = controller.signal;
   const forwardAbort = () => controller.abort(signal?.reason ?? new DOMException('已取消合成', 'AbortError'));
   signal?.addEventListener('abort', forwardAbort, { once: true });
   if (signal?.aborted) forwardAbort();
 
+  /** @type {AudioContext | undefined} */
+  let audioCtx;
+  /** @type {MediaStream | undefined} */
+  let stream;
+  /** @type {MediaStreamAudioDestinationNode | undefined} */
+  let destination;
+  /** @type {AudioBufferSourceNode | undefined} */
+  let source;
   let rafId = 0;
   let recorderStopped = false;
   /** @type {ReturnType<typeof record> | undefined} */
   let recorder;
   try {
     activeSignal.throwIfAborted();
+    // 將 AudioContext、captureStream 與音源節點都移入 try 內，避免設定階段拋錯時漏關音訊與視訊軌道。
+    audioCtx = new AudioContext({ sampleRate });
+    stream = canvas.captureStream(fps);
+    destination = audioCtx.createMediaStreamDestination();
+    const buffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
+    buffer.getChannelData(0).set(pcm);
+    source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(destination);
+    for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
     // resume 可能在缺少手勢或背景時無限掛起；沿用有期限與可取消的 mediaAction，確保按停止能進入 finally 釋放資源。
     if (audioCtx.state !== 'running') {
-      await mediaAction(audioCtx, 'statechange', () => {
-        audioCtx.resume().catch(error => controller.abort(error));
-      }, activeSignal);
+      const ctxToResume = audioCtx;
+      /** @type {unknown} */
+      let resumeFailure;
+      try {
+        await mediaAction(ctxToResume, 'statechange', () => {
+          ctxToResume.resume().catch(error => {
+            resumeFailure = error;
+            controller.abort(error);
+          });
+        }, activeSignal);
+      } catch (error) {
+        // mediaAction 會把 abort 收斂成「操作已停止」；若其實是 resume() 拒絕，保留原錯誤以免誤報成使用者取消。
+        if (resumeFailure !== undefined) throw resumeFailure;
+        throw error;
+      }
     }
     if (audioCtx.state !== 'running') throw new Error('音訊尚未啟動，請再按一次重試。');
     activeSignal.throwIfAborted();
@@ -1034,12 +1054,14 @@ async function synthesizeClipMediaRecorder(variant, durationMs, signal) {
     cancelAnimationFrame(rafId);
     // 中途取消時必須先收掉 MediaRecorder 再關閉音軌與 AudioContext，避免殘留未結束的原生編碼監聽。
     if (recorder && !recorderStopped) await recorder.stop().catch(() => {});
-    try { source.stop(); } catch { /* 尚未啟動或已結束時略過 */ }
-    source.disconnect();
-    destination.disconnect();
-    for (const track of stream.getTracks()) track.stop();
-    for (const track of destination.stream.getTracks()) track.stop();
-    await audioCtx.close().catch(() => {});
+    if (source) {
+      try { source.stop(); } catch { /* 尚未啟動或已結束時略過 */ }
+      source.disconnect();
+    }
+    destination?.disconnect();
+    if (stream) for (const track of stream.getTracks()) track.stop();
+    if (destination) for (const track of destination.stream.getTracks()) track.stop();
+    if (audioCtx) await audioCtx.close().catch(() => {});
   }
 }
 
@@ -1065,12 +1087,28 @@ export async function synthesizeDemoPair(options = {}) {
     throw error;
   });
 
+  /** @template T @param {Promise<T>} refJob @param {Promise<T>} selfJob */
+  const settleBothOrThrow = async (refJob, selfJob) => {
+    // 任一片失敗時仍先等兩支都完成非同步 finally 清理（如 recorder.stop / audioCtx.close）再拋出第一個錯誤，避免呼叫端恢復操作時兄弟資源仍在背景佔用。
+    const settled = await Promise.allSettled([
+      abortSiblingOnError(refJob),
+      abortSiblingOnError(selfJob),
+    ]);
+    const rejected = settled.find(result => result.status === 'rejected');
+    if (rejected && rejected.status === 'rejected') throw rejected.reason;
+    const fulfilled = settled.map(result => {
+      if (result.status !== 'fulfilled') throw new Error('內建範例合成未完成。');
+      return result.value;
+    });
+    return /** @type {[T, T]} */ ([fulfilled[0], fulfilled[1]]);
+  };
+
   try {
     if (useWebCodecs) {
-      const [referenceFile, selfFile] = await Promise.all([
-        abortSiblingOnError(synthesizeClipWebCodecs('reference', DEMO_SPEC.referenceDurationMs, pairSignal)),
-        abortSiblingOnError(synthesizeClipWebCodecs('practice', DEMO_SPEC.selfDurationMs, pairSignal)),
-      ]);
+      const [referenceFile, selfFile] = await settleBothOrThrow(
+        synthesizeClipWebCodecs('reference', DEMO_SPEC.referenceDurationMs, pairSignal),
+        synthesizeClipWebCodecs('practice', DEMO_SPEC.selfDurationMs, pairSignal),
+      );
       return {
         referenceFile,
         selfFile,
@@ -1084,10 +1122,10 @@ export async function synthesizeDemoPair(options = {}) {
 
     const refMs = Math.round((DEMO_SPEC.fallbackBeats * 60_000) / DEMO_SPEC.bpm);
     const selfMs = refMs + DEMO_SPEC.practiceOffsetMs + DEMO_SPEC.practiceTailMs;
-    const [referenceFile, selfFile] = await Promise.all([
-      abortSiblingOnError(synthesizeClipMediaRecorder('reference', refMs, pairSignal)),
-      abortSiblingOnError(synthesizeClipMediaRecorder('practice', selfMs, pairSignal)),
-    ]);
+    const [referenceFile, selfFile] = await settleBothOrThrow(
+      synthesizeClipMediaRecorder('reference', refMs, pairSignal),
+      synthesizeClipMediaRecorder('practice', selfMs, pairSignal),
+    );
     return {
       referenceFile,
       selfFile,

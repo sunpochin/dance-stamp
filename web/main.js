@@ -2005,8 +2005,14 @@ async function exitDemoMode(message) {
   moveEditingId = null;
   moveDirty = false;
   $('move-form').reset();
-  // 只清除範例自己的 session 媒體與物件網址，絕不觸碰或刪除 IndexedDB 的任何資料。
+  // 只清除範例自己的 session 媒體與物件網址（含媒體清查預覽快取），絕不觸碰或刪除 IndexedDB 的任何資料。
   for (const id of [...sessionMedia.keys()]) if (isDemoId(id)) sessionMedia.delete(id);
+  for (const [key, url] of [...urls.entries()]) {
+    if (key.startsWith('inventory:') && isDemoId(key.slice('inventory:'.length))) {
+      URL.revokeObjectURL(url);
+      urls.delete(key);
+    }
+  }
   clearDeletedPlayer('reference', ['reference', 'reference-download']);
   clearDeletedPlayer('self', ['self', 'take-download']);
   clearDeletedPlayer('output', ['output-download']);
@@ -2049,17 +2055,19 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
   const hasRealSession = !demoActive && !!(currentReferenceFile || takeBlob || pendingLinkId || pendingTakeId);
   const currentMeta = state?.data.videos.find(value => value.id === currentVideoId);
   const metadataDirty = !!(currentMeta && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (currentMeta[field] || '')));
-  const confirmed = hasRealSession
-    ? confirm('載入內建範例會暫時切換目前的預覽畫面；已保存的本機筆記不會被覆蓋或刪除。確定切換？')
-    : true;
-  const guard = guardDemoActivation({
+  const guardBase = {
     busy: false,
     hasCamera: !!camera,
     storageBlocked: storageUnconfirmed(),
     hasDrafts: beatDirty || moveDirty || metadataDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open,
-    hasSessionMedia: hasRealSession,
-    userConfirmedReplace: confirmed,
-  });
+  };
+  // 先檢查相機、儲存未確認與未存草稿等硬性阻擋，避免使用者按完確認後才被退回。
+  const preGuard = guardDemoActivation({ ...guardBase, hasSessionMedia: false, userConfirmedReplace: true });
+  if (!preGuard.ok) { status(preGuard.reason); return; }
+  const confirmed = hasRealSession
+    ? confirm('載入內建範例會暫時切換目前的預覽畫面；已保存的本機筆記不會被覆蓋或刪除。確定切換？')
+    : true;
+  const guard = guardDemoActivation({ ...guardBase, hasSessionMedia: hasRealSession, userConfirmedReplace: confirmed });
   if (!guard.ok) { status(guard.reason); return; }
 
   const userSnapshot = demoActive && savedUserState ? savedUserState : state;
@@ -2068,11 +2076,15 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
   const demo = await synthesizeDemoPair({ signal });
   signal.throwIfAborted();
 
-  // 暫時移出舊示範網址，避免 loadCandidate 在左片成功時提前 revoke，導致右片失敗或取消時無法還原舊示範播放。
+  // 暫時移出舊示範與練習網址，避免 loadCandidate 單片成功時提前 revoke，導致後續失敗或取消無法完整還原雙片。
   const prevRefUrl = urls.get('reference');
   const prevRefTime = reference.currentTime;
   const prevRefRate = reference.playbackRate;
+  const prevSelfUrl = urls.get('self');
+  const prevSelfTime = self.currentTime;
+  const prevSelfRate = self.playbackRate;
   urls.delete('reference');
+  urls.delete('self');
   let refDuration;
   let selfDuration;
   try {
@@ -2091,9 +2103,21 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
       reference.removeAttribute('src');
       reference.load();
     }
+    const demoSelfUrl = urls.get('self');
+    if (demoSelfUrl && demoSelfUrl !== prevSelfUrl) URL.revokeObjectURL(demoSelfUrl);
+    if (prevSelfUrl) {
+      urls.set('self', prevSelfUrl);
+      await load(self, prevSelfUrl).then(dur => seek(self, Math.min(prevSelfTime, dur / 1000))).catch(() => {});
+      self.playbackRate = prevSelfRate;
+    } else {
+      urls.delete('self');
+      self.removeAttribute('src');
+      self.load();
+    }
     throw error;
   }
   if (prevRefUrl) URL.revokeObjectURL(prevRefUrl);
+  if (prevSelfUrl) URL.revokeObjectURL(prevSelfUrl);
 
   const demoLibrary = buildDemoLibrary({
     referenceByteLength: demo.referenceFile.size,
