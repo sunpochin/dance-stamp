@@ -17,8 +17,10 @@ export function beatPosition(grid, sourceMs) {
 }
 /** @param {import('./types').BeatGrid} grid @param {number} eight @param {number} [beat] */
 export function beatTimestampMs(grid, eight, beat = 1) {
+  // 對齊 validateBeatGrid 契約：firstBeatMs 須為非負安全整數，countInBeats 須為 0／4／8。
   if (!grid || typeof grid !== 'object' || typeof grid.bpm !== 'number' || !Number.isFinite(grid.bpm) || grid.bpm < 20 || grid.bpm > 300
-    || !Number.isSafeInteger(grid.firstBeatMs) || grid.firstBeatMs < 0) {
+    || !Number.isSafeInteger(grid.firstBeatMs) || grid.firstBeatMs < 0
+    || ![0, 4, 8].includes(grid.countInBeats)) {
     throw new Error('拍點設定無效，無法反查時間。');
   }
   if (!Number.isSafeInteger(eight) || eight < 1 || !Number.isSafeInteger(beat) || beat < 1 || beat > 8) {
@@ -26,6 +28,16 @@ export function beatTimestampMs(grid, eight, beat = 1) {
   }
   // 與 beatPosition 使用同一原片時間基準，避免慢速或重複 seek 累積浮點漂移。
   return grid.firstBeatMs + ((eight - 1) * 8 + (beat - 1)) * 60_000 / grid.bpm;
+}
+/**
+ * 將八拍位置格式化為精簡標記（例如 `8×2 · 5`）；當位置為 null 或欄位無效時安全回傳 null。
+ * @param {{ eight: number, beat: number } | null | undefined} position
+ * @returns {string | null}
+ */
+export function formatBeatLabel(position) {
+  if (!position || typeof position !== 'object' || !Number.isSafeInteger(position.eight) || position.eight < 1
+    || !Number.isSafeInteger(position.beat) || position.beat < 1 || position.beat > 8) return null;
+  return `8×${position.eight} · ${position.beat}`;
 }
 /** @param {import('./types').BeatGrid} grid @param {number} rate */
 export function countInPlan(grid, rate) {
