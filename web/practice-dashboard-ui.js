@@ -206,9 +206,14 @@ export function createPracticeDashboardUI(hooks) {
         cell.className = 'dashboard-day';
         cell.dataset.level = String(day.level);
         const dayLabel = day.date.slice(5).replace('-', '/');
+        const extras = [
+          day.interruptedCount ? `中斷 ${day.interruptedCount} 筆` : '',
+          day.failedCount ? `失敗 ${day.failedCount} 筆` : '',
+          day.recordingCount ? `錄影中 ${day.recordingCount} 筆` : '',
+        ].filter(Boolean);
         const detail = day.count
           ? `${day.date}：完成 ${day.count} 次跟跳（慢速 ${day.slowCount} 次、原速 ${day.fullSpeedCount} 次）`
-          : `${day.date}：無完成跟跳紀錄${day.interruptedCount ? `（另有 ${day.interruptedCount} 筆中斷紀錄）` : ''}`;
+          : `${day.date}：無完成跟跳紀錄${extras.length ? `（另有 ${extras.join('、')}）` : ''}`;
         cell.title = detail;
         cell.setAttribute('aria-label', detail);
         // 格內直接顯示日號與次數記號，不單靠色塊區分有無練習。
@@ -336,13 +341,17 @@ export function createPracticeDashboardUI(hooks) {
     }
   });
 
+  // 掛載時先依尚未初始化狀態鎖定表單，避免讀取本機目標期間覆寫使用者輸入。
+  syncLock();
+
   return {
     async init() {
       try {
         savedGoal = parsePartyGoal(await hooks.loadGoal());
         loadFailed = false;
         initialized = true;
-        syncFormFromGoal(savedGoal);
+        // 即使有程式化輸入在載入前把表單標髒，也不覆蓋使用者草稿。
+        if (!formDirty) syncFormFromGoal(savedGoal);
         render();
         setStatus(savedGoal ? '已載入本機舞會目標。' : '尚未設定舞會目標；可隨時填寫並保存於此瀏覽器。');
       } catch {
@@ -353,6 +362,9 @@ export function createPracticeDashboardUI(hooks) {
         setStatus('暫時無法讀取本機舞會目標；統計照常顯示，為免覆蓋已暫停寫入目標。');
       }
       syncLock();
+    },
+    isDirty() {
+      return formDirty;
     },
     refresh() {
       if (!hooks.getLibrary()) return;

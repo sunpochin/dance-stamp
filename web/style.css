@@ -136,7 +136,9 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment
 .dashboard-day-num { font-size: .68rem; color: #b6c1c5; line-height: 1.1; }
 .dashboard-day-count { font-size: .82rem; font-weight: 650; color: #f4f2ee; line-height: 1.2; }
 .dashboard-day[data-level="1"], .dashboard-swatch[data-level="1"] { background: #264838; border-color: #528c70; }
-.dashboard-day[data-level="2"], .dashboard-swatch[data-level="2"] { background: #3b7a5a; border-color: #70ba9c; }
+/* level 2 調深背景並改亮日號文字，讓日號與次數對比度達 WCAG 1.4.3 AA（6.10:1）。 */
+.dashboard-day[data-level="2"], .dashboard-swatch[data-level="2"] { background: #2f6549; border-color: #70ba9c; }
+.dashboard-day[data-level="2"] .dashboard-day-num { color: #f4f2ee; }
 .dashboard-day[data-level="3"], .dashboard-swatch[data-level="3"] { background: #b9f2c8; border-color: #b9f2c8; }
 .dashboard-day[data-level="3"] .dashboard-day-num, .dashboard-day[data-level="3"] .dashboard-day-count { color: #11251b; }
 .dashboard-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: .8rem; color: #c5ced0; }

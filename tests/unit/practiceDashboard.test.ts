@@ -1,4 +1,6 @@
 /* 檔案用途：驗證本機練舞熱度日曆、時區邊界、熟練度分佈、舞會倒數與 v1/v2 備份相容性。所在層：純資料單元測試。主要關聯：web/practice-dashboard.js、web/library.js、TECHNICAL.md。 */
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { expect, test } from 'bun:test'
 import {
   newLibrary,
@@ -361,4 +363,207 @@ test('v1／v2 備份、分享與刪動作相容性：不改動 Library 格式且
   })
   expect(afterDelete.countdown.targetMoves).toHaveLength(0)
   expect(afterDelete.countdown.missingMoveIds).toEqual([moveSlowId])
+})
+
+test('循環參照防護、UI 載入前鎖定、草稿保護與零完成明細標籤', async () => {
+  // 1) 循環參照物件不應爆棧，應由白名單驗證明確拒絕並讓 parsePartyGoal 安全退回 null。
+  const cyclic: Record<string, unknown> = { partyName: '循環測試' }
+  cyclic.self = cyclic
+  expect(() => validatePartyGoal(cyclic)).toThrow('循環參照')
+  expect(parsePartyGoal(cyclic)).toBeNull()
+
+  // 2) 建立最小假 DOM 以驗證 createPracticeDashboardUI 的鎖定、草稿與 aria-label 行為。
+  class FakeElement {
+    value = ''
+    checked = false
+    type = ''
+    className = ''
+    title = ''
+    textContent = ''
+    hidden = false
+    disabled = false
+    dataset: Record<string, string> = {}
+    style: Record<string, string> = {}
+    attributes: Record<string, string> = {}
+    children: FakeElement[] = []
+    events: Record<string, Array<() => unknown>> = {}
+    addEventListener(name: string, fn: () => unknown) {
+      if (!this.events[name]) this.events[name] = []
+      this.events[name].push(fn)
+    }
+    async emit(name: string) {
+      for (const fn of this.events[name] ?? []) await fn()
+    }
+    append(...nodes: FakeElement[]) {
+      this.children.push(...nodes)
+    }
+    replaceChildren(...nodes: FakeElement[]) {
+      this.children = nodes
+    }
+    setAttribute(name: string, value: string) {
+      this.attributes[name] = value
+    }
+    querySelectorAll() {
+      return this.children
+        .flatMap(label => label.children)
+        .filter(node => node.type === 'checkbox' && node.checked)
+    }
+  }
+  class FakeInput extends FakeElement {}
+  class FakeTextarea extends FakeElement {}
+  class FakeFieldset extends FakeElement {}
+  class FakeButton extends FakeElement {}
+
+  const nodes = new Map<string, FakeElement>()
+  const byId = (id: string) => {
+    let el = nodes.get(id)
+    if (!el) {
+      el =
+        id === 'dashboard-party-name' || id === 'dashboard-party-date'
+          ? new FakeInput()
+          : id === 'dashboard-custom-targets'
+            ? new FakeTextarea()
+            : id === 'dashboard-goal-controls'
+              ? new FakeFieldset()
+              : id === 'dashboard-goal-save' || id === 'dashboard-goal-clear'
+                ? new FakeButton()
+                : new FakeElement()
+      nodes.set(id, el)
+    }
+    return el
+  }
+
+  const data = newLibrary()
+  const videoId = crypto.randomUUID()
+  const refAssetId = crypto.randomUUID()
+  data.videos.push({ id: videoId, title: '合成影片', durationMs: 60_000, revision: 1 })
+  data.assets.push({
+    id: refAssetId,
+    videoId,
+    kind: 'reference',
+    byteLength: 1000,
+    mimeType: 'video/mp4',
+  })
+  const todayIso = new Date().toISOString()
+  for (const state of ['interrupted', 'failed', 'recording'] as const) {
+    const camId = crypto.randomUUID()
+    data.assets.push({
+      id: camId,
+      videoId,
+      kind: 'take',
+      byteLength: 500,
+      mimeType: 'video/webm',
+    })
+    data.takes.push({
+      id: crypto.randomUUID(),
+      referenceVideoId: videoId,
+      cameraAssetId: camId,
+      referenceStartMs: 0,
+      referenceEndMs: 5000,
+      rate: 1,
+      state,
+      createdAt: todayIso,
+    })
+  }
+
+  const uiSource = readFileSync(new URL('../../web/practice-dashboard-ui.js', import.meta.url), 'utf8')
+    .replace(/^import \{[^]*?\} from .+?;\n/m, '')
+    .replace(/^export /gm, '')
+  const createUi: (hooks: {
+    getLibrary: () => typeof data
+    isDisabled: () => boolean
+    loadGoal: () => Promise<unknown>
+    saveGoal: (goal: unknown) => Promise<void>
+  }) => { init: () => Promise<void>; isDirty: () => boolean; refresh: () => void; syncLock: () => void } =
+    runInNewContext(`${uiSource}\n;createPracticeDashboardUI`, {
+      buildPracticeDashboard,
+      parsePartyGoal,
+      validatePartyGoal,
+      masteryLabels: { notStarted: '尚未開始', slowPracticing: '慢速練習中', fullSpeed: '已達原速' },
+      masteryBasisLabels: {
+        'manual-learned': '本人標記會了',
+        'full-speed-take': '已有 1× 完成紀錄',
+        'slow-take': '已有慢速完成紀錄',
+        'manual-practicing': '本人標記練習中',
+        'no-record': '尚無完成紀錄',
+      },
+      HTMLInputElement: FakeInput,
+      HTMLTextAreaElement: FakeTextarea,
+      HTMLFieldSetElement: FakeFieldset,
+      HTMLButtonElement: FakeButton,
+      document: {
+        getElementById: byId,
+        createElement: (tag: string) => (tag === 'input' ? new FakeInput() : new FakeElement()),
+      },
+    })
+
+  let releaseLoad: (value: unknown) => void = () => {}
+  const pendingLoad = new Promise<unknown>(resolve => {
+    releaseLoad = resolve
+  })
+  const ui = createUi({
+    getLibrary: () => data,
+    isDisabled: () => false,
+    loadGoal: () => pendingLoad,
+    saveGoal: async () => {},
+  })
+
+  // 掛載完成但 init 尚未回來時，表單應保持停用。
+  expect(byId('dashboard-goal-controls').disabled).toBe(true)
+  const initializing = ui.init()
+  expect(byId('dashboard-goal-controls').disabled).toBe(true)
+
+  // 若載入前已有程式化編輯標記草稿，init 不可覆蓋該輸入。
+  byId('dashboard-party-name').value = '載入前草稿'
+  await byId('dashboard-party-name').emit('input')
+  expect(ui.isDirty()).toBe(true)
+
+  releaseLoad(
+    validatePartyGoal({
+      partyName: '舊舞會目標',
+      targetDate: '2026-12-31',
+      targetMoveIds: [],
+      customTargets: [],
+      updatedAt: todayIso,
+    }),
+  )
+  await initializing
+  expect(byId('dashboard-goal-controls').disabled).toBe(false)
+  expect(byId('dashboard-party-name').value).toBe('載入前草稿')
+
+  // 零完成日格的無障礙標籤應同時中性列出中斷、失敗與錄影中筆數。
+  const gridCells = byId('dashboard-heatmap-grid').children
+  const todayCell = gridCells[gridCells.length - 1]
+  expect(todayCell?.attributes['aria-label']).toContain('中斷 1 筆')
+  expect(todayCell?.attributes['aria-label']).toContain('失敗 1 筆')
+  expect(todayCell?.attributes['aria-label']).toContain('錄影中 1 筆')
+
+  // 儲存成功後 isDirty 應歸零。
+  await byId('dashboard-goal-save').emit('click')
+  expect(ui.isDirty()).toBe(false)
+
+  // 3) main.js 的 hasUnsavedWork 需納入 dashboard 草稿，且未載入 dashboard 時仍相容 VM 切片。
+  const mainSource = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const hasUnsavedMatch = mainSource.match(/function hasUnsavedWork\(\) \{[^]*?\n\}/)
+  expect(hasUnsavedMatch).not.toBeNull()
+  const baseCtx = {
+    state: { data },
+    currentVideoId: undefined,
+    storageUnconfirmed: () => false,
+    active: null,
+    cloud: { busy: () => false },
+    beatDirty: false,
+    moveDirty: false,
+    $: () => ({ hidden: true, open: false, value: '' }),
+  }
+  const hasUnsavedNoDashboard: () => boolean = runInNewContext(
+    `${hasUnsavedMatch?.[0]}\n;hasUnsavedWork`,
+    baseCtx,
+  )
+  expect(hasUnsavedNoDashboard()).toBe(false)
+  const hasUnsavedWithDraft: () => boolean = runInNewContext(
+    `${hasUnsavedMatch?.[0]}\n;hasUnsavedWork`,
+    { ...baseCtx, dashboard: { isDirty: () => true } },
+  )
+  expect(hasUnsavedWithDraft()).toBe(true)
 })

@@ -33,12 +33,19 @@ function assertValid(value, message) {
   if (!value) throw new Error(message);
 }
 
-/** @param {unknown} value */
-function rejectDangerousKeys(value) {
+/** @param {unknown} value @param {WeakSet<object>} [seen] */
+function rejectDangerousKeys(value, seen = new WeakSet()) {
   if (!value || typeof value !== 'object') return;
-  for (const key of Object.keys(value)) {
-    assertValid(!DANGEROUS_KEYS.has(key), '舞會目標包含不允許的欄位名稱。');
-    rejectDangerousKeys(value[key]);
+  // 防止直接傳入循環參照物件時遞迴爆棧；離開堆疊即移除以保留合法共用參考。
+  assertValid(!seen.has(value), '舞會目標不可包含循環參照。');
+  seen.add(value);
+  try {
+    for (const key of Object.keys(value)) {
+      assertValid(!DANGEROUS_KEYS.has(key), '舞會目標包含不允許的欄位名稱。');
+      rejectDangerousKeys(value[key], seen);
+    }
+  } finally {
+    seen.delete(value);
   }
 }
 
@@ -105,19 +112,19 @@ export function calendarDayDiff(fromDateKey, toDateKey) {
   return Math.round((utcMidnightMs(to.year, to.month, to.day) - utcMidnightMs(from.year, from.month, from.day)) / MS_PER_DAY);
 }
 
-/**
- * 將時間戳轉換為指定時區（或裝置當地時區）的 YYYY-MM-DD 日期鍵，避免 UTC 切片錯日。
- * @param {Date | number | string} input
- * @param {string} [timeZone]
- * @returns {string | null}
- */
-export function localDateKey(input, timeZone) {
+/** @param {string} timeZone */
+function createDateKeyFormatter(timeZone) {
+  // 採 formatToParts 而非字串切片，確保不同語系與 DST 轉換邊界都能取得精確年月日。
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+}
+
+/** @param {Date | number | string} input @param {Intl.DateTimeFormat | null} formatter */
+function formatLocalDateKey(input, formatter) {
   const timestamp = input instanceof Date ? input.getTime() : typeof input === 'number' ? input : typeof input === 'string' ? Date.parse(input) : Number.NaN;
   if (!Number.isFinite(timestamp)) return null;
   const date = new Date(timestamp);
-  if (timeZone !== undefined) {
-    // 採 formatToParts 而非字串切片，確保不同語系與 DST 轉換邊界都能取得精確年月日。
-    const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  if (formatter) {
+    const parts = formatter.formatToParts(date);
     const year = parts.find(part => part.type === 'year')?.value;
     const month = parts.find(part => part.type === 'month')?.value;
     const day = parts.find(part => part.type === 'day')?.value;
@@ -127,6 +134,16 @@ export function localDateKey(input, timeZone) {
   }
   const candidate = formatYmd(date.getFullYear(), date.getMonth() + 1, date.getDate());
   return isValidDateKey(candidate) ? candidate : null;
+}
+
+/**
+ * 將時間戳轉換為指定時區（或裝置當地時區）的 YYYY-MM-DD 日期鍵，避免 UTC 切片錯日。
+ * @param {Date | number | string} input
+ * @param {string} [timeZone]
+ * @returns {string | null}
+ */
+export function localDateKey(input, timeZone) {
+  return formatLocalDateKey(input, timeZone !== undefined ? createDateKeyFormatter(timeZone) : null);
 }
 
 /** @param {Date | number | string | undefined} now @param {string | undefined} timeZone */
@@ -243,12 +260,14 @@ export function buildPracticeHeatmap(library, options = {}) {
   let skippedInvalidDateCount = 0;
   let outOfWindowCount = 0;
 
+  // 指定時區時重用單一 Intl.DateTimeFormat，避免每筆練習紀錄重複建構。
+  const formatter = options.timeZone !== undefined ? createDateKeyFormatter(options.timeZone) : null;
   for (const take of library.takes || []) {
     if (take.createdAt === SHARE_PLACEHOLDER_DATE) {
       skippedPlaceholderCount++;
       continue;
     }
-    const key = localDateKey(take.createdAt, options.timeZone);
+    const key = formatLocalDateKey(take.createdAt, formatter);
     if (!key) {
       skippedInvalidDateCount++;
       continue;

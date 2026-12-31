@@ -271,7 +271,8 @@
         <p id="dashboard-countdown-meta" class="hint"></p>
         <ul id="dashboard-target-list" class="dashboard-list"></ul>
         <p id="dashboard-missing-targets" class="hint notice" hidden></p>
-        <fieldset id="dashboard-goal-controls">
+        <!-- 初始化讀取本機目標完成前保持停用，避免使用者早輸入的草稿被載入結果覆蓋。 -->
+        <fieldset id="dashboard-goal-controls" disabled>
           <legend>編輯舞會目標</legend>
           <div class="settings">
             <label for="dashboard-party-name">舞會名稱（選填）<input id="dashboard-party-name" type="text" maxlength="120" placeholder="例如：週五 Salsa 舞會"></label>
