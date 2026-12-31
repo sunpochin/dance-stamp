@@ -275,6 +275,10 @@
     <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
   </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
+  <div class="beat-guide-bar" data-deferred>
+    <label class="beat-guide-toggle"><input id="beat-guide" type="checkbox" switch aria-describedby="beat-guide-status">疊加微弱拍點引導</label>
+    <p id="beat-guide-status" class="hint" role="status">預設關閉。依已保存的 BPM 與第一拍於練習播放時發出輕量拍點（不混入錄影與匯出音軌）。</p>
+  </div>
   <fieldset id="practice" data-deferred disabled><legend>練習與時間筆記</legend>
     <label>影片標題<input id="video-title" maxlength="500"></label><button type="button" id="save-title">儲存標題</button>
     <div class="settings"><label>課程老師<input id="video-teacher" maxlength="200"></label><label>課程舞風<input id="video-style" maxlength="200"></label><label>課程日期<input id="video-date" type="date"></label></div><p class="hint">「儲存標題」也會保存老師、舞風與日期；日期由你填寫，不以檔案時間猜測。</p>

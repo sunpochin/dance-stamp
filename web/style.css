@@ -144,3 +144,9 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact
 .contact-sheet-preview { display: block; width: 100%; max-width: 720px; height: auto; margin-top: 12px; border: 1px solid #455258; border-radius: 8px; background: #090c0e; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 微弱拍點引導開關沿用原生 checkbox switch 語意與明確焦點外框，不依賴外部 polyfill。 */
+.beat-guide-bar { margin: 8px 0 14px; display: grid; gap: 4px; }
+.beat-guide-toggle { display: inline-flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; width: fit-content; }
+.beat-guide-toggle input[type="checkbox"][switch] { width: auto; min-width: 24px; min-height: 24px; margin: 0; padding: 0; accent-color: #b9f2c8; cursor: pointer; }
+.beat-guide-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
+#beat-guide-status { margin: 0; }
