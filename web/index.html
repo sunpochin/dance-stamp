@@ -362,6 +362,61 @@
     </details>
     <details id="media-inventory"><summary>影片副本與重新連結</summary><p>查看哪些影片已存副本、哪些需要從硬碟重新選取，也能另外下載影片檔。</p><p id="media-summary" role="status"></p><fieldset id="inventory-controls"><legend>示範／自己／VS 另存</legend><button id="refresh-media" type="button">重新檢查清單</button><ul id="media-items"></ul></fieldset></details>
   </section>
+  <!-- 預設折疊且放在主播放器之外，避免干擾選片與比較；不標記 data-deferred，讓精簡介面也能檢視倒數與練習進度。 -->
+  <details id="practice-dashboard" class="practice-dashboard">
+    <summary>練舞熱度日曆與舞會倒數<span id="dashboard-summary-chip" class="dashboard-chip">本機統計</span></summary>
+    <p class="hint">100% 本機免帳號、無 AI 評分。舞會目標獨立保存在此瀏覽器，還原 v1／v2 筆記備份不會覆蓋目標設定。</p>
+    <div class="dashboard-grid">
+      <section class="dashboard-card" aria-labelledby="dashboard-countdown-title">
+        <h2 id="dashboard-countdown-title">下次舞會倒數與目標動作</h2>
+        <p id="dashboard-countdown-text" class="dashboard-countdown">尚未設定下次舞會日期</p>
+        <p id="dashboard-countdown-meta" class="hint"></p>
+        <ul id="dashboard-target-list" class="dashboard-list"></ul>
+        <p id="dashboard-missing-targets" class="hint notice" hidden></p>
+        <!-- 初始化讀取本機目標完成前保持停用，避免使用者早輸入的草稿被載入結果覆蓋。 -->
+        <fieldset id="dashboard-goal-controls" disabled>
+          <legend>編輯舞會目標</legend>
+          <div class="settings">
+            <label for="dashboard-party-name">舞會名稱（選填）<input id="dashboard-party-name" type="text" maxlength="120" placeholder="例如：週五 Salsa 舞會"></label>
+            <label for="dashboard-party-date">目標日期<input id="dashboard-party-date" type="date"></label>
+          </div>
+          <label for="dashboard-custom-targets">想練出來的目標動作（一行一項，最多 20 項）<textarea id="dashboard-custom-targets" rows="3" placeholder="例如：Shine 第 3 段&#10;右轉收腳"></textarea></label>
+          <div class="dashboard-move-picker">
+            <p class="hint">從動作庫勾選目標動作（依目前本機動作庫同步顯示熟練度）：</p>
+            <div id="dashboard-move-targets" class="dashboard-move-targets"></div>
+          </div>
+          <div class="actions">
+            <button id="dashboard-goal-save" type="button" class="primary">儲存舞會目標</button>
+            <button id="dashboard-goal-clear" type="button">清除目標</button>
+          </div>
+          <p id="dashboard-status" class="hint" role="status" aria-live="polite"></p>
+        </fieldset>
+      </section>
+      <section class="dashboard-card" aria-labelledby="dashboard-heatmap-title">
+        <h2 id="dashboard-heatmap-title">近 30 天練舞熱度日曆</h2>
+        <p id="dashboard-heatmap-summary" class="hint"></p>
+        <ol id="dashboard-heatmap-grid" class="dashboard-heatmap" aria-label="近 30 天每日跟跳次數"></ol>
+        <div class="dashboard-legend" aria-hidden="true">
+          <span>熱度：</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="0"></span>0 次</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="1"></span>1 次</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="2"></span>2–3 次</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="3"></span>4 次以上</span>
+        </div>
+        <p class="hint">只統計已完成的練習紀錄（ready），依裝置目前時區歸日；取消、失敗或分享檔佔位日期不計入。</p>
+      </section>
+      <section class="dashboard-card" aria-labelledby="dashboard-mastery-title">
+        <h2 id="dashboard-mastery-title">動作庫熟練度分佈</h2>
+        <div id="dashboard-mastery-bar" class="dashboard-bar" role="img" aria-label="動作庫熟練度分佈"></div>
+        <ul id="dashboard-mastery-counts" class="dashboard-list"></ul>
+        <p class="hint">依本人手動狀態與已完成練習的實際播放速度彙整，不會自動修改 #17 的「會了」狀態。</p>
+        <details>
+          <summary>展開各動作明細</summary>
+          <ul id="dashboard-mastery-details" class="dashboard-list"></ul>
+        </details>
+      </section>
+    </div>
+  </details>
   <details id="offline-panel" data-deferred><summary>離線、容量與更新</summary><p id="offline-status" role="status">正在檢查離線資源…</p><p id="capacity-status" role="status"></p><p id="persistence-status" role="status"></p><p id="update-status" role="status"></p><div class="actions"><button type="button" id="check-offline">重新檢查離線與容量</button><button type="button" id="request-persist">請求瀏覽器持久保存</button><button type="button" id="check-update">檢查新版</button></div><p class="hint">應用資源與影片副本分開保存。第一次開站需要連線；離線前請確認影片清單，JSON 不含影片。任何保存方式仍須另行備份。</p></details>
   <details data-deferred><summary>測試資訊（不含檔名或影像）</summary><pre id="diagnostics"></pre></details>
   <dialog id="share-dialog" aria-labelledby="share-title" aria-describedby="share-warning"><h2 id="share-title">選片段分享筆記</h2><p>這是筆記檔，不含影片。標題與時間一定包含；請先核對標題是否含私人內容。預設不選任何片段、練習或額外欄位。</p><p id="share-warning">另傳影片的畫面、聲音、檔名與內嵌資訊不受筆記篩選保護。已下載副本不能撤回。此入口只下載筆記檔。個人雲端或影片觀看連結須另從首頁選擇並確認；觀看頁不能當作原片重新連結。</p><fieldset id="share-controls"><legend>選取內容</legend><div id="share-items"></div><h3>額外允許的欄位（預設不包含）</h3><div id="share-fields"><label class="check-label"><input type="checkbox" value="note">筆記正文</label><label class="check-label"><input type="checkbox" value="teacher">老師</label><label class="check-label"><input type="checkbox" value="danceStyle">舞風</label><label class="check-label"><input type="checkbox" value="originalName">原檔名</label><label class="check-label"><input type="checkbox" value="recordedDate">拍攝日期</label></div><button id="share-preview" type="button">預覽分享檔內容</button><p id="share-summary" role="status"></p><h3>分享內容預覽</h3><div id="share-readable"></div><details><summary>檢視檔案完整內容（JSON）</summary><pre id="share-content"></pre></details><div class="actions"><button id="share-download" type="button" disabled>下載筆記分享檔</button><button id="share-system" type="button" hidden>交給系統分享筆記檔</button></div></fieldset><p class="hint">示範原片、自己的原片與已合成 VS 是不同檔案；VS 不能代替原片重連。舞伴已有相同原片時只需筆記。可下載後自行用一般檔案、Google Drive、Dropbox、iCloud Drive 或 AirDrop 傳送；無帳號或系統分享不可用時仍可下載。下載或交給系統不代表對方收到。</p><button id="share-cancel" type="button">關閉，保留原資料</button></dialog>
