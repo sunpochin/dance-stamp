@@ -113,14 +113,14 @@ API 依 [MediaStream Recording](https://www.w3.org/TR/mediastream-recording/)、
 
 ```sh
 bun --no-env-file scripts/make-export-fixtures.ts
-# browser.json 沿用上方隔離設定；本項不需假相機 flags，建議 headless 加 --mute-audio。
-playwright-cli --session dance-export-failure open http://127.0.0.1:4174 --config output/media-probe/browser.json
-playwright-cli --session dance-export-failure run-code --filename tests/browser/export-failure.js
-python3 scripts/analyze-export-failure.py
-playwright-cli --session dance-export-failure close
+bun --no-env-file tests/app-coverage/run-app.ts export-failure
+# 以 run-app.ts 最後輸出的「完整收據：coverage/app-XXXXXX」目錄替換 <run-dir>
+python3 scripts/analyze-export-failure.py <run-dir>/media/export-failure
 ```
 
-`export-failure.js` 將相機 API 設為不存在，選老師 2–5 秒／自己 1 秒起點，右側直式片鏡像。先產生三秒 MP4，再注入全部格式無法啟動、非同步編碼錯誤、新檔讀回失敗及讀回途中取消。每次都核對原配方／輸出記錄未變、tracks 已停止，真正下載上一支成功 VS。最後讓 MP4 宣稱支援但建構失敗，同頁重試到原生 WebM；兩側原片也分別在前後下載。
+`export-suite.js`（`failure` 模式，原 `export-failure.js`）將相機 API 設為不存在，選老師 2–5 秒／自己 1 秒起點，右側直式片鏡像。先產生三秒 MP4，再注入全部格式無法啟動、非同步編碼錯誤、新檔讀回失敗及讀回途中取消。每次都核對原配方／輸出記錄未變、tracks 已停止，真正下載上一支成功 VS。最後讓 MP4 宣稱支援但建構失敗，同頁重試到原生 WebM；兩側原片也分別在前後下載。`analyze-export-failure.py` 預設讀取 `output/export-failure/`，改經 `run-app.ts` 執行時須明確傳入當次 `<run-dir>/media/export-failure`。
+
+> 已知漂移備註（2026-12-31 實測）：`scripts/analyze-export-failure.py` 的右側取樣座標（`x=778/1142`）仍對齊舊版置中排版；現行產品已改為靠中線並排，實測 `run-app.ts export-failure` 產出之 `baseline.mp4` 於 `(778, 384)` 為底色 `[30, 30, 30]`（洋紅／黃色條移至 `x=640..1000` 靠中線處）。同步更新分析器座標另案處理，本文件不假稱該舊座標已通過。
 
 分析器比對四份舊 VS 與兩側原片的完整 SHA256；新 MP4／WebM 均用 FFmpeg 逐幀完整解碼，核對容器、副檔名、單一音軌、老師聲源、每格的上下邊界、直式留邊及鏡像。色條是靜態圖案，不能拿來驗 G2 同步或 G3 凍結；本項不取代既有長片矩陣。結果見 [#11 證據](evidence/issue-11-export-failure.md)。
 
@@ -431,7 +431,7 @@ matrix 為三速度 × 15／30／60 秒；stability 為同 session／同資料�
 
 ## 匯出準備與來源歸屬
 
-新隔離 session 執行 `export-ready.js`，只選合成既有雙片並停用相機 API。原生影格通知刻意暫不交付時不可先建立編碼器，取消須撤銷等待且保留上次輸出；同頁重試真正成檔下載，準備及正式播放各自拒絕時也保留舊片、配方並釋放串流。沒有手動 canvas `requestFrame` 的既有備援已整併至 `tests/browser/comparison-resilience.js`（`capture-fallback` 模式），可用 `bun --no-env-file tests/app-coverage/run-app.ts comparison-capture-fallback` 單獨重跑。
+新隔離 session 執行 `tests/browser/export-suite.js`（`ready` 模式，原 `export-ready.js`，可用 `bun --no-env-file tests/app-coverage/run-app.ts export-ready` 單獨重跑），只選合成既有雙片並停用相機 API。原生影格通知刻意暫不交付時不可先建立編碼器，取消須撤銷等待且保留上次輸出；同頁重試真正成檔下載，準備及正式播放各自拒絕時也保留舊片、配方並釋放串流。沒有手動 canvas `requestFrame` 的既有備援已整併至 `tests/browser/comparison-resilience.js`（`capture-fallback` 模式），可用 `bun --no-env-file tests/app-coverage/run-app.ts comparison-capture-fallback` 單獨重跑。
 
 `run-media-feasibility.py` 預設拒絕未提交來源。只有有界實驗才加 `--allow-dirty`，原品質檢查仍全部執行，raw JSON 記 sourceDirty；true 不能宣告該 Git head 正式通過。正式候選應先完成原 check／commit／push，再以乾淨來源和新 label 重跑，不覆寫實驗或失敗報告。
 
