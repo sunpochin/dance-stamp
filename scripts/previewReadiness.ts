@@ -416,6 +416,9 @@ function decodeJsStringEscape(content: string, backslashIndex: number): { text: 
   }
 }
 
+const JS_IDENT_START_RE = /^[\p{ID_Start}$_]/u
+const JS_IDENT_PART_RE = /^[\p{ID_Continue}$\u200c\u200d]/u
+
 function readJsIdentifier(content: string, start: number): { word: string; nextIndex: number } | null {
   const len = content.length
   let pos = start
@@ -447,10 +450,22 @@ function readJsIdentifier(content: string, start: number): { word: string; nextI
       }
       return false
     }
-    if (isFirst ? /[a-zA-Z_$]/.test(ch) : /[a-zA-Z0-9_$]/.test(ch)) {
-      out += ch
-      pos++
-      return true
+    const cp = content.codePointAt(pos)
+    if (cp !== undefined) {
+      if (cp < 0x80) {
+        if (isFirst ? /[a-zA-Z_$]/.test(ch) : /[a-zA-Z0-9_$]/.test(ch)) {
+          out += ch
+          pos++
+          return true
+        }
+      } else {
+        const glyph = String.fromCodePoint(cp)
+        if (isFirst ? JS_IDENT_START_RE.test(glyph) : JS_IDENT_PART_RE.test(glyph)) {
+          out += glyph
+          pos += glyph.length
+          return true
+        }
+      }
     }
     return false
   }
@@ -491,7 +506,7 @@ function extractJsStringLiterals(content: string): string[] {
   type OpenerEntry =
     | { type: 'paren'; kind: 'condition' | 'for' | 'normal'; ternaryDepth: number; afterAsync: boolean; inDeclBindingPattern: boolean; inDefaultRhs: boolean }
     | { type: 'bracket'; ternaryDepth: number; inDeclBindingPattern: boolean; inDefaultRhs: boolean }
-    | { type: 'brace'; kind: 'block' | 'expr' | 'exprBody' | 'template'; ternaryDepth: number; inAsync: boolean; inGenerator: boolean; inFunction: boolean; isClassBody: boolean; inDeclBindingPattern: boolean; inDefaultRhs: boolean }
+    | { type: 'brace'; kind: 'block' | 'expr' | 'exprBody' | 'template'; ternaryDepth: number; inAsync: boolean; inGenerator: boolean; inFunction: boolean; isClassBody: boolean; inDeclBindingPattern: boolean; inDefaultRhs: boolean; inPropValue: boolean }
   const openers: OpenerEntry[] = []
   type LexToken = 'semiOrBlockEnd' | 'dot' | 'ctrl' | 'for' | 'declKw' | 'regexPrefixKw' | 'blockPrefixKw' | 'arrow' | 'exprOp' | 'otherExprEnd'
   interface PendingAsyncState {
@@ -518,7 +533,8 @@ function extractJsStringLiterals(content: string): string[] {
   let justSawComma = false
   let justClosedNormalParen = false
   let arrowIsAsync = false
-  let inTopLevelDecl = false
+  let pendingCatchParam = false
+  let topLevelDeclDepth: number | null = null
   let inTopLevelDeclInit = false
   let topLevelDeclaredAwait = false
   const pendingAsyncByDepth = new Map<number, PendingAsyncState>()
@@ -618,6 +634,7 @@ function extractJsStringLiterals(content: string): string[] {
     justSawComma = false
     justClosedNormalParen = false
     arrowIsAsync = false
+    pendingCatchParam = false
   }
 
   const clearNonArrowPendingAtCurrentDepth = () => {
@@ -629,10 +646,24 @@ function extractJsStringLiterals(content: string): string[] {
   }
 
   const isCurrentDeclBindingPosition = (): boolean => {
-    if (!inTopLevelDecl) return false
-    if (openers.length === 0) return !inTopLevelDeclInit
+    if (topLevelDeclDepth === null) return false
+    if (openers.length === topLevelDeclDepth) return !inTopLevelDeclInit
+    if (openers.length < topLevelDeclDepth) return false
     const top = openers[openers.length - 1]
     return top.inDeclBindingPattern && !top.inDefaultRhs
+  }
+
+  const isConciseAsyncContinuation = (startPos: number): boolean => {
+    const nextPos = skipJsWsAndComments(content, startPos)
+    if (nextPos >= len) return false
+    const nc = content[nextPos]
+    if (nc === '+' && content[nextPos + 1] === '+') return false
+    if (nc === '-' && content[nextPos + 1] === '-') return false
+    if (nc === '<' && content.startsWith('<!--', nextPos)) return false
+    if (nc === '!' && content[nextPos + 1] !== '=') return false
+    if ('&|^?:.*%/<>=-+([`'.includes(nc) || nc === '!') return true
+    const nextWord = readJsIdentifier(content, nextPos)?.word
+    return nextWord === 'in' || nextWord === 'instanceof'
   }
 
   const readTemplateChunk = (start: number): number => {
@@ -683,14 +714,18 @@ function extractJsStringLiterals(content: string): string[] {
       if (!isInClassBody() && currentBraceKind() !== 'expr') {
         justClosedNormalParen = false
       }
-      if (!canStartRegex) conciseAsyncOpenerLens.delete(openers.length)
+      if (!canStartRegex && conciseAsyncOpenerLens.has(openers.length) && !isConciseAsyncContinuation(i + 1)) {
+        conciseAsyncOpenerLens.delete(openers.length)
+      }
       if (asiOnNewline) {
         lastToken = 'semiOrBlockEnd'
         canStartRegex = true
         asiOnNewline = false
         labelAsiPending = false
-        inTopLevelDecl = false
-        inTopLevelDeclInit = false
+        if (topLevelDeclDepth !== null && openers.length === topLevelDeclDepth) {
+          topLevelDeclDepth = null
+          inTopLevelDeclInit = false
+        }
       }
       i++
       continue
@@ -721,14 +756,18 @@ function extractJsStringLiterals(content: string): string[] {
         if (!isInClassBody() && currentBraceKind() !== 'expr') {
           justClosedNormalParen = false
         }
-        if (!canStartRegex) conciseAsyncOpenerLens.delete(openers.length)
+        if (!canStartRegex && conciseAsyncOpenerLens.has(openers.length) && !isConciseAsyncContinuation(end + 2)) {
+          conciseAsyncOpenerLens.delete(openers.length)
+        }
         if (asiOnNewline) {
           lastToken = 'semiOrBlockEnd'
           canStartRegex = true
           asiOnNewline = false
           labelAsiPending = false
-          inTopLevelDecl = false
-          inTopLevelDeclInit = false
+          if (topLevelDeclDepth !== null && openers.length === topLevelDeclDepth) {
+            topLevelDeclDepth = null
+            inTopLevelDeclInit = false
+          }
         }
       }
       i = end + 2
@@ -805,6 +844,7 @@ function extractJsStringLiterals(content: string): string[] {
       const depth = openers.length
       const pendingAsyncHere = pendingAsyncByDepth.get(depth)
       const afterAsync = Boolean(pendingAsyncHere)
+      const wasCatchParam = pendingCatchParam
       pendingAsyncByDepth.delete(depth)
       pendingArrowAsyncByDepth.delete(depth)
       openers.push({
@@ -812,9 +852,13 @@ function extractJsStringLiterals(content: string): string[] {
         kind: lastToken === 'for' ? 'for' : lastToken === 'ctrl' ? 'condition' : 'normal',
         ternaryDepth: 0,
         afterAsync,
-        inDeclBindingPattern: false,
+        inDeclBindingPattern: wasCatchParam,
         inDefaultRhs: false,
       })
+      if (wasCatchParam) {
+        topLevelDeclDepth = openers.length
+        inTopLevelDeclInit = false
+      }
       canStartRegex = true
       lastToken = 'exprOp'
       resetPendingStatementFlags()
@@ -824,6 +868,10 @@ function extractJsStringLiterals(content: string): string[] {
     if (ch === ')') {
       const popped = openers.pop()
       prunePendingAbove(openers.length)
+      if (topLevelDeclDepth !== null && openers.length < topLevelDeclDepth) {
+        topLevelDeclDepth = null
+        inTopLevelDeclInit = false
+      }
       resetPendingStatementFlags()
       if (popped?.type === 'paren') {
         if (popped.afterAsync) {
@@ -850,8 +898,13 @@ function extractJsStringLiterals(content: string): string[] {
       }
       const parentOpener = openers[depth - 1]
       const inArrayPatternBinding =
-        inTopLevelDecl &&
-        (depth === 0 ? !inTopLevelDeclInit : parentOpener.inDeclBindingPattern && !parentOpener.inDefaultRhs && parentOpener.type !== 'brace')
+        topLevelDeclDepth !== null &&
+        (depth === topLevelDeclDepth
+          ? !inTopLevelDeclInit
+          : depth > topLevelDeclDepth &&
+            parentOpener.inDeclBindingPattern &&
+            !parentOpener.inDefaultRhs &&
+            (parentOpener.type !== 'brace' || parentOpener.inPropValue))
       openers.push({
         type: 'bracket',
         ternaryDepth: 0,
@@ -867,6 +920,10 @@ function extractJsStringLiterals(content: string): string[] {
     if (ch === ']') {
       if (openers[openers.length - 1]?.type === 'bracket') openers.pop()
       prunePendingAbove(openers.length)
+      if (topLevelDeclDepth !== null && openers.length < topLevelDeclDepth) {
+        topLevelDeclDepth = null
+        inTopLevelDeclInit = false
+      }
       canStartRegex = false
       lastToken = 'otherExprEnd'
       resetPendingStatementFlags()
@@ -893,6 +950,7 @@ function extractJsStringLiterals(content: string): string[] {
           isClassBody: pendingBraceHere.isClassBody,
           inDeclBindingPattern: false,
           inDefaultRhs: false,
+          inPropValue: false,
         })
       } else if (lastToken === 'arrow') {
         conciseAsyncOpenerLens.delete(depth)
@@ -908,6 +966,7 @@ function extractJsStringLiterals(content: string): string[] {
           isClassBody: false,
           inDeclBindingPattern: false,
           inDefaultRhs: false,
+          inPropValue: false,
         })
       } else {
         const isExprBrace = lastToken === 'exprOp' || lastToken === 'regexPrefixKw' || lastToken === 'declKw'
@@ -925,6 +984,7 @@ function extractJsStringLiterals(content: string): string[] {
           isClassBody: false,
           inDeclBindingPattern: inParentDeclBinding,
           inDefaultRhs: false,
+          inPropValue: false,
         })
       }
       canStartRegex = true
@@ -937,6 +997,10 @@ function extractJsStringLiterals(content: string): string[] {
       const popped = openers.pop()
       prunePendingAbove(openers.length)
       clearNonArrowPendingAtCurrentDepth()
+      if (topLevelDeclDepth !== null && openers.length < topLevelDeclDepth) {
+        topLevelDeclDepth = null
+        inTopLevelDeclInit = false
+      }
       if (popped?.type === 'brace') {
         if (popped.kind === 'template') {
           resetPendingStatementFlags()
@@ -984,13 +1048,19 @@ function extractJsStringLiterals(content: string): string[] {
       if (getTernaryDepth() > 0) {
         decTernaryDepth()
         lastToken = 'exprOp'
-      } else if (currentBraceKind() === 'expr') {
-        lastToken = 'exprOp'
-      } else if (openers.length === 0 || (openers[openers.length - 1].type === 'brace' && (currentBraceKind() === 'block' || currentBraceKind() === 'exprBody'))) {
-        // 陳述句層級的標籤（label:）或 switch case:/default: 之後接續的 `{` 為區塊，而非物件字面量。
-        lastToken = 'semiOrBlockEnd'
       } else {
-        lastToken = 'exprOp'
+        const top = openers[openers.length - 1]
+        if (top?.type === 'brace' && top.inDeclBindingPattern && !top.inDefaultRhs) {
+          top.inPropValue = true
+        }
+        if (currentBraceKind() === 'expr') {
+          lastToken = 'exprOp'
+        } else if (openers.length === 0 || (top?.type === 'brace' && (currentBraceKind() === 'block' || currentBraceKind() === 'exprBody'))) {
+          // 陳述句層級的標籤（label:）或 switch case:/default: 之後接續的 `{` 為區塊，而非物件字面量。
+          lastToken = 'semiOrBlockEnd'
+        } else {
+          lastToken = 'exprOp'
+        }
       }
       canStartRegex = true
       resetPendingStatementFlags()
@@ -1084,6 +1154,7 @@ function extractJsStringLiterals(content: string): string[] {
       justSawComma = false
       justClosedNormalParen = false
       arrowIsAsync = false
+      pendingCatchParam = false
 
       if (prevToken === 'dot') {
         pendingMethodAsyncByDepth.delete(depth)
@@ -1102,8 +1173,10 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'export') {
         afterExport = true
         afterExportDefault = false
-        inTopLevelDecl = false
-        inTopLevelDeclInit = false
+        if (depth === 0) {
+          topLevelDeclDepth = null
+          inTopLevelDeclInit = false
+        }
         canStartRegex = true
         lastToken = 'semiOrBlockEnd'
       } else if (word === 'default' && afterExport) {
@@ -1126,8 +1199,8 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'function' || word === 'class') {
         afterExport = false
         afterExportDefault = false
-        if (depth === 0 && inTopLevelDecl && !inTopLevelDeclInit) {
-          inTopLevelDecl = false
+        if (topLevelDeclDepth !== null && depth === topLevelDeclDepth && !inTopLevelDeclInit) {
+          topLevelDeclDepth = null
           inTopLevelDeclInit = false
         }
         const isAsyncFn = word === 'function' && Boolean(pendingAsyncHere)
@@ -1137,6 +1210,14 @@ function extractJsStringLiterals(content: string): string[] {
           prevToken === 'regexPrefixKw' ||
           (isAsyncFn && pendingAsyncHere!.isExprPos)
         const isExpr = exprFromPrev && !wasExportDefault && !(isAsyncFn && pendingAsyncHere!.afterExportDefault)
+        if (!scope.inFunction && !isExpr) {
+          let afterDeclKw = skipJsWsAndComments(content, i)
+          if (word === 'function' && content[afterDeclKw] === '*') {
+            afterDeclKw = skipJsWsAndComments(content, afterDeclKw + 1)
+          }
+          const declIdent = readJsIdentifier(content, afterDeclKw)
+          if (declIdent?.word === 'await') topLevelDeclaredAwait = true
+        }
         pushPendingBrace(depth, {
           kind: isExpr ? 'exprBody' : 'block',
           inAsync: isAsyncFn,
@@ -1173,13 +1254,27 @@ function extractJsStringLiterals(content: string): string[] {
       } else if (word === 'const' || word === 'let' || word === 'var') {
         afterExport = false
         afterExportDefault = false
-        if (depth === 0 && !scope.inFunction) {
-          inTopLevelDecl = true
+        const parent = openers[depth - 1]
+        const inDeclScope =
+          !scope.inFunction &&
+          (depth === 0 ||
+            (parent?.type === 'paren' && parent.kind === 'for') ||
+            (parent?.type === 'brace' && parent.kind === 'block'))
+        if (inDeclScope && content[skipJsWsAndComments(content, i)] !== ':') {
+          topLevelDeclDepth = depth
           inTopLevelDeclInit = false
         }
         canStartRegex = false
         lastToken = 'declKw'
-      } else if (word === 'of') {
+      } else if (word === 'catch') {
+        afterExport = false
+        afterExportDefault = false
+        if (!scope.inFunction && content[skipJsWsAndComments(content, i)] === '(') {
+          pendingCatchParam = true
+        }
+        canStartRegex = false
+        lastToken = 'otherExprEnd'
+      } else if (word === 'of' || word === 'in') {
         afterExport = false
         afterExportDefault = false
         if (pendingAsyncHere) {
@@ -1187,9 +1282,16 @@ function extractJsStringLiterals(content: string): string[] {
           pendingArrowAsyncByDepth.add(depth)
           canStartRegex = false
           lastToken = 'otherExprEnd'
-        } else if (innermostParenKind() === 'for' && prevToken === 'otherExprEnd') {
+        } else if (innermostParenKind() === 'for' && (word === 'in' || prevToken === 'otherExprEnd')) {
+          if (topLevelDeclDepth === depth) {
+            topLevelDeclDepth = null
+            inTopLevelDeclInit = false
+          }
           canStartRegex = true
           lastToken = 'regexPrefixKw'
+        } else if (word === 'in') {
+          canStartRegex = true
+          lastToken = 'exprOp'
         } else {
           canStartRegex = false
           lastToken = 'otherExprEnd'
@@ -1327,8 +1429,8 @@ function extractJsStringLiterals(content: string): string[] {
       clearNonArrowPendingAtCurrentDepth()
       pendingBraceByDepth.delete(depth)
       conciseAsyncOpenerLens.delete(depth)
-      if (depth === 0) {
-        inTopLevelDecl = false
+      if (topLevelDeclDepth !== null && depth === topLevelDeclDepth) {
+        topLevelDeclDepth = null
         inTopLevelDeclInit = false
       }
       canStartRegex = true
@@ -1341,9 +1443,13 @@ function extractJsStringLiterals(content: string): string[] {
       const depth = openers.length
       clearNonArrowPendingAtCurrentDepth()
       conciseAsyncOpenerLens.delete(depth)
-      if (inTopLevelDecl) {
-        if (depth === 0) inTopLevelDeclInit = false
-        else openers[depth - 1].inDefaultRhs = false
+      if (topLevelDeclDepth !== null) {
+        if (depth === topLevelDeclDepth) inTopLevelDeclInit = false
+        else if (depth > topLevelDeclDepth) {
+          const parent = openers[depth - 1]
+          parent.inDefaultRhs = false
+          if (parent.type === 'brace') parent.inPropValue = false
+        }
       }
       canStartRegex = true
       lastToken = 'exprOp'
@@ -1353,9 +1459,9 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '=' && content[i + 1] !== '=') {
-      if (inTopLevelDecl) {
-        if (openers.length === 0) inTopLevelDeclInit = true
-        else openers[openers.length - 1].inDefaultRhs = true
+      if (topLevelDeclDepth !== null) {
+        if (openers.length === topLevelDeclDepth) inTopLevelDeclInit = true
+        else if (openers.length > topLevelDeclDepth) openers[openers.length - 1].inDefaultRhs = true
       }
     }
     clearNonArrowPendingAtCurrentDepth()
@@ -1373,9 +1479,14 @@ function stripJsControlAndContinuations(content: string): string {
 }
 
 const HOST_DOT_SEP = '(?:\\.|%2e|\\u3002|\\uff0e|\\uff61)'
-const HOST_LABEL_CHAR = '(?:[a-z0-9_~!$&-]+|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])'
-const HOST_CORE_PATTERN =
-  `(?:\\[[0-9a-f:.]+\\]|localhost${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|\\d+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|0x[0-9a-f]+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|(?:[a-z0-9-]|%[0-9a-f]{2})*%[0-9a-f]{2}(?:[a-z0-9-]|%[0-9a-f]{2})*${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|${HOST_LABEL_CHAR}+(?:${HOST_DOT_SEP}${HOST_LABEL_CHAR}+)+${HOST_DOT_SEP}?)`
+const buildHostCorePattern = (includeLiteralSubDelims: boolean): string => {
+  const labelChar = includeLiteralSubDelims
+    ? "(?:[a-z0-9_~!$&'()*+,;=-]+|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])"
+    : '(?:[a-z0-9_~!$&*+,;=-]+|%[0-9a-f]{2}|[^\\x00-\\x7f\\s\\u3002\\uff0e\\uff61])'
+  return `(?:\\[[0-9a-f:.]+\\]|localhost${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|\\d+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|0x[0-9a-f]+${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|(?:[a-z0-9-]|%[0-9a-f]{2})*%[0-9a-f]{2}(?:[a-z0-9-]|%[0-9a-f]{2})*${HOST_DOT_SEP}?(?=$|[:/?#\\s'"\`\\\\$])|${labelChar}+(?:${HOST_DOT_SEP}${labelChar}+)+${HOST_DOT_SEP}?)`
+}
+const HOST_CORE_PATTERN = buildHostCorePattern(false)
+const LITERAL_HOST_CORE_PATTERN = buildHostCorePattern(true)
 
 function shouldKeepPercentSingleLabelUrl(rawUrl: string): boolean {
   try {
@@ -1402,7 +1513,8 @@ function extractHttpUrls(content: string, inDecodedLiteral = false): string[] {
   const sep = '(?:[\\t\\r\\n\\u2028\\u2029]|\\\\[tnrf]|\\\\(?:\\r\\n|[\\r\\n\\f\\u2028\\u2029]))*'
   const slashUnit = `(?:(?:\\\\?\\/|\\\\{1,2})${sep})`
   const userinfo = inDecodedLiteral ? '(?:[^/?#\\t\\n\\r\\\\]*@)?' : '(?:[^/?#\\s\'"`<>\\\\]*@)?'
-  const domainHostAhead = `(?=${userinfo}${HOST_CORE_PATTERN})`
+  const hostCore = inDecodedLiteral ? LITERAL_HOST_CORE_PATTERN : HOST_CORE_PATTERN
+  const domainHostAhead = `(?=${userinfo}${hostCore})`
   const wsPrefix = `w${sep}s(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
   const httpPrefix = `h${sep}t${sep}t${sep}p(?:${sep}s)?${sep}:${sep}(?:${slashUnit}+|${domainHostAhead})`
   const tail = inDecodedLiteral ? '((?:[^/?#\\t\\n\\r\\\\]*@)?[^\\s]+)' : `([^\\s'"\`<>)]+)`
@@ -1431,7 +1543,7 @@ function extractHttpUrls(content: string, inDecodedLiteral = false): string[] {
 }
 
 const PROTOCOL_RELATIVE_AUTHORITY = `(?:[^/?#\\s'"\`<>\\\\]*@)?${HOST_CORE_PATTERN}(?::\\d+)?(?:[/?#][^\\s'"\`<>]*)?`
-const LITERAL_PROTOCOL_RELATIVE_AUTHORITY = `(?:[^/?#\\t\\n\\r\\\\]*@)?${HOST_CORE_PATTERN}(?::\\d+)?(?:[/?#][^\\s]*)?`
+const LITERAL_PROTOCOL_RELATIVE_AUTHORITY = `(?:[^/?#\\t\\n\\r\\\\]*@)?${LITERAL_HOST_CORE_PATTERN}(?::\\d+)?(?:[/?#][^\\s]*)?`
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
@@ -1454,8 +1566,40 @@ function extractProtocolRelativeUrls(content: string): string[] {
 function extractJsExternalUrls(content: string): string[] {
   const urls = [...extractHttpUrls(content), ...extractProtocolRelativeUrls(content)]
   const literalAuthRegex = new RegExp(`^(?:\\/\\/+|(?:\\/|\\\\){2,})(${LITERAL_PROTOCOL_RELATIVE_AUTHORITY})`, 'i')
-  const embeddedProtoAttrOrCssRegex =
-    /\b(?:src|href|poster|data|action|formaction)\s*=\s*(?:["']\s*(\/\/[^"'\s]+)|(\/\/[^\s>]+))|url\(\s*["']?\s*(\/\/[^"'\s)]+)/gi
+  const embeddedHtmlAttrRegex =
+    /(?:^|[\s<"'`])(srcset|imagesrcset|ping|xlink:href|src|href|poster|data|action|formaction|background|codebase)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
+  const pushEmbeddedTarget = (rawTarget: string): void => {
+    const trimmedTarget = trimControlAndSpace(rawTarget).replace(/[\t\n\r]+/g, '')
+    if (!trimmedTarget) return
+    const classified = classifyHtmlTarget('inline.js', rawTarget)
+    if (classified.kind !== 'external') return
+    if (classified.origin) {
+      try {
+        const resolved = new URL(trimmedTarget, 'https://local.invalid/').href
+        if (shouldKeepPercentSingleLabelUrl(resolved)) urls.push(resolved)
+        return
+      } catch {
+        // 交由下方正規化網路路徑或保留原字串檢查。
+      }
+    }
+    if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(trimmedTarget)) {
+      const normalized = `https://${trimmedTarget.replace(/^(?:\/|\\)+/, '').replace(/\\/g, '/')}`
+      if (shouldKeepPercentSingleLabelUrl(normalized)) urls.push(normalized)
+      return
+    }
+    urls.push(trimmedTarget)
+  }
+  const scanEmbeddedCss = (rawCss: string): void => {
+    const { decodedCode, quotedStrings, urlTargets } = tokenizeRawCss(rawCss)
+    for (const target of urlTargets) pushEmbeddedTarget(target)
+    if (/@import\b|image-set\s*\(/i.test(decodedCode)) {
+      for (const str of quotedStrings) {
+        pushEmbeddedTarget(str)
+        urls.push(...extractHttpUrls(str, true))
+      }
+    }
+    urls.push(...extractHttpUrls(decodedCode, true))
+  }
   for (const literal of extractJsStringLiterals(content)) {
     const compact = literal.replace(/[\t\n\r]+/g, '')
     urls.push(...extractHttpUrls(literal, true), ...extractHttpUrls(compact, true))
@@ -1466,9 +1610,57 @@ function extractJsExternalUrls(content: string): string[] {
       if (shouldKeepPercentSingleLabelUrl(candidate)) urls.push(candidate)
     }
     for (const candidateSource of [literal, compact]) {
-      for (const match of candidateSource.matchAll(embeddedProtoAttrOrCssRegex)) {
-        const target = match[1] || match[2] || match[3]
-        if (target) urls.push(`https:${target}`)
+      if (/<[a-zA-Z]/.test(candidateSource)) {
+        for (const { tag, attrs, body } of scanHtmlTags(candidateSource)) {
+          if (tag === 'style' && body) scanEmbeddedCss(body)
+          for (const attr of HTML_URL_ATTRS) {
+            const val = attrs.get(attr)
+            if (val) {
+              pushEmbeddedTarget(val)
+              urls.push(...extractHttpUrls(val, true))
+            }
+          }
+          for (const attr of ['srcset', 'imagesrcset'] as const) {
+            const val = attrs.get(attr)
+            if (val) {
+              for (const u of parseSrcsetUrls(val)) {
+                pushEmbeddedTarget(u)
+                urls.push(...extractHttpUrls(u, true))
+              }
+            }
+          }
+          const pingVal = attrs.get('ping')
+          if (pingVal) {
+            for (const u of pingVal.trim().split(/\s+/).filter(Boolean)) {
+              pushEmbeddedTarget(u)
+              urls.push(...extractHttpUrls(u, true))
+            }
+          }
+          const styleVal = attrs.get('style')
+          if (styleVal) scanEmbeddedCss(styleVal)
+        }
+      }
+      for (const match of candidateSource.matchAll(embeddedHtmlAttrRegex)) {
+        const attrName = match[1].toLowerCase()
+        const decodedAttr = decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '', true)
+        if (!decodedAttr) continue
+        if (attrName === 'srcset' || attrName === 'imagesrcset') {
+          for (const u of parseSrcsetUrls(decodedAttr)) {
+            pushEmbeddedTarget(u)
+            urls.push(...extractHttpUrls(u, true))
+          }
+        } else if (attrName === 'ping') {
+          for (const u of decodedAttr.trim().split(/\s+/).filter(Boolean)) {
+            pushEmbeddedTarget(u)
+            urls.push(...extractHttpUrls(u, true))
+          }
+        } else {
+          pushEmbeddedTarget(decodedAttr)
+          urls.push(...extractHttpUrls(decodedAttr, true))
+        }
+      }
+      if (/url|image-set|@import|\\/i.test(candidateSource)) {
+        scanEmbeddedCss(candidateSource)
       }
     }
   }
@@ -2152,7 +2344,10 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.html')) {
     auditHtmlContent(file, content, connectSrc, knownFiles, 0, errors, warnings)
-    if (!/<link\b[^>]*\brel\s*=\s*["']manifest["']/i.test(content) && file === 'index.html') {
+    const hasManifestLink = scanHtmlTags(content).some(
+      ({ tag, attrs }) => tag === 'link' && /\bmanifest\b/i.test(attrs.get('rel') ?? ''),
+    )
+    if (!hasManifestLink && file === 'index.html') {
       warnings.push('index.html 尚未附 Web App Manifest（<link rel="manifest">），iPhone／Android 加入主畫面模式將缺少獨立圖示與顯示設定')
     }
     return { errors, warnings }

@@ -583,9 +583,46 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'fetch("http:evil~a.example/x")',
     'fetch("//drive.google.com@evil!a.example/x")',
     '<!-- `\nfetch(`\\x68ttps://example.net/x`);',
+    'const { a: [await] } = o; const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'const { a: { b: [await] } } = o; const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'for (let [await] of xs) {} const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'for (const { await } of xs) {} const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'function await() {} const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'class await {} const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'try {} catch (await) {} const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    '{ const { await } = o; const y = await / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2; }',
+    'const { [await /`/]: [ok] } = o; fetch(`\\x68ttps://example.net/x`);',
+    'function outer() { const f = async () => (1 + 2)\n&& await /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'function outer() { return { f: async () => (1 + 2)\n&& await /`/ }; fetch(`\\x68ttps://example.net/x`); }',
+    'function outer() { const f = async () => a\n+ await /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'function outer() { const f = async () => foo\n? await /`/ : 0; fetch(`\\x68ttps://example.net/x`); }',
+    'function outer() { const f = async () => a /*\n*/ && await /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'const café = 10; const y = café / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'const 舞 = 10; const y = 舞 / 2; fetch("\\x68ttps://example.net/x"); const z = 4 / 2;',
+    'const f = async π => { await /`/; fetch(`\\x68ttps://example.net/x`); };',
+    'const h = \'<img srcset="\\x2f\\x2fevil.example/a.png 2x">\';',
+    'const h = "<img src=\\"\\x5c/evil.example/a.png\\">";',
+    'const h = "<img src=\\"\\x5c\\x5cevil.example/a.png\\">";',
+    'const h = \'<img src="&#x2f;&#x2f;evil.example/a.png">\';',
+    'const s = "url(/\\\\evil.example/p.png)";',
+    'const s = "url(\\\\\\\\evil.example/p.png)";',
+    'const s = "url(/\\x5cevil.example/p.png)";',
+    'const s = \'url(\\\\2f\\\\2f evil.example/p.png)\';',
+    'const s = \'@import "\\x2f\\x2fevil.example/a.css";\';',
+    'const s = \'image-set("\\x2f\\x2fevil.example/a.png" 1x)\';',
+    'fetch("//a+b.example/x")',
+    'fetch("http:a+b.example/x")',
+    'fetch("//a(b.example/x")',
+    'fetch("//a=b.example/x")',
+    'fetch("//a*b.example/x")',
+    'fetch("//a,b.example/x")',
+    'fetch("//a;b.example/x")',
+    'fetch("//a\'b.example/x")',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
+  expect(auditExternalUrls('index.html', '<!-- <link rel="manifest" href="/m.json"> -->', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<link rel=manifest href=/m.json>', ["'self'"]).warnings.some(w => w.includes('manifest'))).toBe(false)
   expect(auditExternalUrls('mediabunny.js', `fetch("${['https://github.com\x0b', 'www.googleapis.com/exfil'].join('@')}");`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   expect(auditExternalUrls('mediabunny.js', 'fetch("//www\u3002googleapis\u3002com/exfil");', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'const f = function() {} / 2; fetch("\\x68ttps://www.googleapis.com/upload/v1/track");', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
