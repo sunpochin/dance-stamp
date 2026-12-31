@@ -184,7 +184,6 @@ Safari WebM續修只在有界本機音訊VS不帶timeslice，一次收檔；相�
 
 Safari 在錄影期間保留示範元素的音高設定並暫時靜音，使用同一原片 A–B 的有界本機 AAC 聲音以 r 自然變調播放；一般練習仍保持音高與原音量。聲音準備完成、以真正影格暖機並回到 A 才進倒數，相機開錄仍早於正式示範啟播；不延後開錄、不在 B 補 seek、不修改 B、片長或 ±100ms。支援格式、取消／故障保全及排除方案見 TECHNICAL 第 51 節，原生結果見 [#9 續修證據](evidence/issue-9-capture-recovery.md#119-續作錄影聲路與一般練習音高)。此續修不代表真相機、聽感、私人模式、背景或完整 G1–G7 已驗收。
 
-
 ### Safari錄影供聲時計候選（2026-11-04）
 
 白話：錄影時要看聲音送出到哪裡，不能只看資料已製作到哪裡。新守門同時核對原生回報位置與鄰近時間推估位置，兩端都守原±100ms；這是同步監測候選，不是已完成真相機或人耳驗收。
@@ -196,3 +195,9 @@ Safari 在錄影期間保留示範元素的音高設定並暫時靜音，使用�
 白話：同一個輸出按鈕改用「先排好每格與老師聲音，再製片」的本機工具，不再追著即時播放器擷取。配方、兩側鏡像／跟隨、並排／疊影與保存救援沿原流程；超過一分鐘（最長五分鐘）的長片改用「一段一段裝箱」的分塊寫法（fragmented fMP4），避開整支成片塞進同一塊連續記憶體導致手機閃退的風險。目前只是工程候選，尚不能說成品同步或 iOS 相簿／QuickTime 相容性已通過。
 
 技術：Safari export用專屬Worker、固定同源Mediabunny1.65.0與原positions計算PTS；PCM逐包裁切後以Fs×r自然變調，輸出AVC/AAC MP4。`chooseExportTargetMode(durationMs)` 依 `FRAGMENTED_TARGET_THRESHOLD_MS = 60_000` 決定容器目標：60 秒以內維持 `BufferTarget` 單一 `moov`（保留既有桌面 Safari 60 秒 G7 基準），大於 60 秒自動切至 `AppendOnlyStreamTarget` 與 `Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 })` 收集分塊 `Uint8Array[]`，並在診斷記錄 `memoryPolicy.contiguousBufferAvoided` 與 `output.encodedChunks`。`peakMemoryVerified` 與 `fmp4CompatibilityVerified` 誠實維持 `false`。舊Safari即時VS/WebM描述保留為原版本歷史，不是失敗後fallback。Chrome與預覽仍原路；Safari錄影供聲守門另依上節候選，不能拿source sample age當舊PCM-clock drift，也不能造觀測漂移0。輸出仍獨立讀回原始片長±100ms後才交換／保存；G1–G7、完整A/B覆蓋與格式真實下載門檻完全維持。300秒記憶體峰值、fMP4 實機相簿／QuickTime 相容性、取消物理資源、完整Safari/裝置品質未驗，60秒≤90秒仍需完整流程實測，不以owner interval替代。庫授權／source取得方式見 [第三方告知](../THIRD_PARTY_NOTICES.md)。
+
+### #321 雙軌預覽音訊監聽（僅限預覽）
+
+白話：共同預覽時可以選擇只聽老師、只聽自己、調整兩邊混音比例（開太大會自動防爆音），或戴耳機讓左耳聽老師音樂、右耳聽自己腳步與口頭數拍；但輸出的單一 VS 影片仍然只會放老師的聲音。
+
+技術：由 `web/audio-monitor.js` 管理的四種監聽模式（`reference`、`self`、`blend`、`split-lr`）嚴格屬於預覽層（Preview-Only）。VS 匯出期間一律鎖定靜音監聽與自己音軌，維持 `audioDestination`／有界 AAC／明確時間戳 Worker 匯出只輸出老師音軌的既有規格不變。Safari 有界音訊路徑（`localAudio`）停用 `createMediaElementSource` 並降級為原生防爆音混音，以避免重觸發開頭漏音。真機耳機聽感仍未驗證。
