@@ -341,9 +341,26 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<svg><style>@import "&#x2f;&#x2f;evil.example/a.css";</style></svg>',
     '<div style="background:url(//evil.example/p.png"></div>',
     '<style>a{background:url(//evil.example/p.png</style>',
+    '<svg><foreignObject><div></foreignObject><script/>alert(1)</script></svg>',
+    '<math><annotation-xml encoding="text/html"><p></annotation-xml><script/>alert(1)</script></math>',
+    '<math><mi><div><mglyph><script/>alert(1)</script></div></mi></math>',
+    '<math><mn><b><mglyph><style><!--</style><script>alert(1)</script>',
+    '<math><mtext><table><mglyph><style><!--</style><img src=//evil.example/x>',
+    '<div style="--x:&quot;bad&#10;;background:url(\\2f\\2f evil.example/p.png);--y:&quot;ok"></div>',
+    '<svg><style>a{--x:"bad\n;background:url(&#x2f;&#x2f;evil.example/p.png);--y:"ok"}</style></svg>',
+    '<style>a{--x:"bad\n;background:image-set(\' //evil.example/p.png\' 1x);--y:"ok"}</style>',
+    '<div style="background:url(&quot//evil.example/p.png&quot)"></div>',
+    '<div style="background:url(&quot\\2f\\2f evil.example/p.png&quot)"></div>',
+    '<img srcset="a.png (,),//evil.example/x.png 2x">',
+    '<script src="data:text/javascript,alert(1)"></script>',
+    '<iframe src="data:text/html,<script>alert(1)</script>"></iframe>',
+    '<iframe src="javascript:alert(1)"></iframe>',
   ]) {
     expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
   }
+  expect(auditExternalUrls('index.html', '<img srcset="a.png (,),//evil.example/x.png 2x">', ["'self'"]).errors.some(err => err.includes('外部資源'))).toBe(true)
+  expect(auditExternalUrls('index.html', '<a href="/page?foo=1&quot=2">ok</a>', ["'self'"], knownWithIndex).errors).toEqual([])
+  expect(auditExternalUrls('main.js', 'fetch("\\\\evil.example/x"); fetch("/\\evil.example/y"); fetch("\\/evil.example/z")', ["'self'"]).errors.length).toBe(3)
   for (const css of [
     'a{background:url(https://drive.google.com/a.png)}',
     'a{background:url(" //evil.example/p.png")}',
@@ -353,6 +370,10 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'a{content:"x\\"";background:image-set(" //evil.example/p.png" 1x);}',
     'a{content:"\\22/*";background:url("\\68 ttps://evil.example/p.png");} /* */',
     'a{background:url(//evil.example/p.png',
+    'a{--x:"bad\n;background:url(\\2f\\2f evil.example/p.png);--y:"ok"}',
+    'a{--x:"bad\r;background:url(\\2f\\2f evil.example/p.png);--y:"ok"}',
+    'a{--x:"bad\f;background:url(\\2f\\2f evil.example/p.png);--y:"ok"}',
+    'a{--x:"bad\n}\n@import "//evil.example/a.css";\n/* " */',
   ]) {
     expect(auditExternalUrls('style.css', css, ["'self'"]).errors.length).toBeGreaterThan(0)
   }

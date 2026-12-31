@@ -339,8 +339,8 @@ function extractHttpUrls(content: string): string[] {
 
 function extractProtocolRelativeUrls(content: string): string[] {
   const urls: string[] = []
-  // 僅匹配帶引號／反引號的 //host... 與反斜線網路路徑字面量，避免誤判一般 // 單行註解。
-  for (const match of content.matchAll(/(['"`])(?:\/\/|\\\\|\/\\|\\\/)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[:/?#][^\s'"`<>)]*)?)\1/gi)) {
+  // 僅匹配帶引號／反引號的 //host... 與反斜線網路路徑字面量（含 JS 字串雙反斜線跳脫），避免誤判一般 // 單行註解。
+  for (const match of content.matchAll(/(['"`])(?:\/\/|(?:\\\\){1,2}|\/\\{1,2}|\\{1,2}\/)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?:[:/?#][^\s'"`<>)]*)?)\1/gi)) {
     urls.push(`https://${match[2]}`)
   }
   return urls
@@ -385,10 +385,14 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   newline: '\n',
 }
 
-function decodeHtmlEntities(value: string): string {
-  // 先還原 HTML 字元參照再做 URL 正規化，防止以 &#104; / &colon; / &period; / &Backslash; 繞過靜態掃描。
-  return value.replace(/&#x([0-9a-f]+);?|&#([0-9]+);?|&([a-zA-Z][a-zA-Z0-9]*);/gi, (raw, hex, dec, named) => {
+function decodeHtmlEntities(value: string, inAttribute = false): string {
+  // 先還原 HTML 字元參照（含未帶分號的 &quot/&amp/&lt/&gt 舊式參照）再做 URL 正規化，防止以 &#104; / &colon; / &quot 繞過靜態掃描。
+  const pattern = inAttribute
+    ? /&#[xX]([0-9a-fA-F]+);?|&#([0-9]+);?|&([a-zA-Z][a-zA-Z0-9]*);|&(amp|AMP|lt|LT|gt|GT|quot|QUOT)(?![=;a-zA-Z0-9])/g
+    : /&#[xX]([0-9a-fA-F]+);?|&#([0-9]+);?|&([a-zA-Z][a-zA-Z0-9]*);|&(amp|AMP|lt|LT|gt|GT|quot|QUOT)(?![;a-zA-Z0-9])/g
+  return value.replace(pattern, (raw, hex, dec, named, legacy) => {
     if (named) return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? raw
+    if (legacy) return NAMED_HTML_ENTITIES[legacy.toLowerCase()] ?? raw
     const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
     return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD'
   })
@@ -421,6 +425,22 @@ interface ScannedHtmlTag {
 }
 
 const RAW_HTML_TEXT_TAGS = new Set(['script', 'style', 'title', 'textarea', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes'])
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr',
+  'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+])
+const HTML_SPECIAL_TAGS = new Set([
+  'address', 'applet', 'area', 'article', 'aside', 'base', 'basefont', 'bgsound',
+  'blockquote', 'body', 'br', 'button', 'caption', 'center', 'col', 'colgroup',
+  'dd', 'details', 'dir', 'div', 'dl', 'dt', 'embed', 'fieldset', 'figcaption',
+  'figure', 'footer', 'form', 'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5',
+  'h6', 'head', 'header', 'hgroup', 'hr', 'html', 'iframe', 'img', 'input',
+  'keygen', 'li', 'link', 'listing', 'main', 'marquee', 'menu', 'meta', 'nav',
+  'noembed', 'noframes', 'noscript', 'object', 'ol', 'p', 'param', 'plaintext',
+  'pre', 'script', 'search', 'section', 'select', 'source', 'style', 'summary',
+  'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead',
+  'title', 'tr', 'track', 'ul', 'wbr', 'xmp',
+])
 const HTML_FOREIGN_BREAKOUT_TAGS = new Set([
   'b', 'big', 'blockquote', 'body', 'br', 'center', 'code', 'dd', 'div', 'dl', 'dt',
   'em', 'embed', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li',
@@ -442,17 +462,23 @@ function findHtmlCommentEnd(content: string, afterOpener: number): number {
 
 function scanHtmlTags(content: string): ScannedHtmlTag[] {
   const tags: ScannedHtmlTag[] = []
-  // 追蹤 <svg>/<math> 與 HTML/MathML integration points（scope barriers）堆疊，對齊 HTML5 foreign content 切換。
-  const foreignStack: Array<{ tag: string; ns: 'svg' | 'math'; htmlIntegration: boolean; mathTextIntegration: boolean }> = []
+  // 追蹤 <svg>/<math>、integration points（scope barriers）與其內開啟的 HTML 元素，對齊 HTML5 foreign content 切換。
+  const foreignStack: Array<{
+    tag: string
+    ns: 'svg' | 'math' | 'html'
+    htmlIntegration: boolean
+    mathTextIntegration: boolean
+    special: boolean
+  }> = []
   const inForeignContent = () => {
     if (foreignStack.length === 0) return false
     const top = foreignStack[foreignStack.length - 1]
-    return !top.htmlIntegration && !top.mathTextIntegration
+    return top.ns !== 'html' && !top.htmlIntegration && !top.mathTextIntegration
   }
   const popForeignToIntegrationPoint = () => {
     while (foreignStack.length > 0) {
       const top = foreignStack[foreignStack.length - 1]
-      if (top.htmlIntegration || top.mathTextIntegration) break
+      if (top.ns === 'html' || top.htmlIntegration || top.mathTextIntegration) break
       foreignStack.pop()
     }
   }
@@ -470,16 +496,29 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       const closeName = TAG_NAME_STICKY.exec(content)
       if (closeName) {
         const closeTag = closeName[1].toLowerCase()
-        if (inForeignContent() && (closeTag === 'p' || closeTag === 'br')) {
-          popForeignToIntegrationPoint()
+        if (inForeignContent()) {
+          if (closeTag === 'p' || closeTag === 'br') {
+            popForeignToIntegrationPoint()
+          } else {
+            for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
+              const entry = foreignStack[idx]
+              if (entry.tag === closeTag) {
+                foreignStack.length = idx
+                break
+              }
+              // HTML5 foreign-content scope barrier：未達對應外層標籤前遇 integration point 或 HTML 元素不可越層彈出。
+              if (entry.ns === 'html' || entry.htmlIntegration || entry.mathTextIntegration) break
+            }
+          }
         } else {
           for (let idx = foreignStack.length - 1; idx >= 0; idx--) {
-            if (foreignStack[idx].tag === closeTag) {
+            const entry = foreignStack[idx]
+            if (entry.tag === closeTag) {
               foreignStack.length = idx
               break
             }
-            // HTML5 foreign-content scope barrier：未達對應外層標籤前遇 integration point 不可越層彈出。
-            if (foreignStack[idx].htmlIntegration || foreignStack[idx].mathTextIntegration) break
+            // HTML 模式遇 special HTML 元素或 integration point 時停止向上彈出，防止 </foreignObject>/</mi> 越過開放中 HTML 容器。
+            if (entry.special || entry.htmlIntegration || entry.mathTextIntegration) break
           }
         }
       }
@@ -535,7 +574,7 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
           rawVal = content.slice(valStart, pos)
         }
       }
-      if (!attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal))
+      if (!attrs.has(key)) attrs.set(key, decodeHtmlEntities(rawVal, true))
     }
     if (inForeignContent() && (HTML_FOREIGN_BREAKOUT_TAGS.has(tag) || (tag === 'font' && (attrs.has('color') || attrs.has('face') || attrs.has('size'))))) {
       popForeignToIntegrationPoint()
@@ -544,25 +583,32 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
     const inMathTextIntegration = Boolean(topBefore?.mathTextIntegration && (tag === 'mglyph' || tag === 'malignmark'))
     const currentlyForeign = inForeignContent() || inMathTextIntegration
     const isForeignSelfClosing = selfClosing && currentlyForeign
-    if (!selfClosing) {
-      if (tag === 'svg' || tag === 'math') {
-        foreignStack.push({ tag, ns: tag, htmlIntegration: false, mathTextIntegration: false })
-      } else if (currentlyForeign) {
-        const topNs = foreignStack[foreignStack.length - 1].ns
-        const isSvgIntegration = topNs === 'svg' && (tag === 'foreignobject' || tag === 'desc' || tag === 'title')
-        const isMathHtmlIntegration =
-          topNs === 'math' &&
-          tag === 'annotation-xml' &&
-          /^(?:text\/html|application\/xhtml\+xml)$/i.test(attrs.get('encoding')?.trim() ?? '')
-        const isMathText = topNs === 'math' && MATH_TEXT_INTEGRATION_TAGS.has(tag)
-        if (isSvgIntegration || isMathHtmlIntegration) {
-          foreignStack.push({ tag, ns: topNs, htmlIntegration: true, mathTextIntegration: false })
-        } else if (isMathText) {
-          foreignStack.push({ tag, ns: 'math', htmlIntegration: false, mathTextIntegration: true })
-        } else if (inMathTextIntegration) {
-          foreignStack.push({ tag, ns: 'math', htmlIntegration: false, mathTextIntegration: false })
-        }
+    if (!isForeignSelfClosing && (tag === 'svg' || tag === 'math')) {
+      foreignStack.push({ tag, ns: tag, htmlIntegration: false, mathTextIntegration: false, special: false })
+    } else if (currentlyForeign && !isForeignSelfClosing) {
+      const topNs = foreignStack[foreignStack.length - 1].ns as 'svg' | 'math'
+      const isSvgIntegration = topNs === 'svg' && (tag === 'foreignobject' || tag === 'desc' || tag === 'title')
+      const isMathHtmlIntegration =
+        topNs === 'math' &&
+        tag === 'annotation-xml' &&
+        /^(?:text\/html|application\/xhtml\+xml)$/i.test(attrs.get('encoding') ?? '')
+      const isMathText = topNs === 'math' && MATH_TEXT_INTEGRATION_TAGS.has(tag)
+      if (isSvgIntegration || isMathHtmlIntegration) {
+        foreignStack.push({ tag, ns: topNs, htmlIntegration: true, mathTextIntegration: false, special: true })
+      } else if (isMathText) {
+        foreignStack.push({ tag, ns: 'math', htmlIntegration: false, mathTextIntegration: true, special: true })
+      } else {
+        foreignStack.push({ tag, ns: topNs, htmlIntegration: false, mathTextIntegration: false, special: false })
       }
+    } else if (!currentlyForeign && foreignStack.length > 0 && !RAW_HTML_TEXT_TAGS.has(tag) && !HTML_VOID_TAGS.has(tag)) {
+      // Integration point 內開啟的 HTML 元素也須入棧，確保後續 </foreignObject> 或 <mglyph> 依 HTML5 scope 規則留在 HTML 模式。
+      foreignStack.push({
+        tag,
+        ns: 'html',
+        htmlIntegration: false,
+        mathTextIntegration: false,
+        special: HTML_SPECIAL_TAGS.has(tag),
+      })
     }
     let body: string | undefined
     // <script> 只要未在 foreign content 中自閉合即需讀取內文；其餘 RCDATA/RAWTEXT 標籤僅在 HTML 模式消耗原始正文。
@@ -604,8 +650,17 @@ function parseSrcsetUrls(rawSrcset: string): string[] {
       continue
     }
     if (url) urls.push(url)
-    while (i < len && rawSrcset[i] !== ',') i++
-    if (i < len && rawSrcset[i] === ',') i++
+    let inParens = false
+    while (i < len) {
+      const ch = rawSrcset[i]
+      if (ch === '(') inParens = true
+      else if (ch === ')') inParens = false
+      else if (ch === ',' && !inParens) {
+        i++
+        break
+      }
+      i++
+    }
   }
   return urls
 }
@@ -659,6 +714,10 @@ function readCssQuotedString(css: string, openIdx: number): { rawInner: string; 
       else i += Math.min(2, len - i)
       continue
     }
+    // 依 CSS Syntax Level 3 §4.3.4，未跳脫的 LF/CR/FF 會立即結束字串為 <bad-string-token>，防止未閉合引號吞掉後續規則。
+    if (ch === '\n' || ch === '\r' || ch === '\f') {
+      return { rawInner: css.slice(openIdx + 1, i), nextIndex: i }
+    }
     if (ch === quote) {
       return { rawInner: css.slice(openIdx + 1, i), nextIndex: i + 1 }
     }
@@ -709,7 +768,7 @@ function tokenizeRawCss(rawCss: string): {
       const { rawInner, nextIndex } = readCssQuotedString(rawCss, i)
       const decoded = decodeCssEscapes(rawInner)
       quotedStrings.push(decoded)
-      codeParts.push(' ', rawInner, ' ', decoded, ' ')
+      codeParts.push(' ', rawInner, ' ')
       identBuffer = ''
       i = nextIndex
       continue
@@ -723,7 +782,7 @@ function tokenizeRawCss(rawCss: string): {
         const decoded = decodeCssEscapes(rawInner)
         urlTargets.push(rawInner, decoded)
         quotedStrings.push(decoded)
-        codeParts.push(' ', decoded, ' ')
+        codeParts.push(' ', rawInner, ' ')
         pos = skipWsAndComments(nextIndex)
         if (pos < len && rawCss[pos] === ')') pos++
         i = pos
@@ -743,7 +802,7 @@ function tokenizeRawCss(rawCss: string): {
       const rawInner = rawCss.slice(rawStart, pos)
       const decoded = decodeCssEscapes(rawInner)
       urlTargets.push(rawInner, decoded)
-      codeParts.push(' ', rawInner, ' ', decoded, ' ')
+      codeParts.push(' ', rawInner, ' ')
       i = pos < len && rawCss[pos] === ')' ? pos + 1 : pos
       continue
     }
@@ -818,6 +877,21 @@ function auditHtmlContent(
       for (const urlPart of ping.trim().split(/\s+/).filter(Boolean)) entries.push({ attr: 'ping', target: urlPart })
     }
     for (const { attr, target } of entries) {
+      const normalizedSchemeTarget = trimControlAndSpace(target).replace(/[\t\n\r]+/g, '')
+      if (
+        ((tag === 'script' && (attr === 'src' || attr === 'href' || attr === 'xlink:href')) ||
+          (tag === 'iframe' && attr === 'src') ||
+          (tag === 'embed' && attr === 'src') ||
+          (tag === 'object' && attr === 'data')) &&
+        /^(?:data|blob|javascript):/i.test(normalizedSchemeTarget)
+      ) {
+        errors.push(
+          tag === 'script'
+            ? `${file}: 禁止載入外部或內嵌協定 script：${target}`
+            : `${file}: <${tag}> 不可使用非本機資源協定：${target}`,
+        )
+        continue
+      }
       const classified = classifyHtmlTarget(file, target)
       if (tag === 'a' && attr === 'href') {
         if (classified.kind === 'external') {
