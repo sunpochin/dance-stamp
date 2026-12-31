@@ -5,6 +5,13 @@ export const FPS = 30, AUDIO_RATE = 48000;
 // Chrome MediaRecorder fMP4 每段 moof 尾格（約每 200 格）在未知下格時間時硬寫 33.3ms，真實 VFR 相機若跨碎片邊界晚到 55–105ms 會出現 22–75ms 碎片縫（Run 51925142641 實測 frame #202 gapMs=22.233ms，同片碎片內 VFR 長格達 104.5ms）。
 // 設 80ms 容差（嚴格小於 G2 100ms 門檻）以免誤殺正常自拍，同時仍攔截 >=80ms／100ms 真缺口與未來影格。
 export const FRAME_GAP_TOLERANCE_SEC = 0.08;
+// 超過 60 秒（最長 5 分鐘）改用分塊 fMP4，避免 BufferTarget 連續 ArrayBuffer 成長及轉 Blob 時瞬間倍增記憶體，降低 iPhone Safari Jetsam 風險。
+export const FRAGMENTED_TARGET_THRESHOLD_MS = 60_000;
+/** @param {number} durationMs @returns {'buffer' | 'fragmented'} */
+export function chooseExportTargetMode(durationMs) {
+  // 60 秒以下維持單一 moov 緩衝（與既有桌面 Safari 60 秒 G7 證據對齊）；超過 60 秒才切換分塊串流。
+  return Number.isFinite(durationMs) && durationMs > FRAGMENTED_TARGET_THRESHOLD_MS ? 'fragmented' : 'buffer';
+}
 export function exportPlan(recipe) {
   const { durationMs } = comparison(recipe);
   const first = positions(recipe, 0), last = positions(recipe, durationMs);

@@ -68,9 +68,10 @@ test('真實 dist/web 與 wrangler.jsonc 通過部署前檢核並誠實回報已
   expect(report.fileCount).toBe(webFiles.length + notices.length + 1)
   expect(report.manifestCount).toBe(webFiles.length - 1 + notices.length)
   expect(report.largestFile?.bytes).toBeLessThan(25 * 1024 * 1024)
-  // 確認盤點警告有揭露實際設定缺口，而非悄悄吞掉。
+  // 確認盤點警告有揭露實際設定缺口，而非悄悄吞掉；#327 已補齊 Referrer-Policy 與 X-Frame-Options。
   const warningsText = report.warnings.join('\n')
-  expect(warningsText).toContain('Referrer-Policy')
+  expect(warningsText).not.toContain('Referrer-Policy')
+  expect(warningsText).not.toContain('X-Frame-Options')
   expect(warningsText).toContain('person-model.tflite')
   expect(warningsText).toContain('html_handling')
   expect(warningsText).toContain('manifest')
@@ -136,6 +137,9 @@ test('CSP 與 _headers 檢核拒絕放寬 script-src、未知 connect-src、分�
 
   const missingNosniff = pagesHeaders.replace('  X-Content-Type-Options: nosniff\n', '')
   expect(auditCspAndHeaders(missingNosniff).errors.some(err => err.includes('nosniff'))).toBe(true)
+
+  const missingReferrer = pagesHeaders.replace(/  Referrer-Policy:[^\n]*\n/, '')
+  expect(auditCspAndHeaders(missingReferrer, missingReferrer).warnings.some(warn => warn.includes('Referrer-Policy'))).toBe(true)
 
   // 無 scheme 主機、萬用字元、ws:/wss:、blob: script、省略 connect-src 與放寬 default-src/img-src 皆須預設拒絕。
   const schemelessScript = pagesHeaders.replace("script-src 'self'", "script-src 'self' static.cloudflareinsights.com")
@@ -389,6 +393,9 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     '<script src="data:text/javascript,alert(1)"></script>',
     '<iframe src="data:text/html,<script>alert(1)</script>"></iframe>',
     '<iframe src="javascript:alert(1)"></iframe>',
+    '<style>a{content:"</style\u00a0>"}b{background:url(\\2f\\2f evil.example/p.png)}</style>',
+    '<style>a{content:"</style\x0b>"}@import "\\2f\\2f evil.example/a.css";</style>',
+    '<svg><style>/*</style\u00a0>*/b{background:url(\\2f\\2f evil.example/p.png)}</style></svg>',
   ]) {
     expect(auditExternalUrls('index.html', html, ["'self'"], knownWithIndex).errors.length).toBeGreaterThan(0)
   }
@@ -480,10 +487,43 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
     'fetch("//example%2enet/x")',
     'fetch("http:example%2enet/x")',
     'fetch("\\150ttps://example.net/x")',
+    'fetch("\\057\\057example.net/x")',
+    'fetch("https\\072\\057\\057example.net/x")',
+    'fetch("https://drive.google.com @example.net/x")',
+    'fetch("https://drive.google.com\\x20@example.net/x")',
+    'fetch("https://drive.google.com\x0b@example.net/x")',
+    'fetch("https://drive.google.com\u00a0@example.net/x")',
+    'fetch("//drive.google.com @example.net/x")',
+    'fetch("//drive.google.com\\x0b@example.net/x")',
+    'fetch("//%6cocalhost/x")',
+    'fetch("//%32130706433/x")',
+    'label: {}\n/`/;\nfetch(`\\x68ttps://example.net/x`);',
+    'switch (x) { case 1: {} /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'switch (x) { default: {} /`/; fetch(`\\x68ttps://example.net/x`); }',
+    'const f = function() {} / 2; fetch("\\x68ttps://example.net/x");',
+    'const f = function g() {} / 2; fetch("\\x68ttps://example.net/x");',
+    'const f = async function() {} / 2; fetch("\\x68ttps://example.net/x");',
+    'const C = class {} / 2; fetch("\\x68ttps://example.net/x");',
+    'const of = 10; const y = of / 2; fetch("\\x68ttps://example.net/x");',
+    'const await = 10; const y = await / 2; fetch("\\x68ttps://example.net/x");',
+    'const yield = 10; const y = yield / 2; fetch("\\x68ttps://example.net/x");',
+    'const z = .5-/`/; fetch(`\\x68ttps://example.net/x`);',
+    'const z = .5+/`/; fetch(`\\x68ttps://example.net/x`);',
+    'const s = "a\u2028"; const u = "\\x68ttps://example.net/x";',
+    'fetch("a\u2028\\x68ttps://example.net/x");',
+    'function f() { return\n{}\n/`/;\nfetch(`\\x68ttps://example.net/x`); }',
+    'function* g() { yield\n{}\n/`/;\nfetch(`\\x68ttps://example.net/x`); }',
+    '\u00a0--> `\nfetch(`\\x68ttps://example.net/x`);',
+    '/*\n*/\u00a0--> `\nfetch(`\\x68ttps://example.net/x`);',
+    '\ufeff--> `\nfetch(`\\x68ttps://example.net/x`);',
     '<!-- `\nfetch(`\\x68ttps://example.net/x`);',
   ]) {
     expect(auditExternalUrls('main.js', js, ["'self'"]).errors.length).toBeGreaterThan(0)
   }
+  expect(auditExternalUrls('mediabunny.js', `fetch("${['https://github.com\x0b', 'www.googleapis.com/exfil'].join('@')}");`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('vision-bundle.js', 'const f = function() {} / 2; fetch("\\x68ttps://www.googleapis.com/upload/v1/track");', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
+  expect(auditExternalUrls('mediabunny.js', 'const of = 10; const y = of / 2; fetch("\\x68ttps://www.googleapis.com/exfil");', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const s = "See https://drive.google.com for info"; const r = .5e-2 / 2; const p = "//foo%20bar/x";', ["'self'"]).errors).toEqual([])
   expect(auditExternalUrls('vision-bundle.js', `fetch("${['//a', 'b', 'www.googleapis.com/upload/v1/track'].join('@')}")`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', `fetch("${["//a'b", 'www.googleapis.com/upload/v1/track'].join('@')}")`, ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-bundle.js', 'if (x) /`/; fetch(`\\x68ttps://www.googleapis.com/upload/v1/track`);', ["'self'", 'https://www.googleapis.com']).errors.some(err => err.includes('未預期的外部網址'))).toBe(true)

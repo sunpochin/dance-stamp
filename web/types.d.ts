@@ -172,6 +172,9 @@ export interface Elements {
   "remove-copy": HTMLButtonElement;
   "takes": HTMLUListElement;
   "compare": HTMLFieldSetElement;
+  "auto-sync": HTMLButtonElement;
+  "auto-sync-undo": HTMLButtonElement;
+  "auto-sync-status": HTMLParagraphElement;
   "offset": HTMLInputElement;
   "scrub": HTMLInputElement;
   "intersection": HTMLParagraphElement;
@@ -227,6 +230,15 @@ export interface Elements {
   "share": HTMLButtonElement;
   "output": HTMLVideoElement;
   "output-status": HTMLParagraphElement;
+  "contact-sheet-section": HTMLElement;
+  "contact-sheet-controls": HTMLFieldSetElement;
+  "contact-sheet-mode": HTMLSelectElement;
+  "contact-sheet-layout": HTMLSelectElement;
+  "contact-sheet-eight": HTMLSelectElement;
+  "contact-sheet-export": HTMLButtonElement;
+  "contact-sheet-download": HTMLAnchorElement;
+  "contact-sheet-status": HTMLParagraphElement;
+  "contact-sheet-preview": HTMLImageElement;
   "diagnostics": HTMLPreElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
@@ -267,5 +279,45 @@ export interface CaptureAudioGuardFailure {
   outputObservation: CaptureAudioOutputObservation; decisionClock: CaptureAudioDecisionClock;
 }
 export interface CaptureInfo extends Partial<CaptureTiming> { rate?: number; interrupted?: boolean; mime?: string; durationMs?: number; audioGuardFailure?: CaptureAudioGuardFailure }
+export type AutoSyncRefusalReason =
+  | 'no-audio-track'
+  | 'segment-too-short'
+  | 'insufficient-onset-energy'
+  | 'ambiguous-periodic-peaks'
+  | 'low-correlation'
+  | 'empty-intersection'
+  | 'unsupported-or-cancelled';
+export interface AutoSyncResult {
+  confident: boolean;
+  reason: AutoSyncRefusalReason | null;
+  offsetMs: number | null;
+  correlation: number;
+  psr: number;
+  peakRatio: number;
+  secondPeak: number;
+  overlapMs: number;
+  rate: number;
+}
+export interface AutoSyncWorkerDiagnostics {
+  elapsedMs?: number;
+  ownerElapsedMs?: number;
+  cleanupCallsCompleted?: boolean;
+  cleanupErrors?: { name: string; error: string }[];
+  refWindowMs?: { startMs: number; endMs: number } | null;
+  selfWindowMs?: { startMs: number; endMs: number } | null;
+  workerTermination?: { called: boolean; returned: boolean };
+  ownerCleanupErrors?: { name: string; error: string }[];
+}
+export interface AutoSyncDiagnostics {
+  confident: boolean;
+  reason: AutoSyncRefusalReason | null;
+  offsetMs: number | null;
+  correlation?: number;
+  psr?: number;
+  peakRatio?: number;
+  overlapMs?: number;
+  rate?: number;
+  elapsedMs?: number;
+}
 export interface ExportInfo { presentation?: OverlayPresentation; backend?: 'explicit-pts'; maxRenderGapMs?: number; elapsedMs?: number; observedMaxDriftMs?: number; mime: string; bytes: number; requestedWidth: number; requestedHeight: number; recipe: Comparison; decodedDurationMs?: number }
-export interface Diagnostics { exportFailure?: unknown; stage: string; camera: Partial<MediaTrackSettings> | null; capture: CaptureInfo | null; export: ExportInfo | null; audioPath?: string; lastError?: string; chunkCleanup?: string; preview?: {elapsedMs: number; observedMaxDriftMs: number} }
+export interface Diagnostics { exportFailure?: unknown; autoSync?: AutoSyncDiagnostics | null; stage: string; camera: Partial<MediaTrackSettings> | null; capture: CaptureInfo | null; export: ExportInfo | null; audioPath?: string; lastError?: string; chunkCleanup?: string; preview?: {elapsedMs: number; observedMaxDriftMs: number} }
