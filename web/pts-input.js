@@ -66,7 +66,7 @@ export async function auditEdits(blob, signal, bmff) {
   for (const track of tracks) {
     if (!Number.isInteger(track.id) || track.id <= 0 || ids.has(track.id)) throw Error('無法綁定唯一 track ID 到媒體軌。');
     ids.add(track.id);
-    if (track.edit) bounds[track.id] = { start: track.edit.start / movieScale, end: track.edit.end === Infinity ? Infinity : track.edit.end / movieScale };
+    if (track.edit) bounds[track.id] = { start: track.edit.start / movieScale, end: track.edit.end / movieScale };
   }
   return { container: 'bmff', editsChecked: edits, headerReads: reads, trackBounds: bounds };
 }
