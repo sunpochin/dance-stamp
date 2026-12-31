@@ -702,20 +702,48 @@ $('capture').addEventListener('click', () => operation(async signal => {
         }, error => { if (active?.signal === signal && !signal.aborted) { active.abort(error); stop(); } });
         const began = performance.now();
         if (captureBuffer) {
-          // 冷啟播或無螢幕 runner 下 play() 完成時 currentTime 可能仍停在 A 逾百毫秒；等呈現影格與時鐘確實推進再供聲，避免聲音先跑誤觸 100ms 護欄。
+          // 冷啟播或無螢幕 runner 下 play() 完成時 currentTime 可能仍停在 A 逾百毫秒；
+          // 但半速 30fps 的 rVFC 僅每 67–133ms 觸發一次，單等影格容易在首兩格就超過 100ms 練習時間，故與 rAF 競速以時鐘推進為準。
           const starting = new AbortController(), cancelStart = () => starting.abort(signal.reason);
           const startTimer = setTimeout(() => starting.abort(new Error('示範畫面啟動逾時，請重新錄影。')), 2000);
           signal.addEventListener('abort', cancelStart, { once: true });
           if (signal.aborted) cancelStart();
           try {
-            await Promise.all([
-              presentedFrame(reference, starting.signal, frame => (reference.currentTime > value.startMs / 1000 + 0.001 && frame.mediaTime >= value.startMs / 1000 && Math.abs(frame.mediaTime - reference.currentTime) * 1000 / value.rate <= 100) || reference.ended),
-              reference.play(),
-            ]);
+            const targetTime = value.startMs / 1000;
+            const clockAdvanced = typeof requestAnimationFrame === 'function'
+              ? /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
+                let rafId = 0, settled = false;
+                /** @param {unknown} [error] */
+                const done = error => {
+                  if (settled) return;
+                  settled = true;
+                  if (rafId) cancelAnimationFrame(rafId);
+                  starting.signal.removeEventListener('abort', onAbort);
+                  if (error !== undefined) reject(error); else resolve();
+                };
+                const onAbort = () => done(starting.signal.reason || new DOMException('操作已停止', 'AbortError'));
+                const tick = () => {
+                  if (settled) return;
+                  if (reference.currentTime > targetTime + 0.001 || reference.ended) { done(); return; }
+                  rafId = requestAnimationFrame(tick);
+                };
+                if (starting.signal.aborted) { onAbort(); return; }
+                starting.signal.addEventListener('abort', onAbort, { once: true });
+                rafId = requestAnimationFrame(tick);
+              }))
+              : null;
+            const frameReady = presentedFrame(reference, starting.signal, frame => (reference.currentTime > targetTime + 0.001 && frame.mediaTime >= targetTime && Math.abs(frame.mediaTime - reference.currentTime) * 1000 / value.rate <= 100) || reference.ended);
+            await Promise.all([clockAdvanced ? Promise.race([frameReady, clockAdvanced]) : frameReady, reference.play()]);
           } finally { starting.abort(); clearTimeout(startTimer); signal.removeEventListener('abort', cancelStart); }
         } else await reference.play();
         info.referencePlayResolvedMs = Math.round(performance.now()); info.referenceAtPlayMs = Math.round(reference.currentTime * 1000); info.interrupted = false;
         if (captureBuffer) {
+          // 啟播延遲若使練習時間已前進超過 100ms 才送達首格，再略過對應 PCM 會悄悄遺失開頭聲音，須於排程前依播放速度拒絕並保留中斷原片。
+          const skippedPracticeMs = Math.max(0, reference.currentTime * 1000 - value.startMs) / value.rate;
+          if (skippedPracticeMs > 100) {
+            captureIntegrityError = new Error('示範聲音中斷或不同步，請重新錄影。');
+            throw captureIntegrityError;
+          }
           captureSource = audio.createBufferSource(); captureGain = audio.createGain();
           captureSource.buffer = captureBuffer; captureSource.playbackRate.value = value.rate;
           captureGain.gain.value = reference.volume;
