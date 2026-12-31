@@ -914,9 +914,11 @@ function extractJsStringLiterals(content: string): string[] {
         afterAccessor ||
         (isInClassBody() && wasAtLineStart && lastToken !== 'exprOp' && lastToken !== 'dot')
       const isModuleSpecifier = depth === 0 && (expectingModuleSpecifier || (inModuleImportDecl && lastToken !== 'exprOp'))
-      inModuleImportDecl = false
-      inModuleExportDecl = false
-      expectingModuleSpecifier = false
+      if (isModuleSpecifier) {
+        inModuleImportDecl = false
+        inModuleExportDecl = false
+        expectingModuleSpecifier = false
+      }
       canStartRegex = false
       lastToken = 'otherExprEnd'
       pendingAsyncByDepth.delete(depth)
@@ -1395,7 +1397,7 @@ function extractJsStringLiterals(content: string): string[] {
         afterExportDefault = false
         canStartRegex = true
         lastToken = 'exprOp'
-      } else if (word === 'static' && wasMethodSep && inClassHere) {
+      } else if (word === 'static' && wasMethodSep && inClassHere && !wasAccessor && nextTokAfterIdent !== '(') {
         afterExport = false
         afterExportDefault = false
         afterStatic = true
@@ -1416,8 +1418,8 @@ function extractJsStringLiterals(content: string): string[] {
         afterAccessor = true
         canStartRegex = false
         lastToken = 'otherExprEnd'
-      } else if ((inClassHere || currentBraceKind() === 'expr') && wasMethodSep && nextTokAfterIdent === '(' && !pendingAsyncHere && word !== 'async') {
-        // 同步物件／類別方法 `m(a = await / 2) {}` 之參數列需立即建立非 async 函式邊界。
+      } else if ((inClassHere || currentBraceKind() === 'expr') && wasMethodSep && nextTokAfterIdent === '(' && !pendingAsyncHere) {
+        // 同步物件／類別方法（含名為 `async`、`static` 與 `set async`/`set static`）之參數列需立即建立非 async 函式邊界。
         afterExport = false
         afterExportDefault = false
         pendingSyncMethodHeaderAtDepth.add(depth)
@@ -2656,6 +2658,10 @@ function auditHtmlContent(
     }
     if (tag === 'style' && body) {
       auditCssExternalReferences(file, body, errors)
+    }
+    if (tag === 'noscript' && body) {
+      // `<noscript>` 在未啟用腳本時仍會由瀏覽器解析執行 fallback HTML，需遞迴檢核其內部標籤與樣式。
+      auditHtmlContent(file, body, connectSrc, knownFiles, depth, errors, warnings)
     }
     const entries: Array<{ attr: string; target: string }> = []
     for (const attr of HTML_URL_ATTRS) {
