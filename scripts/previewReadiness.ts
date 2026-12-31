@@ -782,6 +782,8 @@ function extractJsStringLiterals(content: string): string[] {
     const wasArrowBlock = justClosedArrowBlock
     justClosedArrowBlock = false
     const nextPos = skipJsWsAndComments(content, resumePos, true)
+    const isArrowBlockContinuation =
+      wasArrowBlock && (content[nextPos] === ',' || (getTernaryDepth() > 0 && content[nextPos] === ':'))
     if (!canStartRegex && conciseArrowStack.some(entry => entry.openerLen >= depth) && !isConciseAsyncContinuation(nextPos)) {
       popConciseArrowsAtOrAbove(depth)
     }
@@ -790,18 +792,23 @@ function extractJsStringLiterals(content: string): string[] {
       topBraceEntry?.type === 'brace' &&
       topBraceEntry.isClassBody &&
       topBraceEntry.inClassFieldInit &&
+      !isArrowBlockContinuation &&
       (wasArrowBlock || (!canStartRegex && !isConciseAsyncContinuation(nextPos)))
     ) {
-      // 類別欄位初始值遇到箭頭函式區塊或非續接換行即因 ASI 結束，恢復為一般類別成員位置。
+      // 類別欄位初始值遇到箭頭函式區塊或非續接換行即因 ASI 結束，恢復為一般類別成員位置（三元 `:` 續接除外）。
       topBraceEntry.inClassFieldInit = false
       lastToken = 'semiOrBlockEnd'
       canStartRegex = true
     }
     if (asiOnNewline) {
-      lastToken = 'semiOrBlockEnd'
-      canStartRegex = true
       asiOnNewline = false
       labelAsiPending = false
+      // 箭頭函式區塊後接 `,`（同宣告後續變數）或未配對三元 `:` 時屬於同一陳述式續接，不可觸發 ASI 清除宣告追蹤。
+      if (isArrowBlockContinuation) {
+        return
+      }
+      lastToken = 'semiOrBlockEnd'
+      canStartRegex = true
       if (topLevelDeclDepth !== null && depth === topLevelDeclDepth) {
         topLevelDeclDepth = null
         inTopLevelDeclInit = false
@@ -1871,9 +1878,9 @@ function parseMetaRefreshUrl(refreshContent: string): string | null {
     pos++
     skipWs()
   } else if (pos === wsBeforeSep) {
-    const semi = refreshContent.indexOf(';', pos)
-    if (semi === -1) return null
-    pos = semi + 1
+    const sepMatch = /[;,]/.exec(refreshContent.slice(pos))
+    if (!sepMatch) return null
+    pos += sepMatch.index + 1
     skipWs()
   }
   if (pos >= len) return null
@@ -1929,10 +1936,9 @@ function extractJsExternalUrls(content: string, srcdocDepth = 0): string[] {
     urls.push(...extractHttpUrls(decodedCode, true))
   }
   const scanEmbeddedHtml = (htmlSource: string, depth: number): void => {
-    for (const { tag, attrs, body } of scanHtmlTags(htmlSource)) {
+    for (const { tag, attrs, body } of scanHtmlTagsForAudit(htmlSource)) {
       if (tag === 'script' && body?.trim()) urls.push(...extractJsExternalUrls(body, depth))
       if (tag === 'style' && body) scanEmbeddedCss(body)
-      if (tag === 'noscript' && body) scanEmbeddedHtml(body, depth)
       if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
         const refreshTarget = parseMetaRefreshUrl(attrs.get('content') ?? '')
         if (refreshTarget) {
@@ -2105,7 +2111,7 @@ interface ScannedHtmlTag {
   foreign?: boolean
 }
 
-const RAW_HTML_TEXT_TAGS = new Set(['script', 'style', 'title', 'textarea', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes'])
+const RAW_HTML_TEXT_TAGS = new Set(['script', 'style', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes'])
 const HTML_VOID_TAGS = new Set([
   'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr',
   'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr',
@@ -2141,7 +2147,8 @@ function findHtmlCommentEnd(content: string, afterOpener: number): number {
   return normalEnd + 3
 }
 
-function scanHtmlTags(content: string): ScannedHtmlTag[] {
+function scanHtmlTags(content: string, rawNoscript = false): ScannedHtmlTag[] {
+  const isRawTextTag = (tag: string): boolean => RAW_HTML_TEXT_TAGS.has(tag) || (rawNoscript && tag === 'noscript')
   const tags: ScannedHtmlTag[] = []
   // 追蹤 <svg>/<math>、integration points（scope barriers）與其內開啟的 HTML 元素，對齊 HTML5 foreign content 切換。
   const foreignStack: Array<{
@@ -2332,7 +2339,7 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
       } else {
         foreignStack.push({ tag, ns: topNs, htmlIntegration: false, mathTextIntegration: false, special: false })
       }
-    } else if (!currentlyForeign && foreignStack.length > 0 && !RAW_HTML_TEXT_TAGS.has(tag) && !HTML_VOID_TAGS.has(tag)) {
+    } else if (!currentlyForeign && foreignStack.length > 0 && !isRawTextTag(tag) && !HTML_VOID_TAGS.has(tag)) {
       // Integration point 內開啟的 HTML 元素也須入棧，確保後續 </foreignObject> 或 <mglyph> 依 HTML5 scope 規則留在 HTML 模式。
       foreignStack.push({
         tag,
@@ -2426,7 +2433,7 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
         body = content.slice(pos)
         pos = len
       }
-    } else if (!currentlyForeign && RAW_HTML_TEXT_TAGS.has(tag)) {
+    } else if (!currentlyForeign && isRawTextTag(tag)) {
       const rest = content.slice(pos)
       const closePattern = new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])[^>]*>`, 'i')
       const closeMatch = closePattern.exec(rest)
@@ -2453,6 +2460,25 @@ function scanHtmlTags(content: string): ScannedHtmlTag[] {
   foreignStack.length = 0
   flushForeignRawBuffers()
   return tags
+}
+
+function scanHtmlTagsForAudit(content: string): ScannedHtmlTag[] {
+  // `<noscript>` 在停用腳本時為一般 HTML 容器、啟用腳本時為 rawtext；雙模式並掃且去重，避免任一模式遭屬性/註解內的 `</noscript>` 截斷繞過。
+  const normalTags = scanHtmlTags(content, false)
+  if (!/<noscript(?=[\t\n\f\r />])/i.test(content)) return normalTags
+  const tagKey = (entry: ScannedHtmlTag): string => {
+    const attrParts = [...entry.attrs.entries()].map(([k, v]) => `${k}=${v}`).join('\0')
+    return `${entry.tag}\0${entry.foreign ? '1' : '0'}\0${entry.body ?? ''}\0${attrParts}`
+  }
+  const seen = new Set(normalTags.map(tagKey))
+  for (const entry of scanHtmlTags(content, true)) {
+    if (entry.tag === 'noscript') continue
+    const key = tagKey(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    normalTags.push(entry)
+  }
+  return normalTags
 }
 
 function parseSrcsetUrls(rawSrcset: string): string[] {
@@ -2672,7 +2698,7 @@ function auditHtmlContent(
   errors: string[],
   warnings: string[],
 ): void {
-  for (const { tag, attrs, body } of scanHtmlTags(content)) {
+  for (const { tag, attrs, body } of scanHtmlTagsForAudit(content)) {
     if (tag === 'meta' && attrs.get('http-equiv')?.trim().toLowerCase() === 'refresh') {
       errors.push(`${file}: 不可包含 meta refresh 轉址`)
     }
@@ -2682,10 +2708,6 @@ function auditHtmlContent(
     }
     if (tag === 'style' && body) {
       auditCssExternalReferences(file, body, errors)
-    }
-    if (tag === 'noscript' && body) {
-      // `<noscript>` 在未啟用腳本時仍會由瀏覽器解析執行 fallback HTML，需遞迴檢核其內部標籤與樣式。
-      auditHtmlContent(file, body, connectSrc, knownFiles, depth, errors, warnings)
     }
     const entries: Array<{ attr: string; target: string }> = []
     for (const attr of HTML_URL_ATTRS) {
