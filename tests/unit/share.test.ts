@@ -175,7 +175,13 @@ test('缺少配方的練習被拒絕；不同時間重匯、疊影外觀與危�
   const forgedMedia = structuredClone(firstExport)
   forgedMedia.assets[0].mediaIncluded = true
   expect(validateBackup(forgedMedia).assets[0].mediaIncluded).toBe(false)
-  expect(() => parseBackup('{"__proto__":{"polluted":true},"format":"dance-stamp","schemaVersion":2,"kind":"share"}')).toThrow()
+  // 以合法分享檔為基底注入危險鍵，確保是因為 rejectDangerous 而非缺欄才被拒絕。
+  const validShareJson = JSON.stringify(firstExport)
+  expect(parseBackup(validShareJson).videos).toHaveLength(1)
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const pollutedJson = validShareJson.replace('{', `{"${key}":{"polluted":true},`)
+    expect(() => parseBackup(pollutedJson)).toThrow('備份格式不正確')
+  }
 
   const orphanTake = sample()
   orphanTake.recipes = []
