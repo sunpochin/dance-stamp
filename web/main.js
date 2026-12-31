@@ -2161,13 +2161,14 @@ function syncRecallMediaGuards() {
   const canStageFullscreen = !!document.fullscreenEnabled && typeof stage.requestFullscreen === 'function';
   fsButton.hidden = !guardMedia || !referenceDurationMs || !canStageFullscreen;
   fsButton.textContent = isStageFullscreen ? '離開全螢幕盲練' : '全螢幕盲練（含遮罩）';
-  // 全螢幕後容器外的 #recall-fullscreen 不可見，須把焦點移入容器內，避免按空白鍵直接退出全螢幕。
+  // 全螢幕後容器外的 #recall-fullscreen 不可見，須把焦點移入容器內；
+  // 無遮罩／暫停時退回容器本體而非退出鈕，避免按空白鍵誤退出全螢幕。
   if (isStageFullscreen && !recallWasFullscreen) {
     const focusTarget = !$('reference-recall-curtain').hidden
       ? $('reference-recall-reveal')
       : !$('recall-fs-peek').hidden
         ? $('recall-fs-peek')
-        : $('recall-fs-exit');
+        : stage;
     focusTarget.focus();
   } else if (!isStageFullscreen && recallWasFullscreen && !fsButton.hidden) {
     fsButton.focus();
@@ -2181,7 +2182,6 @@ function renderRecallMask() {
     recallState = setRecallPeek(recallState, false);
     view = currentRecallView();
   }
-  syncRecallMediaGuards();
   for (const button of $('recall-controls').querySelectorAll('button[data-recall-mode]')) {
     button.setAttribute('aria-pressed', String(button.getAttribute('data-recall-mode') === view.mode));
   }
@@ -2206,6 +2206,12 @@ function renderRecallMask() {
   fsPeekButton.hidden = peekButton.hidden;
   fsPeekButton.setAttribute('aria-pressed', String(recallState.peeking));
   fsPeekButton.textContent = peekButton.textContent;
+  // 先更新布幕與切換鈕 hidden 再同步全螢幕守衛與焦點，避免讀到上一影格的顯示狀態。
+  syncRecallMediaGuards();
+  const stage = $('reference-stage');
+  if (document.fullscreenElement === stage && ((document.activeElement === $('reference-recall-reveal') && !showRef) || (document.activeElement === fsPeekButton && fsPeekButton.hidden))) {
+    stage.focus();
+  }
   // 僅在狀態原因或文案變化時更新 aria-live，避免影格迴圈連續洗版讀屏器。
   if (view.reason !== lastRecallReason || view.label !== lastRecallStatus) {
     lastRecallReason = view.reason;
@@ -2219,10 +2225,10 @@ function toggleRecallPeekUI(moveFocus = false) {
   if (!currentRecallView().canPeek) return;
   recallState = toggleRecallPeek(recallState);
   renderRecallMask();
-  // 點擊布幕揭曉後布幕會隱藏；全螢幕時把焦點留在容器內可見控制，避免焦點逃出全螢幕層或掉回 body。
+  // 點擊布幕揭曉後布幕會隱藏；全螢幕時把焦點留在容器內可見切換鈕或容器本體，避免誤聚焦退出鈕或掉回 body。
   if (moveFocus) {
     if (document.fullscreenElement === $('reference-stage')) {
-      (!$('recall-fs-peek').hidden ? $('recall-fs-peek') : $('recall-fs-exit')).focus();
+      (!$('recall-fs-peek').hidden ? $('recall-fs-peek') : $('reference-stage')).focus();
     } else if (!$('recall-peek').hidden) {
       $('recall-peek').focus();
     }
