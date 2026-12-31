@@ -14,6 +14,13 @@ Coverage reflects the latest **successful full measurement on `main`** across al
 
 **Turn dance class videos into local-first practice notes you can mark, loop, compare side-by-side, and export as a single VS video — completely free, noncommercial, and source-available.**
 
+<p align="center">
+  <img src="assets/dance-stamp-demo.gif" alt="Dance Stamp Desktop Web preview side-by-side comparison demo using two 100% synthetic 120 BPM clips" width="840" />
+</p>
+<p align="center">
+  <sub>Real Desktop Web preview loaded with two 100% synthetic 120 BPM clips (teacher <code>0.000s</code>, practice <code>+0.600s</code> offset aligned and mirrored in-canvas — zero real people or class footage). <a href="assets/desktop-preview.png">View full alignment &amp; VS preview screenshot</a>.</sub>
+</p>
+
 > **Current Stage (Desktop Web Preview)**: The current preview exposes side-by-side selection, start/end alignment, synchronized preview, and single VS video export for two recorded clips (`#10` / `#11`). Live camera recording, notes UI, and general library/JSON backup controls are temporarily hidden while preserving existing local data. Desktop Web ships first; mobile/iOS and full P0 real-device acceptance remain tracked separately ([Web Preview Guide](docs/WEB_PREVIEW.md), [Acceptance Plan](docs/ACCEPTANCE.md)).
 
 ## What It Does
@@ -22,6 +29,10 @@ Coverage reflects the latest **successful full measurement on `main`** across al
 2. **8-Count Beat Grid & Standalone Metronome (Module / Deferred UI)**: Map source video timestamps to 8-counts ([`web/beats.js`](web/beats.js)), estimate tempo or tap-tempo ([`web/tempo.js`](web/tempo.js)), and practice with an audio-clock metronome ([`web/metronome.js`](web/metronome.js)). In the current Desktop Web preview, A–B loop and 8-count beat-grid controls reside inside the deferred/hidden practice panel and are unavailable in the UI.
 3. **Deterministic In-Browser Audio Sync DSP (Unintegrated Module)**: Pure Web Audio/FFT onset-envelope cross-correlation with fail-closed confidence guards (`ρ_max`, PSR, peak ratio) so low-confidence clips never silently overwrite manual alignment ([`web/audio-sync-dsp.js`](web/audio-sync-dsp.js) is currently an offline-tested DSP module not yet wired into `web/main.js` / the preview UI).
 4. **Local-First Privacy**: Videos, camera streams, and notes stay on your device by default — zero paid APIs, zero subscriptions, zero ads, and no automatic uploads. Optional Google Drive continuation/share-link engineering candidates exist (`docs/CLOUD_SYNC_SHARING.md`), requiring your own OAuth client and still awaiting real-device cloud verification.
+
+<p align="center">
+  <img src="assets/hero-local-dsp-flow.svg" alt="Dance Stamp local-first architecture: two local videos currently align via manual side-by-side sync and export as a single VS video (MP4 or WebM), while the offline-tested 8 kHz onset DSP module and fail-closed NCC guard are prepared for planned UI integration" width="100%" />
+</p>
 
 ## Quick Start (Bun `1.4.4`)
 

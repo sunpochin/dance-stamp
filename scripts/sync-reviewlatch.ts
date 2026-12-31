@@ -4,23 +4,30 @@
 */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 const files = [
   'LICENSE',
   'NOTICE.md',
   'package.json',
+  'src/bin.ts',
   'src/checks.ts',
   'src/cli.ts',
-  'src/delivery.ts',
   'src/gate.ts',
   'src/github.ts',
-  'src/i18n.ts',
+  'src/history.ts',
   'src/index.ts',
+  'src/messages.ts',
   'src/model.ts',
   'src/policy.ts',
   'src/readiness.ts',
+]
+
+// 同步至 v1 後清除上游已移除的舊檔，避免殘留失效的寫入／純文字解析模組。
+const removedFiles = [
+  'src/delivery.ts',
+  'src/i18n.ts',
   'src/review-loop.ts',
   'src/review-post.ts',
   'src/threads-write.ts',
@@ -40,6 +47,11 @@ if (git(['rev-parse', `${commit}^{commit}`]).trim() !== commit) throw new Error(
 const contents = files.map(path => ({ path, text: git(['show', `${commit}:${path}`]) }))
 const pkg = JSON.parse(contents.find(file => file.path === 'package.json')!.text)
 if (pkg.name !== 'reviewlatch' || typeof pkg.version !== 'string') throw new Error('unexpected upstream package')
+
+for (const rel of removedFiles) {
+  const target = resolve(destination, rel)
+  if (existsSync(target)) rmSync(target)
+}
 
 const hashes: Record<string, string> = {}
 for (const { path, text } of contents) {
