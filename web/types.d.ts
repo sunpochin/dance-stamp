@@ -193,6 +193,9 @@ export interface Elements {
   "offset": HTMLInputElement;
   "scrub": HTMLInputElement;
   "intersection": HTMLParagraphElement;
+  "diff-hotspots-analyze": HTMLButtonElement;
+  "diff-hotspots-status": HTMLParagraphElement;
+  "diff-hotspots-list": HTMLOListElement;
   "play": HTMLButtonElement;
   "overlay-play": HTMLButtonElement;
   "export": HTMLButtonElement;

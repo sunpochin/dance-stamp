@@ -15,6 +15,7 @@ import { detectOverlayPeople } from './overlay-align-ui.js';
 import { isDefaultLoupe, loupeLabel, normalizeLoupe, presetLoupe } from './zoom-loupe.js';
 import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
 import { createFollowUI } from './follow-ui.js';
+import { createDiffHotspotsUI } from './diff-hotspots-ui.js';
 import { exportExplicitPts } from './export-pts.js';
 import { chooseExportTargetMode } from './pts-plan.js';
 import { autoSyncAudio, refusalMessage } from './audio-sync.js';
@@ -63,6 +64,28 @@ const following = createFollowUI({ reference, self }, {
     updateIntersection();
     try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ }
   },
+});
+const diffHotspots = createDiffHotspotsUI({
+  videos: { reference, self },
+  // 動態輪廓取樣必須兩側皆用全畫面（track: null），避免只有一側開啟人物跟隨時把裁切位移誤判成動作差異；成對軌跡模式仍由 track() 提供。
+  sources: () => ({
+    reference: { frame: videoFrame(reference), track: null },
+    self: { frame: videoFrame(self), track: null },
+  }),
+  recipe,
+  track: side => following.track(side),
+  canAnalyze: () => !$('export').disabled,
+  assertCoverage: () => following.assertCoverage(),
+  sourceKey: () => `${urls.get('reference') ?? ''}\n${urls.get('self') ?? ''}`,
+  signature: () => JSON.stringify({ ...recipe(), following: following.signature() }),
+  busy: () => !!active || storageUnconfirmed(),
+  operate: operation,
+  currentElapsedMs: () => Number($('scrub').value) * 1000,
+  seekTo: async (elapsedMs, signal) => {
+    $('scrub').value = String(elapsedMs / 1000);
+    await align(recipe(), elapsedMs, signal);
+  },
+  status,
 });
 let overlaySources = '';
 let contactSheetReferenceSource = '';
@@ -269,6 +292,7 @@ function updateOverlayControls() {
     $(id).textContent = `${playing ? '暫停' : resumable ? '繼續' : '播放'}${label}`;
   }
   following.update(available);
+  diffHotspots.update(available);
   overlay.hidden = !available; $('overlay-empty').hidden = available;
   $('overlay-opacity').disabled = !available || !!active && !previewing;
   $('overlay-layout').disabled = $('overlay-opacity').disabled;
