@@ -387,6 +387,25 @@ describe('Top-3 客觀動作差異熱點核心', () => {
     expect(quietEnergy?.unit).toBe('pts');
     assertNoScoringLanguage(quietHotspots);
 
+    // 固定 gain 跨門檻（0.5→1.1、2→4.4）時，配對比例中位數正規化不得誤報任何幅度差異。
+    const gainRef = Array.from({ length: 16 }, (_, i) => ({
+      timeMs: i * 200,
+      energy: i === 0 ? 0 : (i >= 6 && i <= 8 ? 2 : 0.5),
+      centroidX: null,
+      centroidY: null,
+    }));
+    const gainSelf = gainRef.map(sample => ({ ...sample, energy: sample.energy * 2.2 }));
+    expect(detectProfileDiffHotspots(gainRef, gainSelf)).toEqual([]);
+
+    // 多數區段皆為爆發能量時，起始補齊用 0ms 零能量基準點不得在 0ms 誤報「幅值較小」。
+    const majorityBurstSelf = shortTimes.map(timeMs => ({
+      timeMs,
+      energy: timeMs === 0 ? 0 : (timeMs >= 400 && timeMs <= 1400 ? 36 : 8),
+      centroidX: 0.5,
+      centroidY: 0.5,
+    }));
+    expect(detectProfileDiffHotspots(shortRef, majorityBurstSelf).some(h => h.timeMs === 0)).toBe(false);
+
     // 固定相機構圖平移（24×24 向下平移 4 列）在能量相同時不得誤報 center_height。
     const shiftedRef = makeSyntheticProfile({ durationMs: 14_000 });
     const shiftedSelf = shiftedRef.map(sample => ({ ...sample, centroidY: (sample.centroidY ?? 0.5) + 4 / 24 }));

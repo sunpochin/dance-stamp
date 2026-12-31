@@ -6,6 +6,8 @@ export const DEFAULT_MAX_HOTSPOTS = 3;
 export const DEFAULT_NMS_GAP_MS = 1500;
 const MAX_ANALYSIS_STEPS = 20_000;
 const MAX_PROFILE_LAG_HOP_MS = 200;
+const MIN_PAIRED_ENERGY = 0.25;
+const MIN_PAIRED_SAMPLES = 4;
 const KEY_POSE_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 const MIN_POSE_VIS = 0.3;
 
@@ -25,14 +27,6 @@ function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-/** @param {number[]} values @param {number} ratio */
-function percentile(values, ratio) {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = clamp(Math.floor((sorted.length - 1) * ratio), 0, sorted.length - 1);
-  return sorted[idx];
 }
 
 /** @param {LandmarkPoint | undefined} pt @returns {pt is LandmarkPoint} */
@@ -589,12 +583,25 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
   if (!Number.isFinite(duration) || duration < 1500) return [];
   const hopMs = Math.max(50, Math.round(duration / Math.max(1, length - 1)));
 
-  const refActive = refProfile.slice(0, length).map(s => s.energy).filter(v => v >= 1);
-  const selfActive = selfProfile.slice(0, length).map(s => s.energy).filter(v => v >= 1);
-  // 用各自活動能量的中位數正規化，減少整體gain差同時避免短暫爆發動作拉高全片基準而誤報未變動區段。
-  const refScale = percentile(refActive, 0.5);
-  const selfScale = percentile(selfActive, 0.5);
-  if (!refScale && !selfScale) return [];
+  const hasSyntheticZeroOrigin = refProfile[0].energy === 0 && selfProfile[0].energy === 0;
+  const energyStart = hasSyntheticZeroOrigin ? 1 : 0;
+  /** @type {number[]} */
+  const pairedRatios = [];
+  /** @type {number[]} */
+  const commonRefEnergies = [];
+  for (let i = energyStart; i < length; i++) {
+    const re = refProfile[i].energy;
+    const se = selfProfile[i].energy;
+    // 只取兩側同時有效的配對取樣點估算比例，避免各自用門檻過濾造成樣本母體不同而憑空製造 4 倍差異。
+    if (re >= MIN_PAIRED_ENERGY && se >= MIN_PAIRED_ENERGY) {
+      pairedRatios.push(se / re);
+      commonRefEnergies.push(re);
+    }
+  }
+  const hasReliableEnergyScale = pairedRatios.length >= MIN_PAIRED_SAMPLES;
+  const pairedGain = hasReliableEnergyScale ? median(pairedRatios) : null;
+  const refScale = hasReliableEnergyScale ? median(commonRefEnergies) : null;
+  const selfScale = refScale && pairedGain ? refScale * pairedGain : null;
 
   /** @type {number[]} */
   const refCys = [];
@@ -614,7 +621,7 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
   const selfBaseCy = median(selfCys);
 
   // 取樣間隔超過 200 ms 時，2.5 秒滑動視窗與 ±600 ms 延遲搜尋會失真並放大雜訊誤報，只保留幅度與重心檢查。
-  const candidates = hopMs <= MAX_PROFILE_LAG_HOP_MS
+  const candidates = hopMs <= MAX_PROFILE_LAG_HOP_MS && hasReliableEnergyScale
     ? collectLocalLagCandidates(refNorm, selfNorm, hopMs, commonStart, commonEnd, 0.7, 0.08, Math.max(100, hopMs))
     : [];
   const evalWindow = Math.max(2, Math.round(400 / hopMs));
@@ -623,54 +630,59 @@ export function detectProfileDiffHotspots(refProfile, selfProfile, options = {})
     const hi = Math.min(length, lo + evalWindow);
     const t = Math.round(refProfile[i].timeMs);
 
-    let refEnergySum = 0, selfEnergySum = 0;
+    let refEnergySum = 0, selfEnergySum = 0, energyCount = 0;
     /** @type {number[]} */
     const cyDiffs = [];
     for (let k = lo; k < hi; k++) {
-      refEnergySum += refNorm[k];
-      selfEnergySum += selfNorm[k];
+      // 略過起始補齊用 0ms 零能量基準點，避免其拉低視窗平均並產生假性端點差異。
+      if (k >= energyStart) {
+        refEnergySum += refNorm[k];
+        selfEnergySum += selfNorm[k];
+        energyCount++;
+      }
       const rc = refProfile[k].centroidY, sc = selfProfile[k].centroidY;
       if (rc !== null && sc !== null && refBaseCy !== null && selfBaseCy !== null) {
         // 先扣除各自中位數基準再比較垂直變化，避免固定相機構圖高度差造成整段誤報。
         cyDiffs.push(((rc - refBaseCy) - (sc - selfBaseCy)) * 100);
       }
     }
-    const count = hi - lo;
-    const meanRefNorm = refEnergySum / count;
-    const meanSelfNorm = selfEnergySum / count;
-    if (meanRefNorm >= 0.2) {
-      const relPct = ((meanSelfNorm - meanRefNorm) / meanRefNorm) * 100;
-      if (Math.abs(relPct) >= 45) {
-        // 以老師同期平均能量為分母計算相對百分比，避免出現「比老師小 200%」這類不可能的數值。
-        const magnitude = relPct < 0 ? Math.min(100, Math.round(Math.abs(relPct))) : Math.round(relPct);
-        const direction = relPct > 0 ? '幅值較大' : '幅值較小';
+    if (hasReliableEnergyScale && energyCount >= 2) {
+      const meanRefNorm = refEnergySum / energyCount;
+      const meanSelfNorm = selfEnergySum / energyCount;
+      if (meanRefNorm >= 0.2) {
+        const relPct = ((meanSelfNorm - meanRefNorm) / meanRefNorm) * 100;
+        if (Math.abs(relPct) >= 45) {
+          // 以老師同期平均能量為分母計算相對百分比，避免出現「比老師小 200%」這類不可能的數值。
+          const magnitude = relPct < 0 ? Math.min(100, Math.round(Math.abs(relPct))) : Math.round(relPct);
+          const direction = relPct > 0 ? '幅值較大' : '幅值較小';
+          candidates.push({
+            timeMs: t,
+            windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
+            windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
+            kind: 'motion_energy',
+            bodyPart: 'full_body',
+            magnitude,
+            unit: '%',
+            direction,
+            summary: `動作幅度比老師${relPct > 0 ? '大' : '小'}約 ${magnitude}%`,
+            severity: (relPct < 0 ? Math.min(100, Math.abs(relPct)) : Math.min(400, relPct)) / 45,
+          });
+        }
+      } else if (meanSelfNorm >= 0.65) {
+        const absDiff = meanSelfNorm - meanRefNorm;
         candidates.push({
           timeMs: t,
           windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
           windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
           kind: 'motion_energy',
           bodyPart: 'full_body',
-          magnitude,
-          unit: '%',
-          direction,
-          summary: `動作幅度比老師${relPct > 0 ? '大' : '小'}約 ${magnitude}%`,
-          severity: (relPct < 0 ? Math.min(100, Math.abs(relPct)) : Math.min(400, relPct)) / 45,
+          magnitude: Math.round(absDiff * 100),
+          unit: 'pts',
+          direction: '幅值較大',
+          summary: '老師同期動態微弱，自己有明顯動作變化',
+          severity: absDiff / 0.45,
         });
       }
-    } else if (meanSelfNorm >= 0.65) {
-      const absDiff = meanSelfNorm - meanRefNorm;
-      candidates.push({
-        timeMs: t,
-        windowStartMs: Math.round(Math.max(commonStart, t - 1000)),
-        windowEndMs: Math.round(Math.min(commonEnd, t + 1000)),
-        kind: 'motion_energy',
-        bodyPart: 'full_body',
-        magnitude: Math.round(absDiff * 100),
-        unit: 'pts',
-        direction: '幅值較大',
-        summary: '老師同期動態微弱，自己有明顯動作變化',
-        severity: absDiff / 0.45,
-      });
     }
     if (cyDiffs.length >= 2) {
       const meanCyDiff = cyDiffs.reduce((a, b) => a + b, 0) / cyDiffs.length;
