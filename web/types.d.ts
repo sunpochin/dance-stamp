@@ -264,6 +264,7 @@ export interface Asset { id: string; videoId?: string; kind: 'reference' | 'take
 export interface Marker { id: string; videoId: string; startMs: number; endMs?: number; title: string; note: string; revision: number; moveId?: string }
 export interface Move { id: string; name: string; danceStyle: string; status: 'wanted' | 'practicing' | 'learned'; revision: number }
 export interface PartyGoal { partyName: string; targetDate: string; targetMoveIds: string[]; customTargets: string[]; updatedAt: string }
+export interface PartyGoalState { revision: number; goal: PartyGoal | null }
 export interface ShareSelection { videoIds: string[]; markerIds: string[]; takeIds: string[]; exportIds: string[]; fields: string[] }
 
 export interface Take { id: string; referenceVideoId: string; cameraAssetId: string; referenceStartMs: number; referenceEndMs: number; rate: number; state: 'recording' | 'ready' | 'interrupted' | 'failed'; createdAt: string; captureTiming?: CaptureTiming; beatGrid?: BeatGrid }

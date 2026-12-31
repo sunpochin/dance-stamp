@@ -1355,9 +1355,9 @@ window.addEventListener('pageshow', e => { if (e.persisted) { status(comparisonO
 function hasUnsavedWork() {
   const video = state?.data.videos.find(value => value.id === currentVideoId);
   const metadataDirty = video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (video[field] || ''));
-  // 儀表板未儲存草稿也要納入離頁與更新保護；保留 typeof 防護以相容抽函式進 VM 執行的單元測試。
+  // 儀表板未儲存草稿與寫入中交易都要納入離頁與更新保護；保留 typeof 防護以相容抽函式進 VM 執行的單元測試。
   let dashboardDirty = false;
-  if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty();
+  if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
   return storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open;
 }
 window.addEventListener('beforeunload', e => { if (hasUnsavedWork()) { e.preventDefault(); e.returnValue = ''; } });
@@ -2866,9 +2866,9 @@ const dashboard = createPracticeDashboardUI({
   getLibrary: () => state?.data ?? null,
   isDisabled: () => !!active || storageUnconfirmed(),
   loadGoal: readPartyGoal,
-  saveGoal: async goal => {
+  saveGoal: async (goal, expectedRevision) => {
     try {
-      await writePartyGoal(goal);
+      return await writePartyGoal(goal, expectedRevision);
     } catch (error) {
       // 舞會目標寫入若缺乏交易結束收據，也必須立刻進入同一套全頁救援與唯讀鎖定。
       if (storageUnconfirmed()) { showStorageRecovery(); updateControls(); }

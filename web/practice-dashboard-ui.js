@@ -55,17 +55,55 @@ function parseCustomLines(value) {
  * @param {{
  *   getLibrary: () => import('./types').Library | null,
  *   isDisabled: () => boolean,
- *   loadGoal: () => Promise<unknown>,
- *   saveGoal: (goal: import('./types').PartyGoal | null) => Promise<void>,
+ *   loadGoal: () => Promise<import('./types').PartyGoalState | unknown>,
+ *   saveGoal: (goal: import('./types').PartyGoal | null, expectedRevision: number) => Promise<import('./types').PartyGoalState | void>,
  * }} hooks
  */
 export function createPracticeDashboardUI(hooks) {
   /** @type {import('./types').PartyGoal | null} */
   let savedGoal = null;
+  let savedRevision = 0;
   let formDirty = false;
   let saving = false;
   let loadFailed = false;
   let initialized = false;
+  let disposed = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let midnightTimer = null;
+
+  /** @param {unknown} raw @returns {{revision: number, goal: import('./types').PartyGoal | null}} */
+  function unwrapGoalState(raw) {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'revision' in raw && 'goal' in raw) {
+      if (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0) {
+        throw new Error('舞會目標版本無效。');
+      }
+      return { revision: raw.revision, goal: parsePartyGoal(raw.goal) };
+    }
+    // 相容直接回傳目標物件或 null 的測試 mock／舊資料。
+    return { revision: raw === null || raw === undefined ? 0 : 1, goal: parsePartyGoal(raw) };
+  }
+
+  function clearMidnightTimer() {
+    if (midnightTimer !== null) {
+      clearTimeout(midnightTimer);
+      midnightTimer = null;
+    }
+  }
+
+  function scheduleMidnightRefresh() {
+    clearMidnightTimer();
+    if (disposed || typeof setTimeout !== 'function') return;
+    // 每次重新計算下一個當地午夜（+250ms 避免提早觸發），不可固定加 24 小時以免跨越 DST 漂移。
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 250);
+    const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+    midnightTimer = setTimeout(() => {
+      midnightTimer = null;
+      if (disposed) return;
+      if (hooks.getLibrary()) render();
+      scheduleMidnightRefresh();
+    }, delayMs);
+  }
 
   /** @param {string} text */
   function setStatus(text) {
@@ -308,13 +346,19 @@ export function createPracticeDashboardUI(hooks) {
     saving = true;
     syncLock();
     try {
-      await hooks.saveGoal(candidate);
-      savedGoal = candidate;
+      const result = await hooks.saveGoal(candidate, savedRevision);
+      if (result && typeof result === 'object' && 'revision' in result && 'goal' in result) {
+        savedRevision = result.revision;
+        savedGoal = result.goal;
+      } else {
+        savedRevision++;
+        savedGoal = candidate;
+      }
       syncFormFromGoal(savedGoal);
       render();
       setStatus('已將舞會目標保存在此瀏覽器；不會改動既有筆記備份格式。');
     } catch (caught) {
-      // 儲存失敗保留使用者剛剛輸入的草稿，不清空表單。
+      // 儲存失敗（含他分頁版本衝突）保留使用者剛剛輸入的草稿，不清空表單。
       setStatus(caught instanceof Error ? caught.message : '舞會目標儲存失敗，原資料保留。');
     } finally {
       saving = false;
@@ -328,8 +372,14 @@ export function createPracticeDashboardUI(hooks) {
     saving = true;
     syncLock();
     try {
-      await hooks.saveGoal(null);
-      savedGoal = null;
+      const result = await hooks.saveGoal(null, savedRevision);
+      if (result && typeof result === 'object' && 'revision' in result && 'goal' in result) {
+        savedRevision = result.revision;
+        savedGoal = result.goal;
+      } else {
+        savedRevision++;
+        savedGoal = null;
+      }
       syncFormFromGoal(null);
       render();
       setStatus('已清除此瀏覽器的舞會目標；練習紀錄與動作庫皆未更動。');
@@ -341,13 +391,37 @@ export function createPracticeDashboardUI(hooks) {
     }
   });
 
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (hooks.getLibrary()) render();
+      scheduleMidnightRefresh();
+    }
+  };
+  const onPageShow = () => {
+    if (hooks.getLibrary()) render();
+    scheduleMidnightRefresh();
+  };
+  const onPageHide = () => {
+    clearMidnightTimer();
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
+  }
+  scheduleMidnightRefresh();
+
   // 掛載時先依尚未初始化狀態鎖定表單，避免讀取本機目標期間覆寫使用者輸入。
   syncLock();
 
   return {
     async init() {
       try {
-        savedGoal = parsePartyGoal(await hooks.loadGoal());
+        const state = unwrapGoalState(await hooks.loadGoal());
+        savedRevision = state.revision;
+        savedGoal = state.goal;
         loadFailed = false;
         initialized = true;
         // 即使有程式化輸入在載入前把表單標髒，也不覆蓋使用者草稿。
@@ -362,14 +436,29 @@ export function createPracticeDashboardUI(hooks) {
         setStatus('暫時無法讀取本機舞會目標；統計照常顯示，為免覆蓋已暫停寫入目標。');
       }
       syncLock();
+      scheduleMidnightRefresh();
     },
     isDirty() {
       return formDirty;
+    },
+    isBusy() {
+      return saving;
     },
     refresh() {
       if (!hooks.getLibrary()) return;
       render();
     },
     syncLock,
+    dispose() {
+      disposed = true;
+      clearMidnightTimer();
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pageshow', onPageShow);
+        window.removeEventListener('pagehide', onPageHide);
+      }
+    },
   };
 }

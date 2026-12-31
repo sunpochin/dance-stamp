@@ -563,7 +563,306 @@ test('循環參照防護、UI 載入前鎖定、草稿保護與零完成明細�
   expect(hasUnsavedNoDashboard()).toBe(false)
   const hasUnsavedWithDraft: () => boolean = runInNewContext(
     `${hasUnsavedMatch?.[0]}\n;hasUnsavedWork`,
-    { ...baseCtx, dashboard: { isDirty: () => true } },
+    { ...baseCtx, dashboard: { isDirty: () => true, isBusy: () => false } },
   )
   expect(hasUnsavedWithDraft()).toBe(true)
+  const hasUnsavedWhileSaving: () => boolean = runInNewContext(
+    `${hasUnsavedMatch?.[0]}\n;hasUnsavedWork`,
+    { ...baseCtx, dashboard: { isDirty: () => false, isBusy: () => true } },
+  )
+  expect(hasUnsavedWhileSaving()).toBe(true)
+})
+
+test('多分頁樂觀鎖防止靜默覆蓋與 ABA 誤刪、跨午夜重繪與寫入中離頁保護', async () => {
+  // 1) storage.js 樂觀鎖：同 readwrite 交易內比對版本，清除亦保留遞增墓碑。
+  const records = new Map<string, unknown>()
+  const db = {
+    version: 1,
+    onversionchange: null,
+    objectStoreNames: { contains: (name: string) => ['metadata', 'media', 'chunks'].includes(name) },
+    close() {},
+    transaction() {
+      let aborted = false
+      const target = new EventTarget()
+      const tx = Object.assign(target, {
+        db,
+        abort() {
+          aborted = true
+          queueMicrotask(() => target.dispatchEvent(new Event('abort')))
+        },
+        objectStore() {
+          return {
+            get(key: string) {
+              const req: { result: unknown; onsuccess: null | (() => void); onerror: null | (() => void) } = {
+                result: structuredClone(records.get(key)),
+                onsuccess: null,
+                onerror: null,
+              }
+              queueMicrotask(() => {
+                req.onsuccess?.()
+                if (!aborted) target.dispatchEvent(new Event('complete'))
+              })
+              return req
+            },
+            put(value: unknown, key: string) {
+              if (aborted) return
+              records.set(key, structuredClone(value))
+            },
+          }
+        },
+      })
+      return tx
+    },
+  }
+  const fakeIndexedDb = {
+    open() {
+      const req: { result: typeof db; onsuccess: null | (() => void) } = { result: db, onsuccess: null }
+      queueMicrotask(() => req.onsuccess?.())
+      return req
+    },
+  }
+  const storageSource = readFileSync(new URL('../../web/storage.js', import.meta.url), 'utf8')
+    .replace(/^import .+?;\n/gm, '')
+    .replace(/^export /gm, '')
+  const storage: {
+    readPartyGoal: () => Promise<{ revision: number; goal: ReturnType<typeof validatePartyGoal> | null }>
+    writePartyGoal: (
+      goal: ReturnType<typeof validatePartyGoal> | null,
+      expectedRevision: number,
+    ) => Promise<{ revision: number; goal: ReturnType<typeof validatePartyGoal> | null }>
+  } = runInNewContext(`${storageSource}\n;({ readPartyGoal, writePartyGoal })`, {
+    indexedDB: fakeIndexedDb,
+    PARTY_GOAL_KEY,
+    validatePartyGoal,
+    AbortController,
+    Error,
+    setTimeout,
+    clearTimeout,
+  })
+
+  const firstSave = await storage.writePartyGoal(
+    validatePartyGoal({ partyName: '原始舞會', targetDate: '2027-01-03' }),
+    0,
+  )
+  expect(firstSave.revision).toBe(1)
+
+  const tabA = await storage.readPartyGoal()
+  const tabB = await storage.readPartyGoal()
+  expect(tabA.revision).toBe(1)
+  expect(tabB.revision).toBe(1)
+
+  const tabASaved = await storage.writePartyGoal(
+    validatePartyGoal({ ...tabA.goal, partyName: '分頁 A 新名稱' }),
+    tabA.revision,
+  )
+  expect(tabASaved.revision).toBe(2)
+
+  // 分頁 B 持舊版本 1 寫入必須被拒絕，且分頁 A 的新名稱不可被靜默蓋回舊值。
+  await expect(
+    storage.writePartyGoal(
+      validatePartyGoal({ ...tabB.goal, targetDate: '2027-01-04' }),
+      tabB.revision,
+    ),
+  ).rejects.toThrow('另一分頁已更新舞會目標')
+  expect((await storage.readPartyGoal()).goal?.partyName).toBe('分頁 A 新名稱')
+
+  // 清除保留遞增墓碑（revision 3），舊版本 2 寫入仍會被拒絕。
+  const cleared = await storage.writePartyGoal(null, tabASaved.revision)
+  expect(cleared.revision).toBe(3)
+  expect(cleared.goal).toBeNull()
+  await expect(
+    storage.writePartyGoal(
+      validatePartyGoal({ partyName: 'ABA 舊寫入', targetDate: '2027-01-05' }),
+      tabASaved.revision,
+    ),
+  ).rejects.toThrow('另一分頁已更新舞會目標')
+
+  // 舊版未包裝 revision 的目標紀錄應視作 revision 1 並順利升級。
+  records.set(PARTY_GOAL_KEY, validatePartyGoal({ partyName: '舊格式', targetDate: '2027-01-06' }))
+  const legacyRead = await storage.readPartyGoal()
+  expect(legacyRead.revision).toBe(1)
+  expect(legacyRead.goal?.partyName).toBe('舊格式')
+  const upgraded = await storage.writePartyGoal(
+    validatePartyGoal({ ...legacyRead.goal, partyName: '已升級' }),
+    legacyRead.revision,
+  )
+  expect(upgraded.revision).toBe(2)
+
+  // 2) 跨午夜計時器、visibilitychange 重繪（保留草稿）與未變更清除寫入期間 isBusy 為 true。
+  class FakeEl {
+    value = ''
+    checked = false
+    type = ''
+    className = ''
+    title = ''
+    textContent = ''
+    hidden = false
+    disabled = false
+    dataset: Record<string, string> = {}
+    style: Record<string, string> = {}
+    attributes: Record<string, string> = {}
+    children: FakeEl[] = []
+    events: Record<string, Array<() => unknown>> = {}
+    addEventListener(name: string, fn: () => unknown) {
+      if (!this.events[name]) this.events[name] = []
+      this.events[name].push(fn)
+    }
+    async emit(name: string) {
+      for (const fn of this.events[name] ?? []) await fn()
+    }
+    append(...nodes: FakeEl[]) {
+      this.children.push(...nodes)
+    }
+    replaceChildren(...nodes: FakeEl[]) {
+      this.children = nodes
+    }
+    setAttribute(name: string, value: string) {
+      this.attributes[name] = value
+    }
+    querySelectorAll() {
+      return []
+    }
+  }
+  class FakeInput extends FakeEl {}
+  class FakeTextarea extends FakeEl {}
+  class FakeFieldset extends FakeEl {}
+  class FakeButton extends FakeEl {}
+  const nodes = new Map<string, FakeEl>()
+  const byId = (id: string) => {
+    let el = nodes.get(id)
+    if (!el) {
+      el =
+        id === 'dashboard-party-name' || id === 'dashboard-party-date'
+          ? new FakeInput()
+          : id === 'dashboard-custom-targets'
+            ? new FakeTextarea()
+            : id === 'dashboard-goal-controls'
+              ? new FakeFieldset()
+              : id === 'dashboard-goal-save' || id === 'dashboard-goal-clear'
+                ? new FakeButton()
+                : new FakeEl()
+      nodes.set(id, el)
+    }
+    return el
+  }
+
+  let currentMs = Date.parse('2026-12-29T23:59:58+08:00')
+  const RealDate = Date
+  class ClockDate extends RealDate {
+    constructor(...args: ConstructorParameters<typeof Date>) {
+      if (args.length === 0) super(currentMs)
+      else super(...args)
+    }
+    static now() {
+      return currentMs
+    }
+  }
+  let scheduledCb: null | (() => void) = null
+  const docEvents: Record<string, Array<() => void>> = {}
+  const winEvents: Record<string, Array<() => void>> = {}
+  const fakeDoc = {
+    visibilityState: 'visible',
+    getElementById: byId,
+    createElement: (tag: string) => (tag === 'input' ? new FakeInput() : new FakeEl()),
+    addEventListener(name: string, fn: () => void) {
+      if (!docEvents[name]) docEvents[name] = []
+      docEvents[name].push(fn)
+    },
+    removeEventListener(name: string, fn: () => void) {
+      docEvents[name] = (docEvents[name] ?? []).filter(item => item !== fn)
+    },
+  }
+  const fakeWin = {
+    addEventListener(name: string, fn: () => void) {
+      if (!winEvents[name]) winEvents[name] = []
+      winEvents[name].push(fn)
+    },
+    removeEventListener(name: string, fn: () => void) {
+      winEvents[name] = (winEvents[name] ?? []).filter(item => item !== fn)
+    },
+  }
+
+  const uiSource = readFileSync(new URL('../../web/practice-dashboard-ui.js', import.meta.url), 'utf8')
+    .replace(/^import \{[^]*?\} from .+?;\n/m, '')
+    .replace(/^export /gm, '')
+  const createUi: (hooks: {
+    getLibrary: () => ReturnType<typeof newLibrary>
+    isDisabled: () => boolean
+    loadGoal: () => Promise<{ revision: number; goal: ReturnType<typeof validatePartyGoal> | null }>
+    saveGoal: (
+      goal: ReturnType<typeof validatePartyGoal> | null,
+      expectedRevision: number,
+    ) => Promise<{ revision: number; goal: ReturnType<typeof validatePartyGoal> | null }>
+  }) => {
+    init: () => Promise<void>
+    isDirty: () => boolean
+    isBusy: () => boolean
+    dispose: () => void
+  } = runInNewContext(`${uiSource}\n;createPracticeDashboardUI`, {
+    buildPracticeDashboard: (lib: ReturnType<typeof newLibrary>, goal: ReturnType<typeof validatePartyGoal> | null) =>
+      buildPracticeDashboard(lib, goal, { now: currentMs, timeZone: 'Asia/Taipei' }),
+    parsePartyGoal,
+    validatePartyGoal,
+    masteryLabels: { notStarted: '尚未開始', slowPracticing: '慢速練習中', fullSpeed: '已達原速' },
+    masteryBasisLabels: {
+      'manual-learned': '本人標記會了',
+      'full-speed-take': '已有 1× 完成紀錄',
+      'slow-take': '已有慢速完成紀錄',
+      'manual-practicing': '本人標記練習中',
+      'no-record': '尚無完成紀錄',
+    },
+    Date: ClockDate,
+    setTimeout: (cb: () => void) => {
+      scheduledCb = cb
+      return 1
+    },
+    clearTimeout: () => {
+      scheduledCb = null
+    },
+    HTMLInputElement: FakeInput,
+    HTMLTextAreaElement: FakeTextarea,
+    HTMLFieldSetElement: FakeFieldset,
+    HTMLButtonElement: FakeButton,
+    document: fakeDoc,
+    window: fakeWin,
+  })
+
+  const emptyLib = newLibrary()
+  let releaseClear: () => void = () => {}
+  const ui = createUi({
+    getLibrary: () => emptyLib,
+    isDisabled: () => false,
+    loadGoal: async () => ({
+      revision: 1,
+      goal: validatePartyGoal({ partyName: '年末舞會', targetDate: '2026-12-30' }),
+    }),
+    saveGoal: () =>
+      new Promise(resolve => {
+        releaseClear = () => resolve({ revision: 2, goal: null })
+      }),
+  })
+  await ui.init()
+  expect(byId('dashboard-countdown-text').textContent).toBe('年末舞會：距離舞會還有 1 天')
+
+  // 使用者輸入草稿後跨午夜，計時器重繪需更新倒數且保留草稿。
+  byId('dashboard-party-name').value = '草稿不應遺失'
+  await byId('dashboard-party-name').emit('input')
+  currentMs = Date.parse('2026-12-30T00:00:02+08:00')
+  scheduledCb?.()
+  expect(byId('dashboard-countdown-text').textContent).toBe('年末舞會：就是今天，去享受舞會吧')
+  expect(byId('dashboard-party-name').value).toBe('草稿不應遺失')
+
+  // 回到前景（visibilitychange）也能反映新日期。
+  currentMs = Date.parse('2026-12-31T00:05:00+08:00')
+  for (const fn of docEvents.visibilitychange ?? []) fn()
+  expect(byId('dashboard-countdown-text').textContent).toBe('年末舞會：已過 1 天，可設定下一場舞會')
+
+  // 儲存／清除進行中時即使 formDirty 為 false，isBusy 必須為 true 以保護交易完成。
+  byId('dashboard-party-name').value = ''
+  const clearing = byId('dashboard-goal-clear').emit('click')
+  expect(ui.isBusy()).toBe(true)
+  releaseClear()
+  await clearing
+  expect(ui.isBusy()).toBe(false)
+  ui.dispose()
 })
