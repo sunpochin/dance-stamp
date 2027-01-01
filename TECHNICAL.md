@@ -21,6 +21,12 @@
 
 技術決策與取捨：（1）純邏輯狀態機獨立於 [gesture-remote.js](web/gesture-remote.js)，完整沿用 `633d270` 隔離驗證（`wave3-dance-ai.ts`）的時間不變門檻（`minHoldMs = 1500`、`maxGapMs = 400`、`maxWristSpeedPerSec = 0.22 span/s`、`maxAnchorDrift = 0.12 span`、`minVisibility = 0.3`、`minBodySpan = 0.08`），並新增跨次冷卻 `cooldownMs = 2500` 與同次手勢鎖定（`lockedGesture`，須回到自然姿勢或切換手勢才解除，避免長時間舉手在冷卻到期後重複觸發）；非有限時間戳與時鐘倒退亦無法繞過斷層或冷卻護欄；（2）相機生命週期與介面狀態抽至 [gesture-remote-ui.js](web/gesture-remote-ui.js)，採依賴注入便於以合成 mock 驗證隱私邊界：只在明確點擊 `enable()` 時以 `{ video: { facingMode: { ideal: 'user' }, width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 15 } }, audio: false }` 請求相機，並處理遲到授權串流（`sessionToken` + `AbortController` 立即 `track.stop()`）、`play()` 失敗回收、`ended`/`mute` 中斷自動釋放，以及零網路 API 上傳呼叫；（3）在 [index.html](web/index.html) 將 `#gesture-remote-panel` 置於 `#practice`（`data-deferred`）內，既貼近 `#loop` 與 `#practice-rate` 又不干擾預設 `body[data-comparison-only]` 雙片簡化流程，並於 [main.js](web/main.js) 的 `releaseCamera()`、`operation()`、`stop()` 與 `pagehide` 統一釋放，且同步更新 [web-assets.ts](scripts/web-assets.ts)、[types.d.ts](web/types.d.ts) 與 [style.css](web/style.css)；（4）誠實揭露未內建 33 點骨架模型：排除私自引入未經授權確認的外部 CDN 或多 MB 模型權重（會破壞零月費離線包與 `binaryAssetHashes`），也排除以像素區域動態偵測充當手勢辨識（易受燈光與甩手誤觸，破壞 `0/10` 誤觸基準），改以標準 `estimateLandmarks(video, timeMs, signal)` 介面等待後續本機骨架模型接入。合成單元測試置於 [gestureRemote.test.ts](tests/unit/gestureRemote.test.ts)（含 10 段動態舞蹈 0/10 誤觸、冷卻鎖定與遲到串流釋放）；2–3 公尺遠距離真機鏡頭、真實骨架模型推論與 Safari／iPhone 真機仍標記**未驗證**。
 
+**逐格微調（±1 frame）與一鍵匯出並排／疊影定格對照圖（PNG）（[#301](https://github.com/sunpochin/dance-stamp/issues/301)，2026-12-29）**：白話說，就像翻連環畫一樣，舞者現在可以按「−1 格／+1 格」或鍵盤 `,`、`.`、`Shift+←`、`Shift+→` 一次只往前或退後三十分之一秒，停在最想檢查的手腳角度；覺得這張對照最清楚時，按一下「匯出定格對照圖」，程式就會把當下的並排（含可調並排縮放位置）或半透明疊影畫面、鏡像與人物跟隨裁切畫成一張清楚的大圖，並在角落寫上時間點直接下載成 PNG，完全不會蓋掉原本的影片、VS 輸出或筆記。
+
+技術決策與取捨：（1）新增純輔助模組 [frame-snapshot.js](web/frame-snapshot.js) 並登錄於 [web-assets.ts](scripts/web-assets.ts) `webFiles`，讓建置、本機主機、離線 SW manifest 與下載包共用同一白名單；（2）逐格計算以 `DEFAULT_FRAME_RATE = 30`（`1/30s`）為預設，在 `stepFrameTime`／`stepFrameMs` 嚴格夾緊於 `[0, max]`，僅於距離整毫秒 `<= 1µs` 時收斂浮點殘差而不截斷雙精度，避免 `3 × 1/30` 變成 `1.099999` 漂移；同時在 [main.js](web/main.js) 以 `comparisonElapsedMs` 保留亞毫秒狀態，避免 `<input id="scrub" step="0.01">` 的原生滑桿步進把 `1/30s` 強制捨入成 `10ms`；（3）鍵盤快捷鍵經 `resolveFrameShortcut` 守門，僅處理 `,`、`.`、`Shift+ArrowLeft`、`Shift+ArrowRight`，遇輸入框／下拉選單／對話框開啟（避讓 [follow-ui.js](web/follow-ui.js) 人物選框 `Shift+方向鍵`）、`Ctrl/Meta/Alt` 或組合輸入一律放行，未修改的 `ArrowLeft`/`ArrowRight` 保留給原生滑桿 `0.01s` 微調；焦點位於 `#reference-seek` 或 `#self-seek` 時只微調該側來源，其他非時間軸滑桿（疊影／可調並排）不攔截；（4）PNG 合成直接複用 [comparison-renderer.js](web/comparison-renderer.js) 的 `drawSideBySide`、`drawOverlay` 與 `drawAdjustedSide`，於全新離屏 `1280×720` `{ alpha: false }` 畫布繪製並疊加不隨影片鏡像的等寬時間膠囊標籤（並排置於頂部 `48px` 黑帶右側以避開舞者及 `示範`/`我` 文字，疊影置頂置中），`exportSnapshotPng` 於 `finally` 立即歸零釋放離屏畫布並延遲 `1000ms` 撤銷臨時 Blob URL，檔名僅含模式與毫秒時間戳（不帶原片檔名）；（5）排除以 `setInterval` 或改動 `#scrub` `step`（會破壞既有 `0.01s` 方向鍵回歸）、重寫另一套繪圖函式、覆寫 `#canvas` 或同步呼叫 `revokeObjectURL`（恐致非同步下載中斷）、或引入付費 API／雲端處理／AI 評分。
+
+驗證與界線：新增 [frameSnapshot.test.ts](tests/unit/frameSnapshot.test.ts)（5 案／逐格邊界與 3× 無漂移、時間標籤／隱私檔名、快捷鍵避讓、並排／可調並排／疊影與跟隨裁切合成、PNG 下載延遲釋放與錯誤清理）。`check-harness.ts`（59 指紋）、`check-public.ts`（500 追蹤檔）、`typecheck`、`lint`（0 warnings / 0 errors，19 項既有 info）與 `build`（`dist/web` 版本 `1b72afc21d0282de`）均通過；`frameSnapshot.test.ts` + `comparisonRenderer.test.ts` 8/8（104 斷言）通過；完整 `bun run test:unit` 在本機多工作樹併發 CPU 負載下僅見既有高耗時案例觸發 5s 逾時（非邏輯失敗）：首輪無 `node_modules` 時 `storageCompletion.test.ts` 全過（554ms／1446ms）而缺二進位檔，補裝依賴後 789/792 通過，獨立重跑 `releasePackage.test.ts` 7/7 通過（`storageCompletion.test.ts` 10s 負載逾時，CI 仍須確認全綠）。真實瀏覽器實際觸發 PNG 下載耗時（目標 <100ms）、雙側影片解碼逐格手感、觸控與原生 Safari 皆標記「未驗證」。
+
 **自動爬坡加速練習模式（[#304](https://github.com/sunpochin/dance-stamp/issues/304)，2026-12-29）**：白話說，以前想從慢動作一路練到原速，每次跳完一段就得停下來伸手去改速度，感覺剛抓到節奏又被打斷。現在只要打開「自動爬坡加速」，設定「從多慢開始（例如 0.6×）」、「想練到多快（例如 1.0×）」、「每次加多少（例如 +0.1×）或總共跳幾輪」，再挑一段輪間喘氣時間（例如 4 拍提示音或 3 秒倒數），系統就會像陪練的老師一樣，一輪一輪幫你慢慢加速、在中間幫你數拍喘口氣，畫面清楚寫出「第 2/4 輪 · 0.75×」，想停或重跑也都只要按一下。沒勾選時，原本的單純 A–B 循環和手動變速完全不受影響。
 
 技術決策與取捨：（1）新增純狀態機模組 [tempo-ramp.js](web/tempo-ramp.js)（零 DOM／音訊相依；逾時防護使用 `setTimeout`／`AbortSignal`），統一處理設定驗證、速度階梯（以 `roundRate(start + i * step)` 直接計算並將尾輪夾在 `targetRate`，避免浮點累加漂移；指定輪數模式之內插與端點統一取三位小數確保單調不遞減且不超出 `[start, target]`；總輪數上限 32 輪防止極小增量拖垮介面）、輪間緩衝計算、`planRestBeatCues` 拍格相位對齊與 `unlockAudioForRest` 音訊解鎖逾時退回，以及 `idle / playing / resting / paused / completed / cancelled` 不可變狀態轉移；所有非法或過期事件皆保持原狀態（例如只在 `playing` 接受 `ROUND_ENDED`，防止 `tick` 與 `ended` 同時抵達造成連跳兩輪）；（2）輪間拍數倒數依「下一輪速度」放慢間隔（`60_000 / bpm / nextRate`），讓舞者提早抓到下一輪節奏，提示音直接重用 [beats.js](web/beats.js) 的監聽端 `scheduleCountIn`（不進入影片輸出音軌，亦不更動既有 `countInPlan` 錄影 4/8 拍與三速度契約）；啟動拍數模式時於 Start 點擊同步堆疊先觸發 `prepareAudio()`，若解鎖仍被瀏覽器掛起逾時則由 `unlockAudioForRest` 平滑退回畫面倒數並在晚到解鎖且仍閒置時掛起音訊；拍間暫停續數以 `planRestBeatCues` 對齊原拍格避免最後一拍縮短；若尚未保存 BPM 則清楚拒絕拍數模式而不亂猜預設 BPM；（3）在 [index.html](web/index.html)、[style.css](web/style.css)、[main.js](web/main.js) 與 [types.d.ts](web/types.d.ts) 接入練習區（預設收合、與單純 A–B 循環互斥、執行期間停用設定與 `#practice-rate` 並在停止／完成後還原手動速度；以 `practiceSeekTarget` 獨立追蹤程式回捲，避免暫停後晚到的 `seeking` 誤停爬坡；設定驗證失敗且未鎖定播放時同步清除 `rampState` 並重繪；輪間休息暫停不誤觸 `stopPractice()` 或提早 `audio.suspend()`；`#ramp-status` 僅在輪次或階段變更時寫入 `aria-live="polite"`，高頻倒數文字置於 `aria-live="off"` 並搭配原生 `<progress>` 呈現完成輪數）；（4）納入 [web-assets.ts](scripts/web-assets.ts) 白名單同步建置與離線快取，且不變更 `DATA_FORMAT.md` 備份格式或 `RECORD_COMPARE.md` 同步門檻。排除項目：把爬坡狀態混進 `#library` 持久化（增加 schema 遷移風險且屬於當次練習設定）、引入 AI 自動調速或評分（違反產品不變量）、未經授權即改寫 `beats.js` 既有驗證契約。單元測試補於 [tempoRamp.test.ts](tests/unit/tempoRamp.test.ts)；真實手機瀏覽器與拍點提示音聽感仍標記未驗證。
@@ -1864,3 +1870,28 @@ stateDiagram-v2
 - **架構深層要點**：
   1. **短交易原則**：分離二進位大型 Chunk 寫入與 JSON 中繼資料更新，杜絕長交易因事件延遲而遭瀏覽器強制 abort。
   2. **未完成狀態容錯（Crash Recovery State Machine）**：Chunk 寫入期間標記為 `staging`；遭遇非預期中斷時轉為 `failed` / `recoverable` 狀態，重開機時主動提示救援下載或安全清理，維持資料庫的 ACID 與冪等性。
+
+---
+
+## 57. 無頭瀏覽器舞者真實動線巡檢（#356）
+
+### 小朋友解說（ELI5）
+
+每次做好新功能，就像做好一座新遊樂場，我們先請一個機器人小朋友從大門走進去試玩一次：看看標題和按鈕有沒有乖乖出現、把兩支「假裝的測試影片」放進去、調慢速度、按一下左右鏡像、點一下播放和暫停，再換成小手機的螢幕寬度檢查按鈕有沒有跑到畫面外面。玩完後它會交出一張「遊樂場健檢單」，只記錄哪些地方正常、哪些壞掉或略過，**絕對不會替舞者打分數**，也**不會用到任何真實影片、相機或連上外網**。
+
+### 技術原理與取捨
+
+1. **重用既有工具與本機隔離**：
+   - `scripts/playtest-journey.ts`（指令 `bun run playtest:web`）直接重用 repo 既有的 `playwright-core`、`scripts/web-assets.ts`（`webPaths` 與 `webHeaders`）及 `Bun.serve` 的符號連結防護，只綁定 `127.0.0.1` 隨機空埠，不新增重量級依賴或付費服務。
+   - 瀏覽器 context 明確停用 Service Worker（`serviceWorkers: 'block'`）、清空權限並移除 `navigator.mediaDevices`，且透過 `context.route('**/*', ...)` 與 `context.routeWebSocket('**/*', ...)` 攔截非本機 HTTP／WebSocket 請求（僅放行同源 `http://127.0.0.1:<port>`、同源 `ws://127.0.0.1:<port>`、同源 `blob:`、`data:` 與 `about:`，網址解析失敗採 fail-closed 阻斷），確保巡檢全程零外傳、零觸碰真實相機。
+2. **兩階段視窗與合成媒體檢查**：
+   - 啟動前先以 `lstatSync` 拒絕符號連結的建置目錄或 `index.html`，於初始首頁與雙片就緒兩個階段分別檢查桌面（`1280x800`）與手機（`390x844`）兩個 viewport 的水平溢位（`scrollWidth <= clientWidth + 1`，容許 1px 子像素誤差）與關鍵控制項非零 `boundingBox`。
+   - 透過本機 `ffmpeg`（附 15 秒逾時保護）即時在記憶體產生 5 秒非對稱 `testsrc` 合成 MP4（不將影片寫入 Git）；先以設定 `preload = 'auto'` 的獨立 `<video>` 實測解碼（區分 `supported`、`unsupported` 與 `timeout`），缺 Chrome／Chromium、`ffmpeg`、確認不支援編解碼或獨立探測逾時時誠實標記 `skip` 並說明確切原因，應用內的載入回滾、逾時或播放失敗一律標記 `fail`。
+   - 互動驗證不只讀回表單值：切換速度須反映於 `#intersection` 摘要且狀態列無錯誤、逐一開啟雙側鏡像須各自讓並排 `#canvas` 左右半部像素實際翻轉、播放須確認 `#pause-comparison` 顯示與雙片時間皆前進，並於 5 秒片尾前主動點擊暫停恢復 idle。
+   - 同時收集 `pageerror`、`console.error` 與被阻斷的外部請求次數，三者任一非零皆判定為 `fail`；若瀏覽器啟動或頁面操作中途擲錯，仍輸出結構化 `fail` 報告至 stdout／指定輸出檔（寫檔前檢查 repo 內父目錄非符號連結，並以 `O_NOFOLLOW` 與 `fstatSync` 拒絕符號連結與硬連結覆寫）。
+3. **匿名性與純函式設計**：
+   - 判定與報告邏輯抽離為 `evaluatePlaytestChecks`、`formatPlaytestMarkdown`、`sanitizePlaytestDetail`、`isAllowedLocalRequest` 與 `isAllowedLocalWebSocket` 等純函式，由 `tests/unit/playtestJourney.test.ts` 快速驗證 `pass`／`fail`／`skip` 與匿名性保證（輸出前遮蔽路徑、網址、信箱、電話與舞者評分字眼，且固定 `dancerScoring: false`）。
+4. **維持預設檢查快速、退出碼與誠實邊界**：
+   - **取捨**：不將無頭瀏覽器完整巡檢塞進預設 `bun run check`，保留 `bun run check` 的快速回饋；只有需要驗證瀏覽器互動時按需執行 `bun run playtest:web`（或先 `bun run build`）。
+   - **退出碼約定**：`overallStatus === 'fail'` 回傳 exit code `1`；`pass` 與 `skip` 皆回傳 `0`，自動化呼叫端須檢查 JSON 的 `overallStatus` 欄位，不可只憑退出碼區分通過與略過。
+   - **邊界聲明**：自動化無頭巡檢能抓到版面溢位、零寬高控制項與執行期例外，但**不等同真機觸控手感、聽感同步或實機相機錄影／匯出驗收**（見 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）。

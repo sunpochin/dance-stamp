@@ -11,6 +11,7 @@ import { createTempoRampState, transitionTempoRamp, validateTempoRampConfig, bui
 import { createRecallState, setRecallMode, resetRecallLoop, advanceRecallLoop, setRecallPeek, toggleRecallPeek, evaluateRecallMask } from './recall-mask.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, readPartyGoal, writePartyGoal, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
+import { DEFAULT_FRAME_RATE, exportSnapshotPng, formatTimecode, frameIndexFromSeconds, hasAdjustedSideOffset, resolveFrameShortcut, stepFrameMs, stepFrameTime } from './frame-snapshot.js';
 import { frameCrop } from './follow.js';
 import { alignDetectedOverlay, formatAutoAlignFailure, overlayAlignmentToSliderValues } from './overlay-align.js';
 import { detectOverlayPeople } from './overlay-align-ui.js';
@@ -116,6 +117,7 @@ const sourceTimelines = [
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
 let operationTrigger, operationFocus, comparisonPlayback, exportingVs = false, operationMachine = createOperationMachine();
+let comparisonElapsedMs = 0, snapshotBusy = false;
 /** @type {{ takeId: string, previousOffsetMs: number, appliedOffsetMs: number } | null} */
 let lastAutoSyncUndo = null;
 /** @type {{ file: File, revision: number } | null} */
@@ -375,6 +377,38 @@ function updateControls() {
   // storageCompletion 測試會單獨抽出本函式進 VM 執行，未載入模組底部初始化，須先判斷 dashboard 是否存在。
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
 }
+function currentComparisonDurationMs() {
+  try { return comparison(recipe()).durationMs; } catch { return 0; }
+}
+function activeComparisonElapsedMs(durationMs) {
+  const sliderMs = Number($('scrub').value) * 1000;
+  // range 的 step=0.01 會把 1/30 秒捨入到 ±5ms；只有差距達半格以上才視為外部直接改寫滑桿。
+  const baseMs = Math.abs(sliderMs - comparisonElapsedMs) >= 10 ? sliderMs : comparisonElapsedMs;
+  return Math.max(0, Math.min(durationMs, baseMs));
+}
+function syncFrameReadout(elapsedMs) {
+  const safeMs = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0);
+  $('frame-readout').textContent = `${(safeMs / 1000).toFixed(3)} 秒 · 第 ${frameIndexFromSeconds(safeMs / 1000)} 格`;
+}
+function resetComparisonScrub() {
+  // 換片或切換練習段時重設共同時間軸與高精度微秒快取，避免殘留上一段的定位時間。
+  comparisonElapsedMs = 0;
+  $('scrub').value = '0';
+  syncFrameReadout(0);
+}
+function updateFrameControls(available, previewing) {
+  const maxMs = available ? currentComparisonDurationMs() : 0;
+  const clampedMs = Math.max(0, Math.min(maxMs, available ? activeComparisonElapsedMs(maxMs) : 0));
+  if (available) comparisonElapsedMs = clampedMs;
+  const coverageBlocked = $('export').disabled;
+  const stepDisabled = !available || coverageBlocked || !!active || storageUnconfirmed();
+  $('frame-prev').disabled = stepDisabled || clampedMs <= 0;
+  $('frame-next').disabled = stepDisabled || clampedMs >= maxMs;
+  // 預覽播放中仍允許一鍵截取目前畫面；人物跟隨未涵蓋、匯出影片或儲存未確認時一律鎖住。
+  const snapshotDisabled = !available || coverageBlocked || storageUnconfirmed() || snapshotBusy || (!!active && !previewing);
+  for (const id of /** @type {const} */ (['snapshot-export', 'side-snapshot', 'overlay-snapshot'])) $(id).disabled = snapshotDisabled;
+  syncFrameReadout(clampedMs);
+}
 function updateOverlayControls() {
   let available = !!referenceDurationMs && !!selfDurationMs && !!activeTakeId && !pendingTakeId && !pendingLinkId;
   try { if (available) recipe(); } catch { available = false; }
@@ -408,6 +442,7 @@ function updateOverlayControls() {
   $('export-controls').disabled = !available || !!active || storageUnconfirmed();
   $('audio-monitor-controls').disabled = !available || storageUnconfirmed() || (!!active && !comparisonPlayback);
   updateAudioMonitorUI();
+  updateFrameControls(available, previewing);
   if (available && !active) { const value = recipe(); drawOverlay(value); drawAdjustedSide(value); }
   updateContactSheetControls(available);
 }
@@ -537,7 +572,12 @@ function locateSource(entry, seconds) {
 }
 for (const entry of sourceTimelines) {
   entry.slider.addEventListener('input', () => locateSource(entry, Number(entry.slider.value)));
-  for (const button of entry.buttons.querySelectorAll('button')) button.addEventListener('click', () => locateSource(entry, entry.video.currentTime + Number(button.dataset.seek)));
+  for (const button of entry.buttons.querySelectorAll('button')) button.addEventListener('click', () => {
+    const target = button.dataset.frameStep
+      ? stepFrameTime(entry.video.currentTime, Number(button.dataset.frameStep), entry.duration() / 1000, DEFAULT_FRAME_RATE)
+      : entry.video.currentTime + Number(button.dataset.seek);
+    locateSource(entry, target);
+  });
   for (const name of ['timeupdate', 'seeked']) entry.video.addEventListener(name, updateSourceTimelines);
 }
 async function operation(task) {
@@ -747,8 +787,10 @@ async function align(value, elapsedMs, signal, waitForFrame = false) {
   // 慢速音高處理曾讓成檔聲音早於畫面；預覽與輸出共用自然變調，結束後才恢復練習音高。
   if ('preservesPitch' in reference) reference.preservesPitch = false;
   const target = positions(value, elapsedMs);
+  comparisonElapsedMs = elapsedMs;
   await Promise.all([seek(reference, target.referenceMs / 1000, signal, waitForFrame), seek(self, target.selfMs / 1000, signal, waitForFrame)]);
   draw(value);
+  syncFrameReadout(elapsedMs);
 }
 async function timeline(value, signal, exporting, captureFrame = () => {}, startOutput = () => {}, outputAudioTime = () => NaN, render = () => draw(value, !exporting)) {
   const { durationMs } = comparison(value);
@@ -818,8 +860,10 @@ async function timeline(value, signal, exporting, captureFrame = () => {}, start
       self.playbackRate = Math.max(0.95, Math.min(1.05, 1 - driftMs / 2000));
       if (exporting && Math.abs(driftMs) > 250 && now - began > 500) return finish(new Error('兩側偏移超過 250ms，請重新校正／降低負載。'));
       try { paint(now); } catch (error) { return finish(error); }
+      comparisonElapsedMs = Math.max(0, Math.min(durationMs, elapsedMs));
       $('progress').value = Math.max(0, elapsedMs / durationMs);
       $('scrub').value = String(Math.max(0, elapsedMs / 1000));
+      syncFrameReadout(comparisonElapsedMs);
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -911,7 +955,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   }
   // 選片先給完整範圍，避免每次練整支影片都要手動解除 15 秒預設。
   $('start').value = '0'; $('end').value = String(selected.duration / 1000);
-  $('offset').value = '0'; $('rate').value = '1';
+  $('offset').value = '0'; $('rate').value = '1'; resetComparisonScrub();
   selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; clearAutoSyncUndo(true);
   if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔仍保留，新片請重新對齊及匯出。';
   self.pause(); self.removeAttribute('src'); self.load();
@@ -942,7 +986,7 @@ $('self-file').addEventListener('change', () => operation(async signal => {
   selfDurationMs = selected.duration; takeBlob = selected.file; self.muted = true;
   existingMode = true; download('take-download', takeBlob, 'dance-self');
   if (pendingTakeId) { $('confirm-take').hidden = false; status('請播放預覽自拍原片，再確認連結到待恢復的 take。'); return; }
-  activeTakeId = savedTake.id; $('rate').value = '1'; $('offset').value = '0'; clearAutoSyncUndo(true);
+  activeTakeId = savedTake.id; $('rate').value = '1'; $('offset').value = '0'; resetComparisonScrub(); clearAutoSyncUndo(true);
   sessionMedia.set(savedTake.cameraAssetId, selected.file);
   status(comparisonOnly ? '兩片已載入。設定同一個動作的起點，再一起預覽或輸出 VS。原片不會自動上傳。' : '兩片已載入，原片只在本次開啟。各自選起點，或直接共同預覽；需要重開自動取回時再保存副本。'); updateIntersection(); draw(recipe());
 }));
@@ -956,7 +1000,7 @@ $('new-take').addEventListener('click', () => operation(async () => {
   if (takeBlob && !confirm('請先下載目前自拍與 VS。準備新一段後，已保存的舊 take 仍會保留，確定繼續？')) { releaseCamera(); status('已取消準備下一段，原自拍仍保留。'); return; }
   releaseCamera(); self.pause(); self.removeAttribute('src'); self.load();
   const old = urls.get('self'); if (old) { URL.revokeObjectURL(old); urls.delete('self'); }
-  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0'; clearAutoSyncUndo(true);
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0'; resetComparisonScrub(); clearAutoSyncUndo(true);
   $('intersection').textContent = '請設定新片段與速度，再開啟相機。'; status('已準備下一段；原有錄影與筆記仍保留。');
 }));
 $('camera').addEventListener('click', () => operation(async signal => {
@@ -1256,7 +1300,7 @@ $('capture').addEventListener('click', () => operation(async signal => {
             });
             download('take-download', blob, 'dance-self');
             // 新原片解碼成功才切換關聯；倒數取消或壞檔不能把舊畫面綁到新 take。
-            takeBlob = blob; selfDurationMs = durationMs; activeTakeId = take.id; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0';
+            takeBlob = blob; selfDurationMs = durationMs; activeTakeId = take.id; pendingTakeId = null; $('confirm-take').hidden = true; $('offset').value = '0'; resetComparisonScrub();
             await chunkQueue;
             info.interrupted ||= signal.aborted || !!chunkError;
             const captureTiming = info.recorderRequestedMs === undefined ? undefined : { recorderRequestedMs: info.recorderRequestedMs, ...Object.fromEntries(['recorderStartedMs', 'referencePlayResolvedMs', 'referenceAtPlayMs'].filter(key => info[key] !== undefined).map(key => [key, info[key]])) };
@@ -1288,6 +1332,7 @@ function updateIntersection() {
     const value = recipe(), range = comparison(value);
     following.assertCoverage();
     $('scrub').max = String(range.durationMs / 1000); $('scrub').value = String(Math.min(Number($('scrub').value), range.durationMs / 1000));
+    comparisonElapsedMs = Math.min(comparisonElapsedMs, range.durationMs);
     $('intersection').textContent = `共同長度 ${(range.durationMs / 1000).toFixed(2)} 秒；老師 ${((value.startMs + value.rate * range.lowerMs) / 1000).toFixed(3)} 秒／我 ${((range.lowerMs + value.offsetMs) / 1000).toFixed(3)} 秒起跳，示範 ${value.rate}×。${range.durationMs < (value.endMs - value.startMs) / value.rate ? '片尾不足，只輸出兩片都有畫面的區間。' : ''}`;
     $('export').disabled = false;
     if (outputBlob) $('output-status').textContent = outputRecipe === recipeSignature(value) ? `這支${$('export-layout').value === 'overlay' ? '疊影' : '左右並排'}影片對應目前的比較設定。` : '這是先前設定的 VS，原檔仍保留；若要目前設定的畫面，請重新匯出。';
@@ -1488,7 +1533,133 @@ $('contact-sheet-export').addEventListener('click', () => operation(async signal
   $('contact-sheet-status').textContent = detail;
   status(`8 拍分解動作小抄卡已產生。${detail}`);
 }));
-$('scrub').addEventListener('change', () => operation(async signal => { await align(recipe(), Number($('scrub').value) * 1000, signal); status('已定位兩側畫面。'); }));
+$('scrub').addEventListener('input', () => {
+  comparisonElapsedMs = Number($('scrub').value) * 1000;
+  syncFrameReadout(comparisonElapsedMs);
+});
+$('scrub').addEventListener('change', () => operation(async signal => {
+  const targetMs = Number($('scrub').value) * 1000;
+  comparisonElapsedMs = targetMs;
+  await align(recipe(), targetMs, signal);
+  status('已定位兩側畫面。');
+}));
+function stepComparisonFrame(direction) {
+  if (active || storageUnconfirmed() || $('compare').disabled) return;
+  return operation(async signal => {
+    const value = recipe(), durationMs = comparison(value).durationMs;
+    const currentMs = activeComparisonElapsedMs(durationMs);
+    const nextMs = stepFrameMs(currentMs, direction, durationMs, DEFAULT_FRAME_RATE);
+    if (nextMs === currentMs) {
+      status(`已位於合法${direction < 0 ? '起點' : '終點'}（${formatTimecode(currentMs)}）。`);
+      return;
+    }
+    comparisonElapsedMs = nextMs;
+    $('scrub').value = String(nextMs / 1000);
+    await align(value, nextMs, signal);
+    status(`已定位至 ${formatTimecode(nextMs)}（第 ${frameIndexFromSeconds(nextMs / 1000)} 格／${DEFAULT_FRAME_RATE}fps）。`);
+  });
+}
+/** @param {'side-by-side' | 'overlay'} mode @param {AbortSignal} [signal] */
+async function performSnapshotExport(mode, signal) {
+  const value = recipe(), range = comparison(value);
+  following.assertCoverage();
+  const first = positions(value, 0);
+  // 播放中同時取樣老師與自拍當下實際秒數，避免追幀漂移時把理論映射時間錯標到自拍上；閒置時先等既有跳轉完成再對齊。
+  const capturedReferenceTime = comparisonPlayback ? reference.currentTime : 0;
+  const capturedSelfTime = comparisonPlayback ? self.currentTime : 0;
+  const elapsedMs = comparisonPlayback
+    ? Math.max(0, Math.min(range.durationMs, (capturedReferenceTime * 1000 - first.referenceMs) / value.rate))
+    : activeComparisonElapsedMs(range.durationMs);
+  if (!comparisonPlayback && signal) {
+    // 原生跳轉進行中時 currentTime 可能已回報目標值，align() 內的 seek() 會提早返回；先等兩側既有 seeked 完成再對齊。
+    await Promise.all([
+      reference.seeking ? mediaAction(reference, 'seeked', () => {}, signal) : Promise.resolve(),
+      self.seeking ? mediaAction(self, 'seeked', () => {}, signal) : Promise.resolve(),
+    ]);
+    abortIfNeeded(signal);
+    await align(value, elapsedMs, signal);
+    abortIfNeeded(signal);
+  }
+  const { referenceMs, selfMs } = comparisonPlayback
+    ? { referenceMs: Math.round(capturedReferenceTime * 1000), selfMs: Math.round(capturedSelfTime * 1000) }
+    : positions(value, elapsedMs);
+  const presentation = mode === 'overlay' ? overlayPresentation() : undefined;
+  const adjustedSideValues = mode === 'side-by-side'
+    ? adjustedSideFields.map(([input]) => Number($(input).value) / 100)
+    : undefined;
+  const result = await exportSnapshotPng({
+    sources: comparisonSources(),
+    value,
+    mode,
+    presentation,
+    adjustedSideValues,
+    // 定格圖須與預覽畫面所見即所得，同步帶入目前啟用的局部放大鏡視角。
+    loupe: currentLoupe(),
+    elapsedMs,
+    referenceMs,
+    selfMs,
+  });
+  const modeName = mode === 'overlay' ? '疊影' : hasAdjustedSideOffset(adjustedSideValues) ? '可調並排' : '並排';
+  status(`已下載${modeName}定格對照圖（${formatTimecode(elapsedMs)} · ${Math.round(result.elapsedMs)} ms）；原片、影片輸出與筆記皆未變動。`);
+}
+/** @param {'side-by-side' | 'overlay'} mode */
+async function captureSnapshot(mode) {
+  if (snapshotBusy || storageUnconfirmed() || $('export').disabled || (active && !comparisonPlayback)) return;
+  if (!comparisonPlayback) {
+    snapshotBusy = true;
+    updateOverlayControls();
+    try {
+      await operation(async signal => { await performSnapshotExport(mode, signal); });
+    } finally {
+      snapshotBusy = false;
+      updateOverlayControls();
+    }
+    return;
+  }
+  snapshotBusy = true;
+  updateOverlayControls();
+  try {
+    await performSnapshotExport(mode);
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    status(`定格圖匯出失敗：${error.message}`);
+  } finally {
+    snapshotBusy = false;
+    updateOverlayControls();
+  }
+}
+$('frame-prev').addEventListener('click', () => { stepComparisonFrame(-1); });
+$('frame-next').addEventListener('click', () => { stepComparisonFrame(1); });
+$('snapshot-export').addEventListener('click', () => { captureSnapshot($('export-layout').value === 'overlay' ? 'overlay' : 'side-by-side'); });
+$('side-snapshot').addEventListener('click', () => { captureSnapshot('side-by-side'); });
+$('overlay-snapshot').addEventListener('click', () => { captureSnapshot('overlay'); });
+window.addEventListener('keydown', event => {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  const targetType = target instanceof HTMLInputElement ? target.type : undefined;
+  const mediaBusy = !!active || storageUnconfirmed() || !!camera || looping || practiceStarting || !!practiceSeek || !reference.paused || !self.paused || !output.paused || following.playing() || $('compare').getAttribute('aria-busy') === 'true';
+  const comparisonReady = !$('compare').disabled && !$('export').disabled && currentComparisonDurationMs() > 0 && !mediaBusy;
+  const action = resolveFrameShortcut(event, {
+    dialogOpen: !!document.querySelector('dialog[open]'),
+    comparisonEnabled: comparisonReady,
+    referenceEnabled: !$('reference-seek').disabled && !mediaBusy,
+    selfEnabled: !$('self-seek').disabled && !mediaBusy,
+    targetTag: target?.tagName,
+    targetType,
+    targetEditable: target?.isContentEditable,
+    targetId: target?.id,
+  });
+  if (!action) return;
+  event.preventDefault();
+  if (action.scope === 'comparison') {
+    stepComparisonFrame(action.direction);
+    return;
+  }
+  const entry = sourceTimelines.find(item => item.video === (action.scope === 'reference' ? reference : self));
+  if (!entry) return;
+  const nextTime = stepFrameTime(entry.video.currentTime, action.direction, entry.duration() / 1000, DEFAULT_FRAME_RATE);
+  locateSource(entry, nextTime);
+  status(`${action.scope === 'reference' ? '老師' : '我的'}影片已微調至 ${nextTime.toFixed(3)} 秒（${action.direction > 0 ? '+1' : '−1'} 格／${DEFAULT_FRAME_RATE}fps）。`);
+});
 // 兩區各有清楚入口，但共用操作鎖與時間映射，不能同時啟動兩套音訊或播放迴圈。
 for (const [id, label] of /** @type {const} */ ([['play', '左右比較'], ['overlay-play', '疊影比較']])) $(id).addEventListener('click', () => {
   if (active && comparisonPlayback === id) { stop(); return; }
@@ -1496,13 +1667,14 @@ for (const [id, label] of /** @type {const} */ ([['play', '左右比較'], ['ove
     following.assertCoverage();
     const value = recipe(), durationMs = comparison(value).durationMs;
     // 沿用共同時間線續播；片尾才回頭，暫停不重設起點或另建播放器。
-    const startMs = Number($('scrub').value) * 1000;
+    const startMs = activeComparisonElapsedMs(durationMs);
     await saveCurrentRecipe(value, signal); await prepareAudio(); await align(value, startMs >= durationMs - 20 ? 0 : startMs, signal);
     comparisonPlayback = id; $('pause-comparison').hidden = false; updateOverlayControls();
     status(`共同預覽中：${label}；再按同一按鈕可暫停，之後從原位置繼續。`);
     diagnostics.preview = await timeline(value, signal, false);
     // 最後一幀可能略早於片尾；完成後明確標到終點，下次按播放才會從頭開始。
-    $('scrub').value = String(durationMs / 1000); status('預覽結束，可調整對齊或輸出。');
+    comparisonElapsedMs = durationMs;
+    $('scrub').value = String(durationMs / 1000); syncFrameReadout(durationMs); status('預覽結束，可調整對齊或輸出。');
   });
 });
 $('export').addEventListener('click', () => operation(async signal => {
@@ -1915,7 +2087,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   }
   if ((activeTakeId && !state.data.takes.some(t => t.id === activeTakeId)) || (pendingTakeId && !state.data.takes.some(t => t.id === pendingTakeId))) {
     clearDeletedPlayer('self', ['self', 'take-download']); $('take-download').hidden = true;
-    activeTakeId = null; pendingTakeId = null; takeBlob = null; selfDurationMs = 0; $('confirm-take').hidden = true;
+    activeTakeId = null; pendingTakeId = null; takeBlob = null; selfDurationMs = 0; $('confirm-take').hidden = true; resetComparisonScrub();
   }
   if (outputAssetId && !state.data.assets.some(a => a.id === outputAssetId)) {
     clearDeletedPlayer('output', ['output-download']); $('output-download').hidden = true; output.hidden = true;
@@ -2164,7 +2336,7 @@ async function openTakeUnlocked(take, signal) {
       existingMode = true;
       $('start').value = String(take.referenceStartMs / 1000); $('end').value = String(take.referenceEndMs / 1000); $('rate').value = String(take.rate);
       $('offset').value = String(row.offsetMs / 1000); $('reference-mirror').checked = row.referenceMirror; $('self-mirror').checked = row.selfMirror;
-      selfDurationMs = 0; activeTakeId = null; takeBlob = null;
+      selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub();
       self.removeAttribute('src'); self.load();
       pendingTakeId = take.id;
       status('自拍原片缺少或暫存片段不完整；原有筆記與錄影片段都保留。請用右邊「選擇練習影片」載入另存原片，預覽後確認連結。'); return;
@@ -2183,7 +2355,7 @@ async function openTakeUnlocked(take, signal) {
   });
   // 原片讀回成功才一起切換配方與下載；壞檔或取消不得把另一段設定寫進舊 take。
   download('take-download', blob, 'dance-self'); existingMode = true;
-  selfDurationMs = durationMs; takeBlob = blob; activeTakeId = take.id;
+  selfDurationMs = durationMs; takeBlob = blob; activeTakeId = take.id; resetComparisonScrub();
   pendingTakeId = null; $('confirm-take').hidden = true;
   $('start').value = String(take.referenceStartMs / 1000); $('end').value = String(take.referenceEndMs / 1000); $('rate').value = String(take.rate);
   $('offset').value = String(row.offsetMs / 1000); $('reference-mirror').checked = row.referenceMirror; $('self-mirror').checked = row.selfMirror;
@@ -2208,7 +2380,7 @@ $('confirm-take').addEventListener('click', () => operation(async signal => {
 async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
-  releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; clearAutoSyncUndo(true);
+  releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
   $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
@@ -3545,8 +3717,8 @@ reference.addEventListener('ended', async () => {
 function changeComparison(change) {
   if (storageUnconfirmed()) { showStorageRecovery(); return; }
   if (active || pendingTakeId) return;
-  // 按鈕程式化改值不會觸發 DOM change 事件，這裡一併清除過期的自動對齊摘要。
-  change(); $('scrub').value = '0'; $('overlay-auto-align-status').textContent = ''; updateIntersection();
+  // 按鈕程式化改值不會觸發 DOM change 事件，這裡一併清除過期的自動對齊摘要，並同步重設逐格時間快取與讀數。
+  change(); resetComparisonScrub(); $('overlay-auto-align-status').textContent = ''; updateIntersection();
   if (!activeTakeId) return;
   let value;
   try { value = recipe(); } catch { return; }
@@ -3798,7 +3970,7 @@ function renderDemoMarkers() {
       if (marker.endMs !== undefined) {
         $('start').value = String(marker.startMs / 1000);
         $('end').value = String(Math.min(marker.endMs, referenceDurationMs) / 1000);
-        $('scrub').value = '0';
+        resetComparisonScrub();
         await saveCurrentRecipe(recipe(), signal);
         await align(recipe(), 0, signal);
         updateIntersection();
@@ -3854,6 +4026,7 @@ async function exitDemoMode(message) {
   outputAssetId = null;
   outputRecipe = undefined;
   overlaySources = '';
+  resetComparisonScrub();
   $('confirm-link').hidden = true;
   $('confirm-take').hidden = true;
   $('video-title').value = '';
@@ -3996,7 +4169,7 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
   $('end').value = String(refDuration / 1000);
   $('offset').value = '0';
   $('rate').value = '1';
-  $('scrub').value = '0';
+  resetComparisonScrub();
   $('reference-mirror').checked = false;
   $('self-mirror').checked = false;
   $('reference-selection').textContent = '內建示範（幾何舞者）';
