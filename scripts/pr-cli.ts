@@ -20,19 +20,19 @@ function detectRepoSlug(): string {
 const argv = Bun.argv.slice(2)
 const command = argv[0]
 if (!command) {
-  console.error('usage: bun --no-env-file scripts/pr-cli.ts <status|threads|merge|gate|review-post> [args...]')
+  console.error('usage: bun --no-env-file scripts/pr-cli.ts <status|threads|gate|check|audit-history> [args...]')
   process.exit(2)
 }
 
 const forwardArgs = [...argv]
 const hasRepo = forwardArgs.includes('--repo')
 const hasConfig = forwardArgs.includes('--config')
-const isThreadMutation = command === 'threads' && forwardArgs.some(arg => ['--resolve', '--reply-ids', '--reply', '--body-file'].includes(arg))
 
 if (!hasRepo && command !== 'check') {
   forwardArgs.push('--repo', detectRepoSlug())
 }
-if (!hasConfig && command !== 'review-post' && !isThreadMutation) {
+// ReviewLatch v1 為嚴格唯讀 CLI，移除舊版寫入指令的 config 例外。
+if (!hasConfig) {
   forwardArgs.push('--config', configPath)
 }
 

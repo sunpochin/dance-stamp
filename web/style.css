@@ -76,6 +76,12 @@ nav a { color: #c5ced0; padding: 10px 4px; min-height: 46px; }
 .overlay-layout, .adjusted-side-fields { grid-template-columns: 1fr; }
 /* 窄版先顯示調整滑桿，再顯示預覽，避免使用者得越過整張影片才找得到控制。 */
 @media (max-width: 800px) { .overlay-workspace, .adjusted-side-workspace { grid-template-columns: 1fr; } #overlay-layout, #adjusted-side-layout, .overlay-preview, .adjusted-side-preview { grid-column: 1; grid-row: auto; } .overlay-preview, .adjusted-side-preview { position: static; } }
+/* 局部放大鏡預設緊湊排成一區，選中預設按鈕時用明確對比框提示當前身體部位；沿用 .settings 的 minmax(min(100%, 11rem), 1fr) 避免 320px/200% 放大溢出。 */
+.loupe-controls { margin: 12px 0; }
+#loupe-controls button { max-width: 100%; }
+.loupe-presets button[aria-pressed="true"] { border-color: #70ba9c; background: #11251e; color: #b9f2c8; }
+.loupe-controls .check-label { flex-direction: row; align-items: center; min-width: 0; max-width: 100%; }
+.loupe-controls .check-label input { flex-shrink: 0; }
 
 
 
@@ -108,7 +114,7 @@ body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not
 body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden]) { display: inline-flex !important; }
 /* 先只選片；沿用已提交來源的摘要標記，兩片就緒才顯示起點、比較與輸出，不另存 UI 狀態。 */
 /* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 fieldset／actions 的版面規則。 */
-body[data-comparison-only]:not(:has(#self-selection[data-source])) :is(.source-timeline, #compare, section[aria-labelledby="side-title"], section[aria-labelledby="overlay-title"], .video-card > .actions, #self-start) { display: none !important; }
+body[data-comparison-only]:not(:has(#self-selection[data-source])) :is(.source-timeline, #compare, #audio-monitor-section, section[aria-labelledby="side-title"], section[aria-labelledby="overlay-title"], .video-card > .actions, #self-start) { display: none !important; }
 /* 缺片時也可能保存未確認；救援下載區不可被「兩片尚未就緒」一併隱藏。 */
 /* biome-ignore lint/complexity/noImportantStyles: 只有正常選片階段收起輸出，救援時原片與已成檔連結必須可讀。 */
 body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recovery:not([hidden]))) #save-result { display: none !important; }
@@ -116,5 +122,78 @@ body[data-comparison-only]:not(:has(#self-selection[data-source], #storage-recov
 /* 長片會先被比較護欄拒絕；左片就緒就必須能縮短，不能等右片成功才提供解法。 */
 /* biome-ignore lint/complexity/noImportantStyles: 片段入口獨立於雙片完成階段，仍須覆蓋 fieldset 的版面規則。 */
 body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment-settings { display: none !important; }
+/* 盲練遮罩只覆蓋示範影像區，保留原音訊與底部原生播放列；不閃爍，減少動態偏好下停用轉場。 */
+.reference-stage { position: relative; margin: 10px 0; }
+.video-card .reference-stage video { margin: 0; display: block; }
+/* 讓容器全螢幕而非單一 video 全螢幕，盲練布幕才能一起放大覆蓋畫面。 */
+.reference-stage:fullscreen { width: 100vw; height: 100vh; margin: 0; background: #000; display: flex; align-items: center; justify-content: center; }
+.reference-stage:fullscreen video { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+.recall-fs-bar { display: none; }
+.reference-stage:fullscreen .recall-fs-bar { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 8px; }
+.practice-stage { position: relative; margin: 14px 0; }
+.practice-stage #practice-canvas { margin: 0; display: block; }
+.recall-curtain { position: absolute; inset: 0; z-index: 1; display: flex; }
+.recall-curtain-video { inset: 0 0 48px; }
+.recall-curtain-button { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 10px 12px; overflow: hidden; border: 2px solid #b9f2c8; border-radius: 8px; background: #141c20; color: #f4f2ee; text-align: center; }
+.recall-curtain-video .recall-curtain-button { border-radius: 8px 8px 0 0; }
+.recall-cue { font-size: clamp(2.1rem, 7vw, 3.6rem); font-weight: 700; line-height: 1.1; color: #b9f2c8; font-variant-numeric: tabular-nums; }
+.recall-curtain-video .recall-cue { font-size: clamp(1.6rem, 5vw, 2.8rem); }
+.recall-sub { font-size: 1rem; color: #f4f2ee; }
+.recall-hint { font-size: .84rem; color: #b6c1c5; }
+.recall-controls { margin: 14px 0; padding: 12px; border: 1px solid #455258; border-radius: 8px; background: #1b272c; }
+.recall-modes button[aria-pressed="true"] { background: #b9f2c8; color: #11251b; border-color: #b9f2c8; font-weight: 650; }
+@media (prefers-reduced-motion: reduce) {
+  .recall-curtain, .recall-curtain-button { transition: none; animation: none; }
+}
+/* 僅老師模式只需示範影片即可匯出 8 拍小抄卡；未載入示範時維持初始簡潔畫面。 */
+/* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 section 的版面規則。 */
+body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact-sheet-section { display: none !important; }
+.contact-sheet-preview { display: block; width: 100%; max-width: 720px; height: auto; margin-top: 12px; border: 1px solid #455258; border-radius: 8px; background: #090c0e; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 差異熱點清單直接貼在共同時間線下方，讓點擊跳轉與重看維持同一操作距離。 */
+.diff-hotspots { margin: 16px 0 0; padding: 14px; border: 1px solid #455258; border-radius: 8px; background: #1b272c; }
+.diff-hotspots h3 { margin: 0 0 6px; font-size: .98rem; color: #b9f2c8; }
+.hotspot-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.hotspot-item { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; text-align: left; }
+.hotspot-item[aria-current="true"] { border-color: #b9f2c8; background: #1a3529; }
+.hotspot-time { color: #b9f2c8; font-weight: 650; font-variant-numeric: tabular-nums; }
+.hotspot-kind { font-size: .8rem; padding: 2px 8px; border: 1px solid #718087; border-radius: 999px; color: #e8f2ed; }
+.hotspot-summary { color: #f4f2ee; flex: 1 1 12rem; }
+/* 可折疊的本機練舞儀表板；折疊時只佔一列，展開時自適應窄螢幕與 320px 寬度。 */
+.practice-dashboard { border: 1px solid #455258; border-radius: 12px; padding: 8px 16px; background: #182328; }
+#practice-dashboard > summary { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; font-weight: 650; color: #b9f2c8; }
+.dashboard-chip { font-size: .85rem; font-weight: 500; color: #d8e5e0; background: #253238; border: 1px solid #455258; border-radius: 999px; padding: 2px 10px; font-variant-numeric: tabular-nums; }
+.dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 14px; margin: 12px 0; }
+.dashboard-card { margin: 0; padding: 14px; background: #141c20; border-color: #455258; }
+.dashboard-card h2 { margin: 0 0 8px; color: #b9f2c8; font-weight: 650; }
+.dashboard-countdown { font-size: 1.25rem; font-weight: 700; color: #f4f2ee; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.dashboard-list { margin: 8px 0; padding-left: 20px; }
+#practice-dashboard .dashboard-list li { margin: 4px 0; overflow-wrap: anywhere; }
+.dashboard-move-targets { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; }
+.dashboard-move-option { margin: 0; gap: 8px; }
+/* 30 天熱度格在窄螢幕自動折行，格內保留日號與次數文字，不單靠顏色傳達狀態。 */
+.dashboard-heatmap { list-style: none; padding: 0; margin: 10px 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(2.5rem, 1fr)); gap: 6px; }
+.dashboard-day { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 2.75rem; border-radius: 6px; border: 1px solid #455258; background: #1b272c; font-variant-numeric: tabular-nums; }
+.dashboard-day-num { font-size: .68rem; color: #b6c1c5; line-height: 1.1; }
+.dashboard-day-count { font-size: .82rem; font-weight: 650; color: #f4f2ee; line-height: 1.2; }
+.dashboard-day[data-level="1"], .dashboard-swatch[data-level="1"] { background: #264838; border-color: #528c70; }
+/* level 2 調深背景並改亮日號文字，讓日號與次數對比度達 WCAG 1.4.3 AA（6.10:1）。 */
+.dashboard-day[data-level="2"], .dashboard-swatch[data-level="2"] { background: #2f6549; border-color: #70ba9c; }
+.dashboard-day[data-level="2"] .dashboard-day-num { color: #f4f2ee; }
+.dashboard-day[data-level="3"], .dashboard-swatch[data-level="3"] { background: #b9f2c8; border-color: #b9f2c8; }
+.dashboard-day[data-level="3"] .dashboard-day-num, .dashboard-day[data-level="3"] .dashboard-day-count { color: #11251b; }
+.dashboard-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: .8rem; color: #c5ced0; }
+.dashboard-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.dashboard-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid #455258; background: #1b272c; }
+.dashboard-bar { display: flex; width: 100%; height: 16px; border-radius: 999px; overflow: hidden; background: #253238; border: 1px solid #455258; margin: 10px 0; }
+.dashboard-bar-seg { display: block; height: 100%; }
+.dashboard-seg-none { background: #455258; }
+.dashboard-seg-slow { background: #dfbb72; }
+.dashboard-seg-full { background: #b9f2c8; }
+/* 微弱拍點引導開關沿用原生 checkbox switch 語意與明確焦點外框，不依賴外部 polyfill。 */
+.beat-guide-bar { margin: 8px 0 14px; display: grid; gap: 4px; }
+.beat-guide-toggle { display: inline-flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; width: fit-content; }
+.beat-guide-toggle input[type="checkbox"][switch] { width: auto; min-width: 24px; min-height: 24px; margin: 0; padding: 0; accent-color: #b9f2c8; cursor: pointer; }
+.beat-guide-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
+#beat-guide-status { margin: 0; }
