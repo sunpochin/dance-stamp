@@ -22,6 +22,7 @@ import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
+import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities } from './feedback-card.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -3086,3 +3087,81 @@ ready = (async () => {
     refresh: $('check-offline'), persist: $('request-persist'), checkUpdate: $('check-update') }).catch(() => { $('offline-status').textContent = '離線能力暫時無法確認；本機資料保留。'; });
 })().catch(error => { $('storage-status').textContent = `本機儲存無法開啟：${error.message} 沒有重置或刪除舊資料。`; status($('storage-status').textContent); throw error; });
 ready.catch(() => {}); report();
+
+/**
+ * 僅收集匿名視窗級距、能力布林、模式旗標與淨化錯誤代碼；嚴禁讀入影片檔名、網址或任何筆記正文。
+ * @returns {import('./feedback-card').FeedbackSnapshot}
+ */
+function collectFeedbackSnapshot() {
+  const rateSource = !selfDurationMs && !comparisonOnly ? $('practice-rate').value : $('rate').value;
+  const playbackRate = Number(rateSource || $('rate').value || 1);
+  const [[followReference], [followSelf]] = following.signature();
+  return {
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    capabilities: detectFeedbackCapabilities(globalThis),
+    playbackRate: Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1,
+    modes: {
+      compare: Boolean(referenceDurationMs && selfDurationMs && activeTakeId && !pendingTakeId),
+      comparisonOnly: Boolean(comparisonOnly),
+      loop: Boolean(looping),
+      mirror: Boolean($('reference-mirror').checked || $('self-mirror').checked || $('practice-mirror').checked),
+      referenceMirror: Boolean($('reference-mirror').checked),
+      selfMirror: Boolean($('self-mirror').checked),
+      practiceMirror: Boolean($('practice-mirror').checked),
+      overlay: $('export-layout').value === 'overlay',
+      ramp: false,
+      followReference: Boolean(followReference),
+      followSelf: Boolean(followSelf),
+      beatGuide: Boolean($('beat-guide').checked),
+      recall: Boolean(recallState?.mode && recallState.mode !== 'off'),
+      loupe: !isDefaultLoupe(loupeState),
+      camera: Boolean(camera),
+    },
+    diagnostics: {
+      stage: diagnostics.stage,
+      audioPath: diagnostics.audioPath,
+      lastError: diagnostics.lastError,
+      autoSyncReason: diagnostics.autoSync?.reason ?? null,
+    },
+    userDescription: $('feedback-note').value,
+  };
+}
+function refreshFeedbackPreview() {
+  $('feedback-preview').value = buildFeedbackCardMarkdown(collectFeedbackSnapshot());
+}
+function closeFeedbackDialog() {
+  if (!$('feedback-dialog').open) return;
+  $('feedback-dialog').close();
+  focusControl($('open-feedback'));
+}
+$('open-feedback').addEventListener('click', () => {
+  $('feedback-status').textContent = '';
+  refreshFeedbackPreview();
+  $('feedback-dialog').showModal();
+  $('feedback-note').focus();
+});
+$('feedback-note').addEventListener('input', refreshFeedbackPreview);
+$('feedback-copy').addEventListener('click', async () => {
+  refreshFeedbackPreview();
+  const result = await copyFeedbackText({
+    text: $('feedback-preview').value,
+    clipboard: navigator.clipboard,
+    previewElement: $('feedback-preview'),
+  });
+  $('feedback-status').textContent = result.copied
+    ? '已複製匿名診斷回饋小卡到剪貼簿（完全本機產生，未上傳任何資料）。'
+    : '瀏覽器未允許自動存取剪貼簿。已為你全選上方純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。';
+});
+$('feedback-select').addEventListener('click', () => {
+  refreshFeedbackPreview();
+  const previewEl = $('feedback-preview');
+  previewEl.focus();
+  previewEl.select();
+  previewEl.setSelectionRange(0, previewEl.value.length);
+  $('feedback-status').textContent = '已全選診斷小卡純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。';
+});
+$('feedback-close').addEventListener('click', closeFeedbackDialog);
+$('feedback-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  closeFeedbackDialog();
+});

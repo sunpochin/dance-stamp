@@ -12,7 +12,7 @@
   <header><span class="eyebrow">DANCE STAMP / WEB PREVIEW</span><h1>看示範影片，對照練習影片。</h1>
     <p>先選示範影片，再選練習影片；對齊同一個動作，一起看、存成左右並排或疊影影片。</p>
     <!-- 另開工具以保留原工作台的當次影片，不能靠重新載入找回未保存的 File。 -->
-    <div class="actions"><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-cloud">個人雲端／影片連結</button></div>
+    <div class="actions"><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-cloud">個人雲端／影片連結</button><button type="button" id="open-feedback">複製診斷回饋</button></div>
     <nav class="actions" aria-label="練習入口" data-deferred><button type="button" id="existing-mode" aria-pressed="false">比較已有影片</button><a href="#library-panel">繼續之前的練習</a></nav>
     <!-- 顯示受測瀏覽器，讓使用者先選能重現完整流程的環境。 -->
     <p class="notice" data-deferred>桌面 Chrome 預覽版。筆記及完成的自拍保存在此瀏覽器，請定期備份；Safari 匯出與手機支援尚未通過驗收。</p>
@@ -505,6 +505,19 @@
     <p class="hint">中斷連接會停止傳輸、清除當次憑證。雲端檔案及既有公開連結仍保留；撤銷 App 授權、刪除雲端檔案與停止公開分享是不同操作。</p>
     <p><a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google 授權管理</a> · <a href="https://drive.google.com/" target="_blank" rel="noopener noreferrer">前往 Drive 管理容量與檔案</a></p>
     <button type="button" id="cloud-close">停止工作並關閉，保留原資料</button>
+  </dialog>
+  <!-- 診斷回饋入口與彈窗置於精簡模式與禁用 fieldset 之外，確保卡住或儲存未確認時仍可一鍵複製匿名資訊。 -->
+  <dialog id="feedback-dialog" aria-labelledby="feedback-title" aria-describedby="feedback-privacy-note">
+    <h2 id="feedback-title">匿名診斷回饋小卡</h2>
+    <p id="feedback-privacy-note" class="hint">完全本機產生，不會自動上傳，不含影片、檔名、路徑、網址與筆記正文；請先核對下方預覽內容，再自行複製貼給開發者。</p>
+    <label for="feedback-note">卡點描述（選填，純文字輸出）<textarea id="feedback-note" rows="3" maxlength="500" placeholder="例如：在 0.75× 按輸出 VS 時卡住，畫面沒有動…"></textarea></label>
+    <label for="feedback-preview">將複製的 Markdown 內容（唯讀預覽）<textarea id="feedback-preview" rows="12" readonly></textarea></label>
+    <p id="feedback-status" class="hint" role="status" aria-live="polite"></p>
+    <div class="actions feedback-dialog-actions">
+      <button type="button" id="feedback-copy" class="primary">一鍵複製 Markdown</button>
+      <button type="button" id="feedback-select">選取全部（手動複製）</button>
+      <button type="button" id="feedback-close">關閉</button>
+    </div>
   </dialog>
   <footer data-deferred>免費 · 非商用 · 影片預設留在裝置</footer>
 </main></body></html>

@@ -1,0 +1,303 @@
+/* 檔案用途：組裝純本機、匿名淨化後的診斷回饋小卡 Markdown，絕不含檔名、路徑、網址或筆記正文。所在層：純邏輯／隱私淨化。主要關聯：main.js、feedbackCard.test.ts。 */
+
+export const MAX_ERROR_TOKEN_LENGTH = 48;
+export const MAX_USER_DESCRIPTION_LENGTH = 500;
+
+const VALID_VIEWPORT_BUCKETS = new Set(['mobile-narrow', 'mobile', 'tablet', 'desktop', 'unknown']);
+const VALID_AUDIO_PATHS = new Set(['bounded-aac-v1', 'media-element', 'unknown']);
+const DEFAULT_MODE_KEYS = /** @type {const} */ (['compare', 'loop', 'mirror', 'ramp']);
+const SENSITIVE_KEY_PATTERN = /(?:file|path|url|uri|name|title|note|email|token|secret|password|key)/i;
+
+/**
+ * 將 ASCII 控制字元替換為空白（保留或依參數移除換行），避免在 regex 中直接寫入控制碼觸發 lint 警告。
+ * @param {string} text
+ * @param {boolean} allowNewline
+ * @returns {string}
+ */
+function stripControlChars(text, allowNewline) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 10 && allowNewline) {
+      out += '\n';
+    } else if (code === 13 && allowNewline) {
+      if (text.charCodeAt(i + 1) !== 10) out += '\n';
+    } else if (code < 32 || code === 127) {
+      out += ' ';
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+/**
+ * 從字串中剝除網址、路徑、email、憑證樣式、UUID 與檔案名稱，防止錯誤訊息或描述夾帶本機私密資訊。
+ * @param {string} text
+ * @returns {string}
+ */
+function redactSensitiveFragments(text) {
+  return text
+    // 先移除各類協定網址，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
+    .replace(/\b(?:https?|blob|file|data|ftp|wss?|mailto):[^\s]*/gi, ' [redacted] ')
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, ' [redacted] ')
+    // 移除 Bearer 與常見金鑰／JWT 前綴，防止誤貼憑證樣式。
+    .replace(/\b(?:Bearer\s+[A-Za-z0-9._~+/-]+=*|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9]{16,})\b/gi, ' [redacted] ')
+    .replace(/[?&][A-Za-z0-9_.-]+=[^\s&]*/g, ' [redacted] ')
+    // 清除 Windows 磁碟機路徑與含兩層以上的路徑片段，保留單純 "Chrome / Safari" 並排文字。
+    .replace(/(?:[A-Za-z]:\\|(?:^|[\s"'(])\/(?:Users|home|var|tmp|private|Volumes|sdcard|storage|mnt|etc|opt|srv|root)\b)[^\s,;'"()<>]*/gi, ' [redacted] ')
+    .replace(/(?:^|[\s"'(])(?:[A-Za-z0-9_.-]+[\\/]){2,}[A-Za-z0-9_.-]+/g, ' [redacted] ')
+    // 清除常見影音、圖片、文件與程式檔名，避免無路徑的單獨檔名外洩。
+    .replace(/\b[\w.-]+\.(?:mp4|mov|m4v|webm|mkv|avi|3gp|mp3|wav|aac|m4a|flac|ogg|json|png|jpe?g|webp|txt|csv|html|js|ts)\b/gi, ' [redacted] ')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' [redacted] ')
+    .replace(/\b09\d{8}\b/g, ' [redacted] ');
+}
+
+/**
+ * 將任意錯誤物件或訊息淨化為安全且有長度上限的錯誤代碼／類別，絕不輸出路徑、網址、檔名或長字串。
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function sanitizeErrorToken(value) {
+  if (value === null || value === undefined) return 'none';
+  /** @type {string} */
+  let raw;
+  if (value instanceof Error) {
+    // Error.message 常夾帶原生檔案或路徑描述，只取 Error.name 再走統一淨化。
+    raw = typeof value.name === 'string' && value.name.trim() ? value.name : 'Error';
+  } else if (typeof value === 'string') {
+    raw = value;
+  } else if (typeof value === 'number' || typeof value === 'boolean') {
+    raw = String(value);
+  } else if (typeof value === 'object' && 'code' in value && typeof value.code === 'string') {
+    raw = value.code;
+  } else {
+    return 'unknown-error';
+  }
+
+  const normalized = stripControlChars(raw, false).trim();
+  if (!normalized) return 'none';
+
+  // 先剝除所有路徑、網址、email、token 與檔名後再做代碼判斷，避免網址 scheme 誤判為錯誤前綴。
+  const cleaned = redactSensitiveFragments(normalized)
+    .replace(/[\\/]+/g, ' ')
+    .replace(/\[redacted\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return 'redacted';
+
+  // 接受 "QuotaExceededError: ..." 這類標準例外前綴，只取安全的 Error/Exception 名稱。
+  const errorPrefix = cleaned.match(/^([A-Za-z][A-Za-z0-9_]{1,46}(?:Error|Exception))(?:\s*:|\s|$)/);
+  if (errorPrefix) {
+    return errorPrefix[1];
+  }
+
+  // 只允許簡短、無空白的 ASCII 錯誤代碼，其餘自然語言句子一律遮罩以防筆記或名稱洩漏。
+  if (
+    cleaned.length <= MAX_ERROR_TOKEN_LENGTH &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,47}$/.test(cleaned) &&
+    !/^[0-9a-f]{24,}$/i.test(cleaned) &&
+    !/^[A-Za-z0-9_]{28,}$/.test(cleaned)
+  ) {
+    return cleaned;
+  }
+
+  return 'redacted';
+}
+
+/**
+ * 將螢幕視窗尺寸轉換為匿名級距，不輸出精確像素指紋。
+ * @param {number} width
+ * @param {number} height
+ * @returns {'mobile-narrow' | 'mobile' | 'tablet' | 'desktop' | 'unknown'}
+ */
+export function bucketViewport(width, height) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return 'unknown';
+  }
+  if (width < 380) return 'mobile-narrow';
+  if (width < 768) return 'mobile';
+  if (width < 1024) return 'tablet';
+  return 'desktop';
+}
+
+/**
+ * 安全偵測瀏覽器核心媒體與離線能力布林值，不讀取 userAgent 等指紋字串。
+ * @param {Record<string, any>} [env]
+ * @returns {{ WebCodecs: boolean, MediaRecorder: boolean, SpeechSynthesis: boolean, ServiceWorker: boolean, indexedDB: boolean }}
+ */
+export function detectFeedbackCapabilities(env = globalThis) {
+  /** @param {() => boolean} probe */
+  const check = probe => {
+    try {
+      return Boolean(probe());
+    } catch {
+      return false;
+    }
+  };
+  return {
+    WebCodecs: check(() => typeof env?.VideoEncoder === 'function' && typeof env?.VideoDecoder === 'function'),
+    MediaRecorder: check(() => typeof env?.MediaRecorder === 'function'),
+    SpeechSynthesis: check(() => Boolean(env?.speechSynthesis)),
+    ServiceWorker: check(() => Boolean(env?.navigator?.serviceWorker)),
+    indexedDB: check(() => Boolean(env?.indexedDB)),
+  };
+}
+
+/**
+ * 淨化使用者選填的卡點描述為純文字：限長、移除控制碼、遮罩誤貼路徑/網址，並將尖括號轉全形避免 HTML 解析。
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function sanitizeUserDescription(value) {
+  if (typeof value !== 'string') return '';
+  const stripped = stripControlChars(value, true).trim();
+  if (!stripped) return '';
+  const redacted = redactSensitiveFragments(stripped)
+    .replace(/```/g, "'''")
+    .replace(/</g, '＜')
+    .replace(/>/g, '＞')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return redacted.length > MAX_USER_DESCRIPTION_LENGTH
+    ? `${redacted.slice(0, MAX_USER_DESCRIPTION_LENGTH - 1)}…`
+    : redacted;
+}
+
+/**
+ * 過濾並整理模式布林旗標，只輸出明確的布林值，絕不輸出字串或疑似路徑／名稱欄位。
+ * @param {unknown} modes
+ * @returns {Array<[string, boolean]>}
+ */
+function sanitizeModeFlags(modes) {
+  /** @type {Map<string, boolean>} */
+  const flags = new Map(DEFAULT_MODE_KEYS.map(key => [key, false]));
+  if (modes && typeof modes === 'object' && !Array.isArray(modes)) {
+    for (const [key, rawValue] of Object.entries(modes)) {
+      if (typeof rawValue !== 'boolean') continue;
+      if (!/^[a-z][a-zA-Z0-9_-]{0,23}$/.test(key)) continue;
+      if (SENSITIVE_KEY_PATTERN.test(key)) continue;
+      flags.set(key, rawValue);
+    }
+  }
+  return [...flags.entries()];
+}
+
+/**
+ * @typedef {{
+ *   viewport?: { width?: number, height?: number },
+ *   viewportBucket?: string,
+ *   capabilities?: Partial<Record<'WebCodecs' | 'webCodecs' | 'MediaRecorder' | 'mediaRecorder' | 'SpeechSynthesis' | 'speechSynthesis' | 'ServiceWorker' | 'serviceWorker' | 'indexedDB', boolean>>,
+ *   playbackRate?: number,
+ *   modes?: Record<string, unknown>,
+ *   diagnostics?: { stage?: unknown, audioPath?: unknown, lastError?: unknown, autoSyncReason?: unknown },
+ *   userDescription?: string,
+ * }} FeedbackSnapshot
+ */
+
+/**
+ * 將匿名快照組裝為可供使用者檢視後手動複製的純文字 Markdown 回饋小卡。
+ * @param {FeedbackSnapshot} [snapshot]
+ * @returns {string}
+ */
+export function buildFeedbackCardMarkdown(snapshot = {}) {
+  const safeSnapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const viewportWidth = safeSnapshot.viewport?.width;
+  const viewportHeight = safeSnapshot.viewport?.height;
+  const viewportLabel =
+    typeof viewportWidth === 'number' && typeof viewportHeight === 'number'
+      ? bucketViewport(viewportWidth, viewportHeight)
+      : typeof safeSnapshot.viewportBucket === 'string' && VALID_VIEWPORT_BUCKETS.has(safeSnapshot.viewportBucket)
+        ? safeSnapshot.viewportBucket
+        : 'unknown';
+
+  const caps = safeSnapshot.capabilities && typeof safeSnapshot.capabilities === 'object' ? safeSnapshot.capabilities : {};
+  const capLine = [
+    `WebCodecs=${Boolean(caps.WebCodecs ?? caps.webCodecs)}`,
+    `MediaRecorder=${Boolean(caps.MediaRecorder ?? caps.mediaRecorder)}`,
+    `SpeechSynthesis=${Boolean(caps.SpeechSynthesis ?? caps.speechSynthesis)}`,
+    `ServiceWorker=${Boolean(caps.ServiceWorker ?? caps.serviceWorker)}`,
+    `indexedDB=${Boolean(caps.indexedDB)}`,
+  ].join(', ');
+
+  const rate = safeSnapshot.playbackRate;
+  const rateLabel =
+    typeof rate === 'number' && Number.isFinite(rate) && rate > 0 && rate <= 16
+      ? `${Number(rate.toFixed(2))}x`
+      : 'unknown';
+
+  const modeLine = sanitizeModeFlags(safeSnapshot.modes)
+    .map(([key, enabled]) => `${key}=${enabled}`)
+    .join(', ');
+
+  const diag = safeSnapshot.diagnostics && typeof safeSnapshot.diagnostics === 'object' ? safeSnapshot.diagnostics : {};
+  const stage = sanitizeErrorToken(diag.stage ?? 'idle');
+  const audioPath = typeof diag.audioPath === 'string' && VALID_AUDIO_PATHS.has(diag.audioPath) ? diag.audioPath : 'unknown';
+  const lastError = sanitizeErrorToken(diag.lastError);
+  const autoSyncReason = diag.autoSyncReason != null ? sanitizeErrorToken(diag.autoSyncReason) : null;
+
+  const description = sanitizeUserDescription(safeSnapshot.userDescription);
+
+  const lines = [
+    '## Dance Stamp 匿名診斷回饋',
+    '',
+    `- 視窗級距：${viewportLabel}`,
+    `- 瀏覽器能力：${capLine}`,
+    `- 播放倍率：${rateLabel}`,
+    `- 執行階段：${stage}`,
+    `- 音訊路徑：${audioPath}`,
+    `- 模式旗標：${modeLine}`,
+    `- 最後錯誤代碼：${lastError}`,
+  ];
+  if (autoSyncReason && autoSyncReason !== 'none') {
+    lines.push(`- 自動對齊狀態：${autoSyncReason}`);
+  }
+  lines.push(
+    '',
+    '### 卡點描述（使用者選填）',
+    description || '（未填寫）',
+    '',
+    '> 完全本機產生，不會自動上傳，不含影片、檔名、路徑、網址與筆記正文。',
+  );
+  return lines.join('\n');
+}
+
+/**
+ * 嘗試寫入系統剪貼簿；若權限遭拒或 API 不可用，改為全選預覽文字框以便使用者手動複製。
+ * @param {{
+ *   text: string,
+ *   clipboard?: { writeText?: (text: string) => Promise<void> } | null,
+ *   previewElement?: { focus?: () => void, select?: () => void, setSelectionRange?: (start: number, end: number) => void } | null,
+ * }} options
+ * @returns {Promise<{ copied: boolean, fallbackSelected: boolean, reason: 'clipboard' | 'clipboard-denied' | 'clipboard-unavailable' }>}
+ */
+export async function copyFeedbackText({ text, clipboard, previewElement }) {
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(text);
+      return { copied: true, fallbackSelected: false, reason: 'clipboard' };
+    } catch {
+      selectPreviewFallback(previewElement, text.length);
+      return { copied: false, fallbackSelected: Boolean(previewElement), reason: 'clipboard-denied' };
+    }
+  }
+  selectPreviewFallback(previewElement, text.length);
+  return { copied: false, fallbackSelected: Boolean(previewElement), reason: 'clipboard-unavailable' };
+}
+
+/**
+ * @param {{ focus?: () => void, select?: () => void, setSelectionRange?: (start: number, end: number) => void } | null | undefined} previewElement
+ * @param {number} length
+ */
+function selectPreviewFallback(previewElement, length) {
+  if (!previewElement) return;
+  try {
+    previewElement.focus?.();
+    previewElement.select?.();
+    previewElement.setSelectionRange?.(0, length);
+  } catch {
+    // 某些環境下只讀欄位焦點切換失敗時，仍保留畫面上的預覽純文字讓使用者手動選取。
+  }
+}

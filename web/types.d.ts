@@ -275,6 +275,14 @@ export interface Elements {
   "diagnostics": HTMLPreElement;
   "beat-guide": HTMLInputElement;
   "beat-guide-status": HTMLParagraphElement;
+  "open-feedback": HTMLButtonElement;
+  "feedback-dialog": HTMLDialogElement;
+  "feedback-note": HTMLTextAreaElement;
+  "feedback-preview": HTMLTextAreaElement;
+  "feedback-status": HTMLParagraphElement;
+  "feedback-copy": HTMLButtonElement;
+  "feedback-select": HTMLButtonElement;
+  "feedback-close": HTMLButtonElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export interface Video { id: string; title: string; durationMs: number; revision: number; teacher?: string; danceStyle?: string; recordedDate?: string; beatGrid?: BeatGrid }
