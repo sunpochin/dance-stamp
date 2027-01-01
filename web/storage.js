@@ -1,6 +1,7 @@
 /* 檔案用途：版本化初始化、筆記 revision 與媒體短交易。所在層：IndexedDB 儲存。主要關聯：library.js、main.js、DATA_FORMAT.md。 */
 import { assembleChunks } from './recorder.js';
 import { newLibrary, validateBackup, migrateLibrary } from './library.js';
+import { PARTY_GOAL_KEY, validatePartyGoal } from './practice-dashboard.js';
 /** @type {Promise<IDBDatabase> | null} */
 let database = null;
 const stores = ['metadata', 'media', 'chunks'];
@@ -148,6 +149,56 @@ export async function saveCloudWork(id, work, signal) {
   const tx = db.transaction('metadata', 'readwrite'), { done } = completed(tx, signal);
   // 工作採新增且不可改寫，另一分頁不會把已開始的快照改成不同來源；保留中斷工作供明確重試。
   tx.objectStore('metadata').add(work, `cloud-work:${id}`); await done;
+}
+/** @param {unknown} value */
+function partyGoalRevision(value) {
+  if (value === undefined || value === null) return 0;
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'revision' in value && 'goal' in value) {
+    return Number.isSafeInteger(value.revision) && Number(value.revision) >= 1 ? Number(value.revision) : null;
+  }
+  // 舊版未包 revision 的目標紀錄視作 revision 1，避免與新版多分頁檢查失配。
+  return 1;
+}
+/** 讀取獨立保存於 metadata store 的舞會倒數目標與版本，不影響 Library 與 v1/v2 備份結構。 @returns {Promise<import('./types').PartyGoalState>} */
+export async function readPartyGoal() {
+  const db = await openStore();
+  const raw = await request(db.transaction('metadata').objectStore('metadata').get(PARTY_GOAL_KEY));
+  if (raw === undefined || raw === null) return { revision: 0, goal: null };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'revision' in raw && 'goal' in raw) {
+    if (!Number.isSafeInteger(raw.revision) || Number(raw.revision) < 1) throw new Error('舞會目標版本無效；沒有重置資料。');
+    const goal = raw.goal === null ? null : (() => { try { return validatePartyGoal(raw.goal); } catch { return null; } })();
+    return { revision: Number(raw.revision), goal };
+  }
+  // 相容舊版直接存放的目標物件，視作 revision 1。
+  const goal = (() => { try { return validatePartyGoal(raw); } catch { return null; } })();
+  return { revision: 1, goal };
+}
+/** @param {import('./types').PartyGoal | null} goal @param {number} expectedRevision @param {AbortSignal} [signal] @returns {Promise<import('./types').PartyGoalState>} */
+export async function writePartyGoal(goal, expectedRevision, signal) {
+  const validated = goal === null ? null : validatePartyGoal(goal);
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('舞會目標版本無效，未寫入。');
+  const db = await openStore(); signal?.throwIfAborted();
+  const tx = db.transaction('metadata', 'readwrite'), { done, abort } = completed(tx, signal), store = tx.objectStore('metadata');
+  let failure;
+  const req = store.get(PARTY_GOAL_KEY);
+  req.onsuccess = () => {
+    // 同一 readwrite 交易內比對版本（清除也保留遞增墓碑），避免多分頁靜默互相覆蓋或 ABA 誤刪。
+    if (storageUnconfirmed()) { abort(); return; }
+    const currentRevision = partyGoalRevision(req.result);
+    if (currentRevision === null || currentRevision !== expectedRevision) {
+      failure = new Error(currentRevision === null
+        ? '舞會目標版本無效；原資料保留，未寫入。'
+        : '另一分頁已更新舞會目標。請保留草稿後，重新開啟此頁再儲存。');
+      abort();
+      return;
+    }
+    try {
+      store.put({ revision: expectedRevision + 1, goal: validated }, PARTY_GOAL_KEY);
+    } catch (error) { failure = error; abort(); }
+  };
+  try { await done; } catch (error) { throw storageUnconfirmed() ? storageFailure.signal.reason : signal?.aborted ? signal.reason : failure || error; }
+  finally { req.onsuccess = null; }
+  return { revision: expectedRevision + 1, goal: validated };
 }
 /** @param {string} id @param {number} index @param {Blob} blob */
 export async function saveChunk(id, index, blob) {
