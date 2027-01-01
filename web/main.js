@@ -1236,7 +1236,6 @@ function updateIntersection() {
 }
 for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => {
   if (id !== 'preview-mirror') $('overlay-auto-align-status').textContent = '';
-  if (id === 'rate' && !active) voiceCue.announceRate(Number($('rate').value));
   mirrors();
   if (selfDurationMs) updateIntersection();
   else updateContactSheetControls(false);
@@ -2886,12 +2885,17 @@ reference.addEventListener('ended', async () => {
   }
 });
 // ended 只保留上方可取消的循環 owner；重複掛舊 handler 會在停止後重新播放。
-function changeComparison(change) {
+/** @param {() => void} change @param {((rate: number) => void) | undefined} [onRateCommitted] */
+function changeComparison(change, onRateCommitted) {
   if (storageUnconfirmed()) { showStorageRecovery(); return; }
   if (active || pendingTakeId) return;
   // 按鈕程式化改值不會觸發 DOM change 事件，這裡一併清除過期的自動對齊摘要。
   change(); $('scrub').value = '0'; $('overlay-auto-align-status').textContent = ''; updateIntersection();
-  if (!activeTakeId) return;
+  if (!activeTakeId) {
+    // 尚未配對自拍時不會執行 align()，直接播報目前選取的速度也不會被對齊暫停截斷。
+    if (onRateCommitted) onRateCommitted(Number($('rate').value));
+    return;
+  }
   let value;
   try { value = recipe(); } catch { return; }
   const version = ++comparisonSaveVersion;
@@ -2900,7 +2904,11 @@ function changeComparison(change) {
   $('compare').setAttribute('aria-busy', 'true'); updateSourceTimelines(); status('正在保存比較設定…');
   const saving = comparisonSave.then(async () => {
     await saveCurrentRecipe(value);
-    if (version === comparisonSaveVersion && !active) await align(value, 0);
+    if (version === comparisonSaveVersion && !active) {
+      await align(value, 0);
+      // 讓對齊觸發的原生 pause 事件先排程完畢，再播報新倍速，避免剛念出就被切斷。
+      if (onRateCommitted) await new Promise(resolve => setTimeout(resolve, 0));
+    }
   });
   // 佇列只代表前次工作已結束；單次錯誤另行回報，不能阻擋備份、另存或恢復。
   // 匯出／預覽仍會重新保存目前配方，實際 quota／revision 檢查沒有被略過。
@@ -2908,7 +2916,10 @@ function changeComparison(change) {
   saving.then(() => {
     if (version !== comparisonSaveVersion) return;
     $('compare').setAttribute('aria-busy', 'false'); updateIntersection();
-    if (!active) status('比較設定已保存；原片與舊輸出仍保留。');
+    if (!active) {
+      status('比較設定已保存；原片與舊輸出仍保留。');
+      if (onRateCommitted) onRateCommitted(value.rate);
+    }
   }, error => {
     if (version !== comparisonSaveVersion) return;
     $('compare').setAttribute('aria-busy', 'false'); status(`${error.message} 原片與目前輸入仍保留。`);
@@ -2917,7 +2928,7 @@ function changeComparison(change) {
 }
 for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror'])) $(id).addEventListener('change', () => {
   if (id === 'offset') clearAutoSyncUndo(false);
-  changeComparison(() => {});
+  changeComparison(() => {}, id === 'rate' ? rate => voiceCue.announceRate(rate) : undefined);
 });
 for (const [id, target, video] of /** @type {const} */ ([['reference-start', 'start', reference], ['reference-end', 'end', reference], ['self-start', 'offset', self]])) $(id).addEventListener('click', () => {
   if (target === 'offset') clearAutoSyncUndo(false);

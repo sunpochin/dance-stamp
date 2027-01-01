@@ -425,5 +425,8 @@ describe('靜態接線、隱私與可見性契約', () => {
     expect(main).toContain("addEventListener('visibilitychange'")
     expect(main).toContain("addEventListener('pagehide'")
     expect(main).toContain("addEventListener('volumechange'")
+    // 倍速提示須在 changeComparison 完成對齊後播報，避免 align() 的原生 pause 事件立刻切斷。
+    expect(main).toContain('onRateCommitted(value.rate)')
+    expect(main).toContain("id === 'rate' ? rate => voiceCue.announceRate(rate) : undefined")
   })
 })
