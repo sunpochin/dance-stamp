@@ -1864,9 +1864,9 @@ stateDiagram-v2
    - 瀏覽器 context 明確停用 Service Worker（`serviceWorkers: 'block'`）、清空權限並移除 `navigator.mediaDevices`，且透過 `context.route('**/*', ...)` 與 `context.routeWebSocket('**/*', ...)` 攔截非本機 HTTP／WebSocket 請求（僅放行同源 `http://127.0.0.1:<port>`、同源 `ws://127.0.0.1:<port>`、同源 `blob:`、`data:` 與 `about:`，網址解析失敗採 fail-closed 阻斷），確保巡檢全程零外傳、零觸碰真實相機。
 2. **兩階段視窗與合成媒體檢查**：
    - 啟動前先以 `lstatSync` 拒絕符號連結的建置目錄或 `index.html`，於初始首頁與雙片就緒兩個階段分別檢查桌面（`1280x800`）與手機（`390x844`）兩個 viewport 的水平溢位（`scrollWidth <= clientWidth + 1`，容許 1px 子像素誤差）與關鍵控制項非零 `boundingBox`。
-   - 透過本機 `ffmpeg`（附 15 秒逾時保護）即時在記憶體產生非對稱 `testsrc` 合成 MP4（不將影片寫入 Git）；先以獨立 `<video>` 實測瀏覽器能否解碼，只有確認缺少 Chrome／Chromium、`ffmpeg` 或瀏覽器不支援該編解碼時才標記 `skip`，應用內的載入回滾、逾時或播放失敗一律標記 `fail`。
-   - 互動驗證不只讀回表單值：切換速度須反映於 `#intersection` 摘要、切換雙側鏡像須觸發 `#canvas` 實際重繪、播放須確認 `#pause-comparison` 顯示與雙片時間皆前進，再點擊後恢復暫停與 idle。
-   - 同時收集 `pageerror`、`console.error` 與被阻斷的外部請求次數，三者任一非零皆判定為 `fail`；若瀏覽器啟動或頁面操作中途擲錯，仍輸出結構化 `fail` 報告至 stdout／指定輸出檔（寫檔前建立父目錄並拒絕覆寫符號連結）。
+   - 透過本機 `ffmpeg`（附 15 秒逾時保護）即時在記憶體產生 5 秒非對稱 `testsrc` 合成 MP4（不將影片寫入 Git）；先以設定 `preload = 'auto'` 的獨立 `<video>` 實測解碼（區分 `supported`、`unsupported` 與 `timeout`），缺 Chrome／Chromium、`ffmpeg`、確認不支援編解碼或獨立探測逾時時誠實標記 `skip` 並說明確切原因，應用內的載入回滾、逾時或播放失敗一律標記 `fail`。
+   - 互動驗證不只讀回表單值：切換速度須反映於 `#intersection` 摘要且狀態列無錯誤、逐一開啟雙側鏡像須各自讓並排 `#canvas` 左右半部像素實際翻轉、播放須確認 `#pause-comparison` 顯示與雙片時間皆前進，並於 5 秒片尾前主動點擊暫停恢復 idle。
+   - 同時收集 `pageerror`、`console.error` 與被阻斷的外部請求次數，三者任一非零皆判定為 `fail`；若瀏覽器啟動或頁面操作中途擲錯，仍輸出結構化 `fail` 報告至 stdout／指定輸出檔（寫檔前檢查 repo 內父目錄非符號連結，並以 `O_NOFOLLOW` 與 `fstatSync` 拒絕符號連結與硬連結覆寫）。
 3. **匿名性與純函式設計**：
    - 判定與報告邏輯抽離為 `evaluatePlaytestChecks`、`formatPlaytestMarkdown`、`sanitizePlaytestDetail`、`isAllowedLocalRequest` 與 `isAllowedLocalWebSocket` 等純函式，由 `tests/unit/playtestJourney.test.ts` 快速驗證 `pass`／`fail`／`skip` 與匿名性保證（輸出前遮蔽路徑、網址、信箱、電話與舞者評分字眼，且固定 `dancerScoring: false`）。
 4. **維持預設檢查快速、退出碼與誠實邊界**：

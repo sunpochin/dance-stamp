@@ -4,6 +4,9 @@
 主要關聯：scripts/playtest-journey.ts、scripts/publicSafety.ts。
 */
 import { describe, expect, test } from 'bun:test'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   evaluatePlaytestChecks,
   formatPlaytestMarkdown,
@@ -11,6 +14,7 @@ import {
   isAllowedLocalWebSocket,
   parsePlaytestArgs,
   sanitizePlaytestDetail,
+  writeSafeOutput,
   type PlaytestEvaluationInput,
 } from '../../scripts/playtest-journey'
 import { publicProblems } from '../../scripts/publicSafety'
@@ -157,7 +161,39 @@ describe('網路隔離與 CLI 參數防護', () => {
     expect(isAllowedLocalWebSocket('ws://127.0.0.1:41234/live', origin)).toBe(true)
     expect(isAllowedLocalWebSocket('wss://127.0.0.1:41234/live', origin)).toBe(false)
     expect(isAllowedLocalWebSocket('wss://other.example/socket', origin)).toBe(false)
+    expect(isAllowedLocalWebSocket('ws://user:pass@127.0.0.1:41234/live', origin)).toBe(false)
     expect(isAllowedLocalWebSocket('not-a-url', origin)).toBe(false)
+  })
+
+  test('writeSafeOutput 支援建立父目錄並拒絕符號連結、硬連結與 repo 內符號連結父目錄', () => {
+    const base = mkdtempSync(join(tmpdir(), 'ds-playtest-out-'))
+    const repo = join(base, 'repo')
+    const outside = join(base, 'outside')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(outside, { recursive: true })
+    try {
+      const normalOut = join(repo, 'nested/report.json')
+      writeSafeOutput(normalOut, '{"ok":true}\n', repo)
+      expect(readFileSync(normalOut, 'utf8')).toBe('{"ok":true}\n')
+
+      const realSecret = join(outside, 'secret.txt')
+      writeFileSync(realSecret, 'original', 'utf8')
+      const symTarget = join(repo, 'sym.json')
+      symlinkSync(realSecret, symTarget)
+      expect(() => writeSafeOutput(symTarget, 'overwrite', repo)).toThrow()
+      expect(readFileSync(realSecret, 'utf8')).toBe('original')
+
+      const hardTarget = join(repo, 'hard.json')
+      linkSync(realSecret, hardTarget)
+      expect(() => writeSafeOutput(hardTarget, 'overwrite', repo)).toThrow()
+      expect(readFileSync(realSecret, 'utf8')).toBe('original')
+
+      const symParent = join(repo, 'symdir')
+      symlinkSync(outside, symParent)
+      expect(() => writeSafeOutput(join(symParent, 'sub/report.json'), 'escape', repo)).toThrow()
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 
   test('CLI 參數解析拒絕未知旗標、空白路徑、重複參數與衝突輸出格式', () => {

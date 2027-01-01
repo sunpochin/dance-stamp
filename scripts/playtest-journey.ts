@@ -3,7 +3,7 @@
 所在層：本機按需 QA 腳本（不納入預設 bun run check，不隨產品 dist/web 分發）。
 主要關聯：scripts/web-assets.ts、package.json（playtest:web）、tests/unit/playtestJourney.test.ts、TECHNICAL.md、docs/ACCEPTANCE.md。
 */
-import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { chromium, type Browser, type Page } from 'playwright-core'
 import { webHeaders, webPaths } from './web-assets'
@@ -339,47 +339,43 @@ export function isAllowedLocalWebSocket(rawUrl: string, origin: string): boolean
   try {
     const parsed = new URL(rawUrl)
     const allowed = new URL(origin)
+    // 拒絕夾帶帳密的本機 URL，維持最小權限的同主機連接埠比對。
+    if (parsed.username || parsed.password) return false
     return parsed.protocol === 'ws:' && parsed.host === allowed.host
   } catch {
     return false
   }
 }
 
+function isInsideDir(baseDir: string, targetPath: string): boolean {
+  const rel = relative(baseDir, targetPath)
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
 function validateDistDir(distDir: string, repoRoot: string): { ok: true } | { ok: false; reason: string } {
-  let distStat: ReturnType<typeof lstatSync>
-  try {
-    distStat = lstatSync(distDir)
-  } catch {
-    return { ok: false, reason: '缺少 dist/web 目錄，請先執行 bun run build' }
-  }
+  const distStat = lstatSync(distDir, { throwIfNoEntry: false })
+  if (!distStat) return { ok: false, reason: '缺少 dist/web 目錄，請先執行 bun run build' }
   if (!distStat.isDirectory()) {
     return { ok: false, reason: '靜態建置目錄不可為符號連結或非目錄檔案' }
   }
   // 當目標位於 repo 內時，比照 build-web.ts 從 repo 根逐層檢查（避開 macOS /tmp 等系統別名誤擋）。
-  const rel = relative(repoRoot, distDir)
-  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+  if (isInsideDir(repoRoot, distDir)) {
+    const rel = relative(repoRoot, distDir)
     let cursor = repoRoot
     for (const part of rel.split(sep)) {
       cursor = resolve(cursor, part)
-      let stat: ReturnType<typeof lstatSync>
-      try {
-        stat = lstatSync(cursor)
-      } catch {
-        return { ok: false, reason: '缺少 dist/web 上層目錄，請先執行 bun run build' }
-      }
+      const stat = lstatSync(cursor, { throwIfNoEntry: false })
+      if (!stat) return { ok: false, reason: '缺少 dist/web 上層目錄，請先執行 bun run build' }
       if (!stat.isDirectory()) {
         return { ok: false, reason: 'repo 內的建置路徑包含符號連結，拒絕讀取' }
       }
     }
   }
   const indexPath = resolve(distDir, 'index.html')
-  try {
-    const indexStat = lstatSync(indexPath)
-    if (!indexStat.isFile() || indexStat.nlink !== 1) {
-      return { ok: false, reason: 'dist/web/index.html 必須為單一硬連結的一般檔案' }
-    }
-  } catch {
-    return { ok: false, reason: '缺少 dist/web/index.html，請先執行 bun run build' }
+  const indexStat = lstatSync(indexPath, { throwIfNoEntry: false })
+  if (!indexStat) return { ok: false, reason: '缺少 dist/web/index.html，請先執行 bun run build' }
+  if (!indexStat.isFile() || indexStat.nlink !== 1) {
+    return { ok: false, reason: 'dist/web/index.html 必須為單一硬連結的一般檔案' }
   }
   return { ok: true }
 }
@@ -497,13 +493,13 @@ async function inspectViewport(
 function generateSyntheticMp4(): { ok: true; buffer: Buffer } | { ok: false; reason: string } {
   const ffmpeg = Bun.which('ffmpeg')
   if (!ffmpeg) return { ok: false, reason: '未偵測到本機 ffmpeg，已略過合成影片互動驗證' }
-  // 改用非對稱 testsrc 畫面，才能在切換左右鏡像後真正驗證 canvas 畫面翻轉而非純色無變化。
+  // 採用 5 秒非對稱 testsrc 畫面，既能驗證單側鏡像畫布翻轉，也避免播放暫停檢查前就自然播畢。
   const result = Bun.spawnSync([
     ffmpeg,
     '-v', 'error',
     '-f', 'lavfi',
     '-i', 'testsrc=size=160x90:rate=15',
-    '-t', '2',
+    '-t', '5',
     '-c:v', 'libx264',
     '-pix_fmt', 'yuv420p',
     '-f', 'mp4',
@@ -516,10 +512,12 @@ function generateSyntheticMp4(): { ok: true; buffer: Buffer } | { ok: false; rea
   return { ok: true, buffer: Buffer.from(result.stdout) }
 }
 
-// 先在獨立 <video> 實測瀏覽器能否解碼合成 MP4，才能區分瀏覽器缺編解碼（skip）與應用載入失敗（fail）。
-async function probeBrowserMp4Decode(page: Page, mp4Bytes: Buffer, timeoutMs = 6000): Promise<boolean> {
+type Mp4ProbeResult = 'supported' | 'unsupported' | 'timeout'
+
+// 先在獨立 <video> 實測瀏覽器能否解碼合成 MP4，才能區分瀏覽器缺編解碼、探測逾時與應用載入失敗（fail）。
+async function probeBrowserMp4Decode(page: Page, mp4Bytes: Buffer, timeoutMs = 6000): Promise<Mp4ProbeResult> {
   const encoded = mp4Bytes.toString('base64')
-  return page.evaluate(({ base64, limit }) => new Promise<boolean>(resolveProbe => {
+  return page.evaluate(({ base64, limit }) => new Promise<Mp4ProbeResult>(resolveProbe => {
     const binary = atob(base64)
     const bytes = new Uint8Array(binary.length)
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
@@ -527,8 +525,13 @@ async function probeBrowserMp4Decode(page: Page, mp4Bytes: Buffer, timeoutMs = 6
     const probe = document.createElement('video')
     probe.muted = true
     probe.playsInline = true
-    const timer = window.setTimeout(() => done(false), limit)
-    const done = (ok: boolean) => {
+    // 明確要求完整預載，避免偏向 metadata 的環境停在 HAVE_METADATA 造成假逾時。
+    probe.preload = 'auto'
+    let settled = false
+    const timer = window.setTimeout(() => done('timeout'), limit)
+    const done = (outcome: Mp4ProbeResult) => {
+      if (settled) return
+      settled = true
       window.clearTimeout(timer)
       probe.removeEventListener('loadeddata', onReady)
       probe.removeEventListener('canplay', onReady)
@@ -536,14 +539,15 @@ async function probeBrowserMp4Decode(page: Page, mp4Bytes: Buffer, timeoutMs = 6
       probe.removeAttribute('src')
       probe.load()
       URL.revokeObjectURL(blobUrl)
-      resolveProbe(ok)
+      resolveProbe(outcome)
     }
-    const onReady = () => done(probe.videoWidth > 0 && probe.videoHeight > 0)
-    const onError = () => done(false)
+    const onReady = () => done(probe.videoWidth > 0 && probe.videoHeight > 0 ? 'supported' : 'unsupported')
+    const onError = () => done('unsupported')
     probe.addEventListener('loadeddata', onReady)
     probe.addEventListener('canplay', onReady)
     probe.addEventListener('error', onError)
     probe.src = blobUrl
+    probe.load()
   }), { base64: encoded, limit: timeoutMs })
 }
 
@@ -559,8 +563,9 @@ async function waitForCommittedVideo(
       const selection = document.querySelector(selectionSel)
       const controls = document.getElementById('controls')
       const compare = document.getElementById('compare')
-      const controlsReady = controls instanceof HTMLFieldSetElement ? !controls.disabled : true
-      const compareIdle = compare?.getAttribute('aria-busy') !== 'true'
+      // 核心容器缺失時採 fail-closed，避免誤將損壞 DOM 當成已就緒。
+      const controlsReady = controls instanceof HTMLFieldSetElement && !controls.disabled
+      const compareIdle = compare instanceof HTMLElement && compare.getAttribute('aria-busy') !== 'true'
       const committed = selection instanceof HTMLElement && Boolean(selection.dataset.source)
       const decoded = video instanceof HTMLVideoElement && video.readyState >= 2 && video.error === null
       return controlsReady && compareIdle && committed && decoded
@@ -583,20 +588,35 @@ async function waitForCommittedVideo(
   }
 }
 
-async function waitWorkspaceIdle(page: Page): Promise<void> {
+async function waitWorkspaceIdle(page: Page, timeoutMs = 10_000): Promise<void> {
   await page.waitForFunction(() => {
     const controls = document.getElementById('controls')
     const compare = document.getElementById('compare')
-    const controlsReady = controls instanceof HTMLFieldSetElement ? !controls.disabled : true
-    const compareIdle = compare?.getAttribute('aria-busy') !== 'true'
+    const controlsReady = controls instanceof HTMLFieldSetElement && !controls.disabled
+    const compareIdle = compare instanceof HTMLElement && compare.getAttribute('aria-busy') !== 'true'
     return controlsReady && compareIdle
-  }, undefined, { timeout: 10_000 })
+  }, undefined, { timeout: timeoutMs })
 }
 
-async function captureCanvasDigest(page: Page): Promise<string> {
+// 分開截取並排畫布左右半部，才能各自抓出老師側或自己側鏡像失效。
+async function captureCanvasHalves(page: Page): Promise<{ left: string; right: string }> {
   return page.evaluate(() => {
     const canvas = document.getElementById('canvas')
-    return canvas instanceof HTMLCanvasElement ? canvas.toDataURL('image/png') : ''
+    if (!(canvas instanceof HTMLCanvasElement) || canvas.width < 2 || canvas.height < 1) {
+      return { left: '', right: '' }
+    }
+    const halfWidth = Math.floor(canvas.width / 2)
+    const slice = document.createElement('canvas')
+    slice.width = halfWidth
+    slice.height = canvas.height
+    const ctx = slice.getContext('2d')
+    if (!ctx) return { left: '', right: '' }
+    ctx.drawImage(canvas, 0, 0, halfWidth, canvas.height, 0, 0, halfWidth, canvas.height)
+    const left = slice.toDataURL('image/png')
+    ctx.clearRect(0, 0, halfWidth, canvas.height)
+    ctx.drawImage(canvas, halfWidth, 0, halfWidth, canvas.height, 0, 0, halfWidth, canvas.height)
+    const right = slice.toDataURL('image/png')
+    return { left, right }
   })
 }
 
@@ -621,15 +641,49 @@ const LOADED_CONTROLS = [
   { selector: '#export', label: '輸出 VS 影片按鈕' },
 ] as const
 
-function writeSafeOutput(filePath: string, content: string): void {
-  mkdirSync(dirname(filePath), { recursive: true })
+// 寫檔前驗證父目錄（限 repo 內）與目標檔皆非符號連結／硬連結，並以 O_NOFOLLOW + fstat 防止 TOCTOU。
+export function writeSafeOutput(filePath: string, content: string, repoRoot: string): void {
+  const target = resolve(filePath)
+  const parentDir = dirname(target)
+  if (isInsideDir(repoRoot, target)) {
+    const relParent = relative(repoRoot, parentDir)
+    if (relParent && relParent !== '.') {
+      let cursor = repoRoot
+      for (const part of relParent.split(sep)) {
+        cursor = resolve(cursor, part)
+        const stat = lstatSync(cursor, { throwIfNoEntry: false })
+        if (stat && !stat.isDirectory()) {
+          throw new Error('輸出路徑父目錄不可為符號連結或非目錄檔案')
+        }
+      }
+    }
+  }
+  const existing = lstatSync(target, { throwIfNoEntry: false })
+  if (existing && (!existing.isFile() || existing.nlink !== 1)) {
+    throw new Error('輸出目標不可為符號連結、硬連結或目錄')
+  }
   try {
-    const stat = lstatSync(filePath)
-    if (!stat.isFile()) throw new Error('輸出目標不可為符號連結或目錄')
+    mkdirSync(parentDir, { recursive: true })
+  } catch {
+    throw new Error('無法建立輸出檔案的父目錄')
+  }
+  let fd: number | undefined
+  try {
+    fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600)
+    const openedStat = fstatSync(fd)
+    if (!openedStat.isFile() || openedStat.nlink !== 1) {
+      throw new Error('輸出目標不可為符號連結、硬連結或目錄')
+    }
+    ftruncateSync(fd, 0)
+    writeFileSync(fd, content, 'utf8')
   } catch (error) {
     if (error instanceof Error && error.message.includes('不可為符號連結')) throw error
+    throw new Error('寫入輸出檔案失敗（可能為符號連結、權限不足或磁碟空間不足）')
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
   }
-  writeFileSync(filePath, content, 'utf8')
 }
 
 async function runPlaytest(distDir: string, repoRoot: string): Promise<PlaytestSummary> {
@@ -734,13 +788,15 @@ async function runPlaytest(distDir: string, repoRoot: string): Promise<PlaytestS
           detail: fixture.reason,
         })
       } else {
-        const browserCanDecode = await probeBrowserMp4Decode(page, fixture.buffer)
-        if (!browserCanDecode) {
+        const probeResult = await probeBrowserMp4Decode(page, fixture.buffer)
+        if (probeResult !== 'supported') {
           interactions.push({
             id: 'synthetic-media-load',
             label: '載入合成雙片與比較控制互動',
             status: 'skip',
-            detail: '獨立測試元素確認本瀏覽器不支援合成 MP4 編解碼，已明確略過',
+            detail: probeResult === 'unsupported'
+              ? '獨立測試元素確認本瀏覽器不支援合成 MP4 編解碼，已明確略過'
+              : '獨立解碼探測逾時，無法確認本瀏覽器是否支援此合成 MP4 編解碼，已明確略過',
           })
         } else {
           const filePayload = { name: 'synthetic.mp4', mimeType: 'video/mp4', buffer: fixture.buffer }
@@ -776,44 +832,52 @@ async function runPlaytest(distDir: string, repoRoot: string): Promise<PlaytestS
                 viewports.push(await inspectViewport(page, 'loaded', vp, LOADED_CONTROLS))
               }
 
-              // 驗證速度切換確實更新應用計算結果（#intersection 文案反映 0.75×）。
+              // 驗證速度切換確實更新應用計算結果（#intersection 反映 0.75× 且狀態列未回報保存失敗）。
               const rateSelect = page.locator('#rate')
               const rateBefore = await rateSelect.inputValue()
               await rateSelect.selectOption('0.75')
               await waitWorkspaceIdle(page)
               const rateAfter = await rateSelect.inputValue()
               const intersectionText = await page.locator('#intersection').innerText()
-              const rateApplied = rateAfter === '0.75' && intersectionText.includes('示範 0.75×')
+              const statusAfterRate = await page.locator('#status').innerText()
+              const rateError = /(?:失敗|無法|錯誤)/.test(statusAfterRate)
+              const rateApplied = rateAfter === '0.75' && intersectionText.includes('示範 0.75×') && !rateError
               interactions.push({
                 id: 'interaction-rate',
                 label: '切換比較速度（0.75×）',
                 status: rateApplied ? 'pass' : 'fail',
                 detail: rateApplied
-                  ? `速度已套用：${rateBefore} -> ${rateAfter}（共同區間摘要已更新）`
-                  : `速度未正確反映於共同區間摘要（欄位=${rateAfter}）`,
+                  ? `速度已套用：${rateBefore} -> ${rateAfter}（共同區間摘要已更新且無保存錯誤）`
+                  : `速度套用異常（欄位=${rateAfter}、狀態錯誤=${rateError}）`,
               })
 
-              // 驗證鏡像開關確實觸發 canvas 重繪翻轉，而非僅讀回 checkbox 狀態。
-              const canvasBefore = await captureCanvasDigest(page)
+              // 逐一勾選兩側鏡像並分別核對並排畫布左右半部像素，確保單側失效也能被抓出。
+              const halvesInitial = await captureCanvasHalves(page)
               const refMirror = page.locator('#reference-mirror')
-              const selfMirror = page.locator('#self-mirror')
               await refMirror.check()
-              await selfMirror.check()
               await waitWorkspaceIdle(page)
               const refChecked = await refMirror.isChecked()
+              const halvesAfterRef = await captureCanvasHalves(page)
+              const leftFlipped = refChecked && halvesInitial.left.length > 0 && halvesInitial.left !== halvesAfterRef.left
+
+              const selfMirror = page.locator('#self-mirror')
+              await selfMirror.check()
+              await waitWorkspaceIdle(page)
               const selfChecked = await selfMirror.isChecked()
-              const canvasAfter = await captureCanvasDigest(page)
-              const mirrorRendered = refChecked && selfChecked && canvasBefore.length > 0 && canvasBefore !== canvasAfter
+              const halvesAfterBoth = await captureCanvasHalves(page)
+              const rightFlipped = selfChecked && halvesAfterRef.right.length > 0 && halvesAfterRef.right !== halvesAfterBoth.right
+
+              const mirrorRendered = leftFlipped && rightFlipped
               interactions.push({
                 id: 'interaction-mirror',
                 label: '切換老師與自己左右鏡像',
                 status: mirrorRendered ? 'pass' : 'fail',
                 detail: mirrorRendered
-                  ? '老師與自己鏡像皆開啟，且並排預覽 canvas 已重繪更新'
-                  : `鏡像狀態或畫面未更新（老師=${refChecked ? 'on' : 'off'}、自己=${selfChecked ? 'on' : 'off'}、畫布變更=${canvasBefore !== canvasAfter}）`,
+                  ? '老師與自己鏡像皆開啟，且並排預覽左右兩側畫布各自完成重繪翻轉'
+                  : `鏡像未完整更新（老師畫布=${leftFlipped}、自己畫布=${rightFlipped}）`,
               })
 
-              // 驗證播放啟動後雙片時間實際前進，且再次點擊後確實暫停並回到 idle。
+              // 驗證播放啟動後雙片時間前進，且在片尾前主動暫停並恢復 idle（排除自然播畢假通過）。
               const playButton = page.locator('#play')
               if (await playButton.isEnabled()) {
                 const beforeTimes = await page.evaluate(() => {
@@ -854,23 +918,32 @@ async function runPlaytest(distDir: string, repoRoot: string): Promise<PlaytestS
                   startDetail = `播放未進入可觀測前進狀態（暫停鈕可見=${snapshot.pauseVisible}、老師前進=${snapshot.refAdvanced}、自己前進=${snapshot.selfAdvanced}）`
                 }
 
-                let pausedCleanly = false
+                let pauseClicked = false
+                let pausedMidStream = false
                 try {
-                  if (await page.locator('#pause-comparison').isVisible()) {
+                  if (started && await page.locator('#pause-comparison').isVisible()) {
                     await playButton.click()
+                    pauseClicked = true
+                    // 以較短逾時等待主動暫停生效，並確認未自然跑到片尾。
+                    await waitWorkspaceIdle(page, 2500)
+                    pausedMidStream = await page.evaluate(() => {
+                      const pauseBtn = document.getElementById('pause-comparison')
+                      const playBtn = document.getElementById('play')
+                      const ref = document.getElementById('reference')
+                      const self = document.getElementById('self')
+                      const scrub = document.getElementById('scrub')
+                      const pauseHidden = pauseBtn instanceof HTMLElement && pauseBtn.hidden
+                      const labelIdle = playBtn instanceof HTMLButtonElement && !(playBtn.textContent ?? '').includes('暫停')
+                      const bothPaused = ref instanceof HTMLVideoElement && ref.paused
+                        && self instanceof HTMLVideoElement && self.paused
+                      const beforeEof = scrub instanceof HTMLInputElement
+                        && Number(scrub.max) > 0
+                        && Number(scrub.value) < Number(scrub.max) - 0.1
+                      return pauseHidden && labelIdle && bothPaused && beforeEof
+                    })
                   }
-                  await waitWorkspaceIdle(page)
-                  pausedCleanly = await page.evaluate(() => {
-                    const pauseBtn = document.getElementById('pause-comparison')
-                    const playBtn = document.getElementById('play')
-                    const ref = document.getElementById('reference')
-                    const self = document.getElementById('self')
-                    const pauseHidden = pauseBtn instanceof HTMLElement ? pauseBtn.hidden : true
-                    const labelIdle = !(playBtn?.textContent ?? '').includes('暫停')
-                    const bothPaused = (ref instanceof HTMLVideoElement ? ref.paused : true)
-                      && (self instanceof HTMLVideoElement ? self.paused : true)
-                    return pauseHidden && labelIdle && bothPaused
-                  })
+                } catch {
+                  pausedMidStream = false
                 } finally {
                   if (await page.locator('#pause-comparison').isVisible().catch(() => false)) {
                     await page.locator('#stop').click().catch(() => {})
@@ -878,14 +951,16 @@ async function runPlaytest(distDir: string, repoRoot: string): Promise<PlaytestS
                   }
                 }
 
-                const playbackOk = started && pausedCleanly
+                const playbackOk = started && pauseClicked && pausedMidStream
                 interactions.push({
                   id: 'interaction-compare-play-pause',
                   label: '左右比較播放與暫停切換',
                   status: playbackOk ? 'pass' : 'fail',
                   detail: playbackOk
-                    ? '雙片皆實際向前播放，且再次點擊後恢復暫停與 idle'
-                    : (startDetail || '點擊暫停後未能確認雙片停止並恢復 idle'),
+                    ? '雙片皆實際向前播放，且在片尾前主動暫停並恢復 idle'
+                    : (startDetail || (!pauseClicked
+                      ? '未能於播放中觸發暫停按鈕'
+                      : '點擊暫停後未能確認於片尾前停止雙片並恢復 idle')),
                 })
               } else {
                 interactions.push({
@@ -944,8 +1019,8 @@ async function main(): Promise<void> {
   const summary = await runPlaytest(options.distDir, root)
   const jsonText = JSON.stringify(summary, null, 2)
   const mdText = formatPlaytestMarkdown(summary)
-  if (options.jsonOut) writeSafeOutput(options.jsonOut, `${jsonText}\n`)
-  if (options.mdOut) writeSafeOutput(options.mdOut, `${mdText}\n`)
+  if (options.jsonOut) writeSafeOutput(options.jsonOut, `${jsonText}\n`, root)
+  if (options.mdOut) writeSafeOutput(options.mdOut, `${mdText}\n`, root)
   if (options.format === 'json') console.log(jsonText)
   else if (options.format === 'markdown') console.log(mdText)
   else console.log(`${mdText}\n\n\`\`\`json\n${jsonText}\n\`\`\``)
