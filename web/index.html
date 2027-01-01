@@ -79,8 +79,8 @@
           <input id="reference-seek" type="range" min="0" max="1" step="0.01" value="0" aria-describedby="reference-seek-help reference-chosen-start" disabled>
           <div id="reference-ruler" class="time-ruler" aria-hidden="true"><span>0 秒</span><span>—</span></div>
           <p id="reference-chosen-start" class="chosen-start">尚未選片</p>
-          <div id="reference-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
-          <p id="reference-seek-help" class="hint">拖尺找到動作，或用方向鍵微調 0.01 秒；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
+          <div id="reference-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-frame-step="-1" aria-label="老師影片往前 1 格" disabled>−1 格</button><button type="button" data-frame-step="1" aria-label="老師影片往後 1 格" disabled>+1 格</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
+          <p id="reference-seek-help" class="hint">拖尺找到動作，用方向鍵微調 0.01 秒，或按 ±1 格（Shift+←／→、,／.，30fps）；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
         </div>
         <div class="actions"><button type="button" id="reference-start" disabled>老師當下畫面設為起點</button><button type="button" id="reference-end" disabled>老師當下畫面設為結尾</button></div>
         <button type="button" id="confirm-link" hidden>已預覽，確認連結到這份筆記</button>
@@ -109,8 +109,8 @@
           <input id="self-seek" type="range" min="0" max="1" step="0.01" value="0" aria-describedby="self-seek-help self-chosen-start" disabled>
           <div id="self-ruler" class="time-ruler" aria-hidden="true"><span>0 秒</span><span>—</span></div>
           <p id="self-chosen-start" class="chosen-start">尚未選片</p>
-          <div id="self-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
-          <p id="self-seek-help" class="hint">拖尺找到動作，或用方向鍵微調 0.01 秒；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
+          <div id="self-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-frame-step="-1" aria-label="我的影片往前 1 格" disabled>−1 格</button><button type="button" data-frame-step="1" aria-label="我的影片往後 1 格" disabled>+1 格</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
+          <p id="self-seek-help" class="hint">拖尺找到動作，用方向鍵微調 0.01 秒，或按 ±1 格（Shift+←／→、,／.，30fps）；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
         </div>
         <div id="preview-frame" class="preview-frame" hidden><video id="preview" aria-label="相機即時取景預覽" playsinline muted hidden></video><div class="body-guide" aria-hidden="true"></div></div>
         <button type="button" id="self-start" disabled>我的當下畫面設為起點</button>
@@ -156,7 +156,13 @@
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
     <p class="hint" id="comparison-pitch-status">比較預覽與 VS 的聲音會隨速度變調，以維持聲畫同步。</p>
-    <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status" type="range" min="0" max="1" value="0" step="0.01"></label>
+    <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status frame-shortcut-help" type="range" min="0" max="1" value="0" step="0.01"></label>
+    <div id="comparison-frame-controls" class="actions">
+      <button type="button" id="frame-prev" aria-keyshortcuts=", Shift+ArrowLeft" disabled>−1 格</button>
+      <span id="frame-readout" class="frame-readout" aria-live="off">0.000 秒 · 第 0 格</span>
+      <button type="button" id="frame-next" aria-keyshortcuts=". Shift+ArrowRight" disabled>+1 格</button>
+    </div>
+    <p id="frame-shortcut-help" class="hint">快捷鍵：, 或 Shift+← 往前 1 格；. 或 Shift+→ 往後 1 格（依 30fps ≈ 1/30 秒微調並夾在合法範圍）。定格圖會依目前輸出畫面模式下載高解析 PNG，不覆寫影片或筆記。</p>
     <p id="intersection">選好右邊練習影片後，這裡會顯示可比較的長度。</p>
     <section class="diff-hotspots" aria-labelledby="diff-hotspots-title">
       <h3 id="diff-hotspots-title">Top-3 動作差異熱點（不打分數）</h3>
@@ -166,6 +172,8 @@
       <ol id="diff-hotspots-list" class="hotspot-list" aria-label="最值得重看的動作差異時間點" hidden></ol>
     </section>
   </fieldset>
+  <!-- 獨立於 #compare 外，預覽播放時 operation() 停用 #compare 仍可由 updateFrameControls() 單獨控管定格截圖按鈕。 -->
+  <div id="snapshot-export-actions" class="actions"><button type="button" id="snapshot-export" disabled>匯出定格對照圖（PNG）</button></div>
   <!-- 監聽切換獨立於 #compare 外，共同預覽播放中仍可即時切換左／右耳而不必先暫停。 -->
   <section id="audio-monitor-section" aria-labelledby="audio-monitor-title">
     <h2 id="audio-monitor-title">預覽音訊監聽（僅限預覽）</h2>
@@ -193,7 +201,7 @@
   <section aria-labelledby="side-title">
     <h2 id="side-title">左右比較 · 並排看動作</h2>
     <p class="hint">左邊看示範，右邊看自己；使用上方的起點、鏡像與共同時間線對齊。</p>
-    <div class="actions"><button type="button" id="play" aria-controls="canvas adjusted-side-canvas" disabled>播放左右比較</button></div>
+    <div class="actions"><button type="button" id="play" aria-controls="canvas adjusted-side-canvas" disabled>播放左右比較</button><button type="button" id="side-snapshot" disabled>匯出並排定格 PNG</button></div>
     <!-- 局部放大鏡預設 1× 全身，維持原並排與匯出行為；兩側共用同一組縮放與平移，鏡像側自動反轉水平平移方向。 -->
     <fieldset id="loupe-controls" class="loupe-controls" aria-describedby="loupe-status" disabled><legend>同步局部放大鏡 · 看腳步與手勢框架</legend>
       <p id="loupe-status" class="hint" role="status">先選好老師與自己的影片，並確認兩片有共同的比較區間，即可使用腳步／手勢局部放大鏡。</p>
@@ -245,7 +253,7 @@
   <section aria-labelledby="overlay-title">
     <h2 id="overlay-title">疊影比較 · 看動作差在哪裡</h2>
     <p id="overlay-help" class="hint">把老師變成半透明，和自己重疊看。先用上方起點、偏移與鏡像對齊；暫停後可拖動共同時間線逐段比較。</p>
-    <div class="actions"><button type="button" id="overlay-play" aria-controls="overlay-canvas" disabled>播放疊影比較</button></div>
+    <div class="actions"><button type="button" id="overlay-play" aria-controls="overlay-canvas" disabled>播放疊影比較</button><button type="button" id="overlay-snapshot" disabled>匯出疊影定格 PNG</button></div>
     <label><span>老師可見度 <output id="overlay-opacity-value" for="overlay-opacity">50%</output></span><input id="overlay-opacity" type="range" min="0" max="100" step="1" value="50" aria-describedby="overlay-help" disabled></label>
     <p class="hint">往左讓老師更透明，0% 只看自己；往右讓老師更清楚。兩片的拍攝角度與人物大小越接近，越容易比。</p>
     <div class="overlay-workspace">

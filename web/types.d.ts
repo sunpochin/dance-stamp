@@ -224,6 +224,13 @@ export interface Elements {
   "auto-sync-status": HTMLParagraphElement;
   "offset": HTMLInputElement;
   "scrub": HTMLInputElement;
+  "comparison-frame-controls": HTMLDivElement;
+  "frame-prev": HTMLButtonElement;
+  "frame-next": HTMLButtonElement;
+  "frame-readout": HTMLSpanElement;
+  "snapshot-export": HTMLButtonElement;
+  "side-snapshot": HTMLButtonElement;
+  "overlay-snapshot": HTMLButtonElement;
   "intersection": HTMLParagraphElement;
   "diff-hotspots-analyze": HTMLButtonElement;
   "diff-hotspots-status": HTMLParagraphElement;
