@@ -47,8 +47,21 @@
         <!-- 選片文案不限定儲存位置；明列容器副檔名以相容系統選檔，實際能否播放仍由解碼驗證。 -->
         <button type="button" id="select-video" class="primary">選擇影片（MOV／MP4 等）</button><input id="reference-file" type="file" aria-label="選擇示範影片" accept=".mov,.mp4,.m4v,.webm,.mkv,video/*" hidden>
         <p id="reference-file-hint" class="hint">支援 MOV／MP4 等；選片不會自動上傳。</p></details>
-        <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
-        <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
+        <div id="reference-stage" class="reference-stage" tabindex="-1">
+          <!-- biome-ignore lint/a11y/useMediaCaption: 來源是使用者本機影片，不能憑空附上假字幕；本版不處理字幕生成。 -->
+          <video id="reference" aria-label="示範影片播放器" aria-describedby="audio-status" controls playsinline preload="metadata"></video>
+          <div id="reference-recall-curtain" class="recall-curtain recall-curtain-video" hidden>
+            <button type="button" id="reference-recall-reveal" class="recall-curtain-button" aria-label="盲練遮罩開啟中，點按或按空白鍵揭開畫面">
+              <span id="reference-recall-cue" class="recall-cue">聽音樂</span>
+              <span id="reference-recall-sub" class="recall-sub">盲練抽考中</span>
+              <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
+            </button>
+          </div>
+          <div id="recall-fs-bar" class="recall-fs-bar">
+            <button type="button" id="recall-fs-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+            <button type="button" id="recall-fs-exit">離開全螢幕盲練</button>
+          </div>
+        </div>
         <div class="follow-tools"><button type="button" id="reference-follow" disabled>框選老師並自動跟隨</button>
           <label class="check-label"><input type="checkbox" id="reference-follow-enabled" disabled>啟用老師跟隨裁切</label><button type="button" id="reference-follow-clear" disabled>清除老師選框</button>
           <p id="reference-follow-status" class="hint" role="status">尚未框選，使用完整畫面。</p></div>
@@ -134,18 +147,71 @@
     <!-- 起點只在兩側定位尺設定；保留原欄位供同一配方與暫藏工具使用，避免兩份輸入互相矛盾。 -->
     <label data-deferred>練習影片起點（秒）<input id="offset" type="number" value="0" step="0.01"></label>
     <p class="hint">起點用上方兩側影片的「設為起點」設定；下方按鈕只做細微對齊。只輸出兩段都有畫面的區間。</p>
+    <div class="actions" id="auto-sync-actions">
+      <button type="button" id="auto-sync" disabled>依音軌自動對齊起點</button>
+      <button type="button" id="auto-sync-undo" hidden disabled>還原原起點</button>
+    </div>
+    <p id="auto-sync-status" class="hint" role="status"></p>
     <fieldset id="offset-controls" class="actions"><legend>對齊微調</legend><button type="button" data-offset="-50">−50 毫秒</button><button type="button" data-offset="-10">−10 毫秒</button><button type="button" data-offset="10">＋10 毫秒</button><button type="button" data-offset="50">＋50 毫秒</button></fieldset>
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
     <p class="hint" id="comparison-pitch-status">比較預覽與 VS 的聲音會隨速度變調，以維持聲畫同步。</p>
     <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status" type="range" min="0" max="1" value="0" step="0.01"></label>
     <p id="intersection">選好右邊練習影片後，這裡會顯示可比較的長度。</p>
+    <section class="diff-hotspots" aria-labelledby="diff-hotspots-title">
+      <h3 id="diff-hotspots-title">Top-3 動作差異熱點（不打分數）</h3>
+      <p class="hint">在本機找出最值得重看的 3 個客觀動作差異時間點，不會給分數或好壞評價。若兩側已開啟人物跟隨，會直接比對追蹤軌跡；否則以本機動態輪廓分析（影像不離機）。</p>
+      <div class="actions"><button type="button" id="diff-hotspots-analyze" disabled>找出 Top-3 差異熱點</button></div>
+      <p id="diff-hotspots-status" class="hint" role="status" aria-live="polite">載入老師與自己的影片並確認共同區間後，就能找出最值得重看的 3 個動作差異時間點。只列出客觀差異，不打分數。</p>
+      <ol id="diff-hotspots-list" class="hotspot-list" aria-label="最值得重看的動作差異時間點" hidden></ol>
+    </section>
   </fieldset>
+  <!-- 監聽切換獨立於 #compare 外，共同預覽播放中仍可即時切換左／右耳而不必先暫停。 -->
+  <section id="audio-monitor-section" aria-labelledby="audio-monitor-title">
+    <h2 id="audio-monitor-title">預覽音訊監聽（僅限預覽）</h2>
+    <p id="audio-monitor-help" class="hint">切換預覽播放時想聽的聲音（戴耳機推薦「耳機左右分軌」：左耳老師音樂、右耳自己腳步與口頭數拍）。此控制<strong>僅影響畫面預覽監聽</strong>，VS 匯出仍嚴格只含老師原片音訊。</p>
+    <fieldset id="audio-monitor-controls" aria-describedby="audio-monitor-help monitor-status" disabled>
+      <legend>監聽模式</legend>
+      <div class="settings">
+        <label>聲道與監聽模式
+          <select id="monitor-mode" aria-describedby="audio-monitor-help monitor-status">
+            <option value="reference">老師原音（預設，自己靜音）</option>
+            <option value="self">只聽自己（腳步／口頭數拍）</option>
+            <option value="blend">雙軌混音比例（防爆音保護）</option>
+            <option value="split-lr">耳機左右分軌（左老師／右自己）</option>
+          </select>
+        </label>
+      </div>
+      <div id="monitor-blend-controls" class="settings" hidden>
+        <label><span>老師音量比例 <output id="monitor-ref-gain-value" for="monitor-ref-gain">70%</output></span><input id="monitor-ref-gain" type="range" min="0" max="100" step="1" value="70" aria-describedby="audio-monitor-help"></label>
+        <label><span>自己音量比例 <output id="monitor-self-gain-value" for="monitor-self-gain">50%</output></span><input id="monitor-self-gain" type="range" min="0" max="100" step="1" value="50" aria-describedby="audio-monitor-help"></label>
+      </div>
+      <p id="monitor-status" class="hint" role="status">僅限預覽：老師原音 100%、自己靜音。VS 匯出仍只含老師音訊。</p>
+    </fieldset>
+  </section>
   <!-- 播放入口跟各自畫面放同區，時間與聲源仍共用，避免兩套進度混在一起。 -->
   <section aria-labelledby="side-title">
     <h2 id="side-title">左右比較 · 並排看動作</h2>
     <p class="hint">左邊看示範，右邊看自己；使用上方的起點、鏡像與共同時間線對齊。</p>
     <div class="actions"><button type="button" id="play" aria-controls="canvas adjusted-side-canvas" disabled>播放左右比較</button></div>
+    <!-- 局部放大鏡預設 1× 全身，維持原並排與匯出行為；兩側共用同一組縮放與平移，鏡像側自動反轉水平平移方向。 -->
+    <fieldset id="loupe-controls" class="loupe-controls" aria-describedby="loupe-status" disabled><legend>同步局部放大鏡 · 看腳步與手勢框架</legend>
+      <p id="loupe-status" class="hint" role="status">先選好老師與自己的影片，並確認兩片有共同的比較區間，即可使用腳步／手勢局部放大鏡。</p>
+      <div class="actions loupe-presets">
+        <button type="button" id="loupe-full" aria-pressed="true">全身 1×</button>
+        <button type="button" id="loupe-footwork" aria-pressed="false">腳步特寫 2×</button>
+        <button type="button" id="loupe-upper-frame" aria-pressed="false">手勢框架 2×</button>
+      </div>
+      <div class="settings">
+        <label><span>縮放倍率 <output id="loupe-zoom-value" for="loupe-zoom">1.0×</output></span><input id="loupe-zoom" type="range" min="1" max="3" step="0.1" value="1" aria-describedby="loupe-status"></label>
+        <label><span>左右平移（往左看螢幕左側） <output id="loupe-pan-x-value" for="loupe-pan-x">0%</output></span><input id="loupe-pan-x" type="range" min="-100" max="100" step="5" value="0" aria-describedby="loupe-status"></label>
+        <label><span>上下平移（負值往上、正值往下） <output id="loupe-pan-y-value" for="loupe-pan-y">0%</output></span><input id="loupe-pan-y" type="range" min="-100" max="100" step="5" value="0" aria-describedby="loupe-status"></label>
+      </div>
+      <div class="actions">
+        <label class="check-label"><input id="loupe-export" type="checkbox">匯出 VS 時保留目前放大視角</label>
+        <button type="button" id="loupe-reset">重設放大鏡</button>
+      </div>
+    </fieldset>
     <!-- 比較動作需要直接看到左右畫面；預設展開，仍可手動收起以騰出空間。 -->
     <details id="side-preview" open><summary>查看左右並排預覽</summary><canvas id="canvas" width="1280" height="720" aria-label="左右比較合成畫面"></canvas></details>
     <section class="adjusted-side-section" aria-labelledby="adjusted-side-title">
@@ -199,7 +265,11 @@
           <label><span>上下位置 <output id="overlay-self-y-value" for="overlay-self-y">0%</output></span><input id="overlay-self-y" type="range" min="-200" max="200" step="0.5" value="0" aria-describedby="overlay-layout-help"></label>
         </fieldset>
       </div>
-      <button type="button" id="overlay-layout-reset">重設兩側大小與位置</button>
+      <div class="actions">
+        <button type="button" id="overlay-auto-align">一鍵等高對齊</button>
+        <button type="button" id="overlay-layout-reset">重設兩側大小與位置</button>
+      </div>
+      <p id="overlay-auto-align-status" class="hint" role="status"></p>
       <p class="hint">套用於疊影預覽與疊影匯出；換影片會重設，左右並排不套用大小與位置。</p>
     </fieldset>
     <div class="overlay-preview">
@@ -217,12 +287,33 @@
     <p id="output-status" role="status"></p>
     <progress id="progress" max="1" value="0" aria-label="合成進度"></progress>
     <!-- 未完成原片另給連結，失敗時才不會撤銷舊自拍與 VS 的下載。 -->
-    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" data-deferred disabled>系統分享 VS</button></div>
+    <div class="actions"><a id="reference-download" data-deferred="original" href="#canvas" hidden>下載老師原片</a><a id="take-download" data-deferred="original" href="#canvas" hidden>下載自拍原片</a><a id="partial-download" href="#canvas" hidden>下載未完成原片</a><a id="output-download" href="#canvas" hidden>下載 VS 影片</a><button type="button" id="share" hidden disabled>系統分享 VS</button></div>
     <!-- biome-ignore lint/a11y/useMediaCaption: 輸出沿用本機影片，本版未生成字幕，不以空字幕冒充可用字幕。 -->
     <video id="output" aria-label="已合成的比較影片播放器" controls playsinline hidden></video>
     <p class="hint">合成約需播放一次片段，請保持前景。下載後離開本站重新播放，核對畫面、聲音與鏡像。取消不會刪除原片。</p>
   </section>
+  <section id="contact-sheet-section" aria-labelledby="contact-sheet-title">
+    <h2 id="contact-sheet-title">8 拍分解動作小抄卡</h2>
+    <p class="hint">在裝置離線把 8 個關鍵拍點拼成單張 PNG 分鏡圖卡，方便存進手機相簿複習；不寫入檔名、不傳雲端、不做評分。</p>
+    <fieldset id="contact-sheet-controls" disabled><legend>小抄卡設定</legend>
+      <div class="settings">
+        <label>畫面來源<select id="contact-sheet-mode"><option value="reference">僅老師示範</option><option value="side-by-side">並排 VS 對照</option><option value="overlay">半透明疊影</option></select></label>
+        <label>排版方向<select id="contact-sheet-layout"><option value="2x4">2×4 直式（手機相簿友善）</option><option value="4x2">4×2 橫式（桌面寬螢幕）</option></select></label>
+        <label>第幾組八拍（有拍點時）<select id="contact-sheet-eight" disabled><option value="1">無拍點（依區間等分 8 拍）</option></select></label>
+      </div>
+      <div class="actions">
+        <button type="button" id="contact-sheet-export">匯出 8 拍小抄卡（PNG）</button>
+        <a id="contact-sheet-download" href="#contact-sheet-section" hidden>下載 8 拍小抄卡</a>
+      </div>
+    </fieldset>
+    <p id="contact-sheet-status" class="hint" role="status">先選好示範影片，即可產生「僅老師示範」小抄卡；載入練習影片後開放並排與疊影模式。</p>
+    <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
+  </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
+  <div class="beat-guide-bar" data-deferred>
+    <label class="beat-guide-toggle"><input id="beat-guide" type="checkbox" switch aria-describedby="beat-guide-status">疊加微弱拍點引導</label>
+    <p id="beat-guide-status" class="hint" role="status">預設關閉。依已保存的 BPM 與第一拍於練習播放時發出輕量拍點（不混入錄影與匯出音軌）。</p>
+  </div>
   <fieldset id="practice" data-deferred disabled><legend>練習與時間筆記</legend>
     <label>影片標題<input id="video-title" maxlength="500"></label><button type="button" id="save-title">儲存標題</button>
     <div class="settings"><label>課程老師<input id="video-teacher" maxlength="200"></label><label>課程舞風<input id="video-style" maxlength="200"></label><label>課程日期<input id="video-date" type="date"></label></div><p class="hint">「儲存標題」也會保存老師、舞風與日期；日期由你填寫，不以檔案時間猜測。</p>
@@ -235,7 +326,29 @@
       <p id="beat-status" class="hint" role="status">未設定拍點。</p>
       <p class="hint">拍數倒數依上方錄影速度放慢，老師停在 A 等倒數完成；不會自動移動 A 或改原片。錄影前請先保存或取消編輯。</p>
     </details>
-    <canvas id="practice-canvas" width="960" height="540" hidden aria-label="鏡像練習畫面"></canvas>
+    <fieldset id="recall-controls" class="recall-controls">
+      <legend>盲練遮罩（記憶抽考）</legend>
+      <div class="actions recall-modes">
+        <button type="button" data-recall-mode="off" aria-pressed="true">關閉</button>
+        <button type="button" data-recall-mode="alternate" aria-pressed="false">輪替抽考</button>
+        <button type="button" data-recall-mode="half-eight" aria-pressed="false">後半八拍遮罩</button>
+        <button type="button" data-recall-mode="audio-only" aria-pressed="false">全遮純聽音樂</button>
+        <button type="button" id="recall-peek" aria-pressed="false" hidden>暫時揭開畫面</button>
+        <button type="button" id="recall-fullscreen" hidden>全螢幕盲練（含遮罩）</button>
+      </div>
+      <p id="recall-status" class="hint" role="status" aria-live="polite" aria-atomic="true">盲練遮罩已關閉。</p>
+      <p class="hint">僅在練習播放時遮住示範畫面並保留原音訊，不計算分數或評價；暫停、點擊畫面或按空白鍵會立即揭開。錄影與匯出 VS 期間會自動停用。</p>
+    </fieldset>
+    <div class="practice-stage">
+      <canvas id="practice-canvas" width="960" height="540" hidden aria-label="鏡像練習畫面"></canvas>
+      <div id="practice-recall-curtain" class="recall-curtain recall-curtain-canvas" hidden>
+        <button type="button" id="practice-recall-reveal" class="recall-curtain-button" aria-label="盲練遮罩開啟中，點按或按空白鍵揭開鏡像畫面">
+          <span id="practice-recall-cue" class="recall-cue">聽音樂</span>
+          <span id="practice-recall-sub" class="recall-sub">盲練抽考中</span>
+          <span class="recall-hint">點按畫面或按空白鍵立即揭曉</span>
+        </button>
+      </div>
+    </div>
     <div class="actions"><button type="button" id="set-a">當下設為 A</button><button type="button" id="set-b">當下設為 B</button><button type="button" id="loop">開始 A–B 循環</button><button type="button" id="mark">標記當下時間</button></div>
     <p id="loop-status" class="hint">A–B 使用上方片段起訖；練習不限制影片長度，錄影最多 60 秒。</p>
     <form id="marker-form" hidden><label>標記標題<input id="marker-title" maxlength="500" required></label><div class="settings"><label>起點（秒）<input id="marker-start" type="number" min="0" step="0.001" required></label><label>終點（可留空）<input id="marker-end" type="number" min="0" step="0.001"></label></div><label>所屬動作<select id="marker-move"><option value="">不連結動作</option></select></label><label>筆記<textarea id="marker-note" maxlength="20000" rows="3"></textarea></label><button type="submit">儲存標記</button><button id="cancel-marker" type="button">取消編輯</button></form>
@@ -266,6 +379,61 @@
     </details>
     <details id="media-inventory"><summary>影片副本與重新連結</summary><p>查看哪些影片已存副本、哪些需要從硬碟重新選取，也能另外下載影片檔。</p><p id="media-summary" role="status"></p><fieldset id="inventory-controls"><legend>示範／自己／VS 另存</legend><button id="refresh-media" type="button">重新檢查清單</button><ul id="media-items"></ul></fieldset></details>
   </section>
+  <!-- 預設折疊且放在主播放器之外，避免干擾選片與比較；不標記 data-deferred，讓精簡介面也能檢視倒數與練習進度。 -->
+  <details id="practice-dashboard" class="practice-dashboard">
+    <summary>練舞熱度日曆與舞會倒數<span id="dashboard-summary-chip" class="dashboard-chip">本機統計</span></summary>
+    <p class="hint">100% 本機免帳號、無 AI 評分。舞會目標獨立保存在此瀏覽器，還原 v1／v2 筆記備份不會覆蓋目標設定。</p>
+    <div class="dashboard-grid">
+      <section class="dashboard-card" aria-labelledby="dashboard-countdown-title">
+        <h2 id="dashboard-countdown-title">下次舞會倒數與目標動作</h2>
+        <p id="dashboard-countdown-text" class="dashboard-countdown">尚未設定下次舞會日期</p>
+        <p id="dashboard-countdown-meta" class="hint"></p>
+        <ul id="dashboard-target-list" class="dashboard-list"></ul>
+        <p id="dashboard-missing-targets" class="hint notice" hidden></p>
+        <!-- 初始化讀取本機目標完成前保持停用，避免使用者早輸入的草稿被載入結果覆蓋。 -->
+        <fieldset id="dashboard-goal-controls" disabled>
+          <legend>編輯舞會目標</legend>
+          <div class="settings">
+            <label for="dashboard-party-name">舞會名稱（選填）<input id="dashboard-party-name" type="text" maxlength="120" placeholder="例如：週五 Salsa 舞會"></label>
+            <label for="dashboard-party-date">目標日期<input id="dashboard-party-date" type="date"></label>
+          </div>
+          <label for="dashboard-custom-targets">想練出來的目標動作（一行一項，最多 20 項）<textarea id="dashboard-custom-targets" rows="3" placeholder="例如：Shine 第 3 段&#10;右轉收腳"></textarea></label>
+          <div class="dashboard-move-picker">
+            <p class="hint">從動作庫勾選目標動作（依目前本機動作庫同步顯示熟練度）：</p>
+            <div id="dashboard-move-targets" class="dashboard-move-targets"></div>
+          </div>
+          <div class="actions">
+            <button id="dashboard-goal-save" type="button" class="primary">儲存舞會目標</button>
+            <button id="dashboard-goal-clear" type="button">清除目標</button>
+          </div>
+          <p id="dashboard-status" class="hint" role="status" aria-live="polite"></p>
+        </fieldset>
+      </section>
+      <section class="dashboard-card" aria-labelledby="dashboard-heatmap-title">
+        <h2 id="dashboard-heatmap-title">近 30 天練舞熱度日曆</h2>
+        <p id="dashboard-heatmap-summary" class="hint"></p>
+        <ol id="dashboard-heatmap-grid" class="dashboard-heatmap" aria-label="近 30 天每日跟跳次數"></ol>
+        <div class="dashboard-legend" aria-hidden="true">
+          <span>熱度：</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="0"></span>0 次</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="1"></span>1 次</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="2"></span>2–3 次</span>
+          <span class="dashboard-legend-item"><span class="dashboard-swatch" data-level="3"></span>4 次以上</span>
+        </div>
+        <p class="hint">只統計已完成的練習紀錄（ready），依裝置目前時區歸日；取消、失敗或分享檔佔位日期不計入。</p>
+      </section>
+      <section class="dashboard-card" aria-labelledby="dashboard-mastery-title">
+        <h2 id="dashboard-mastery-title">動作庫熟練度分佈</h2>
+        <div id="dashboard-mastery-bar" class="dashboard-bar" role="img" aria-label="動作庫熟練度分佈"></div>
+        <ul id="dashboard-mastery-counts" class="dashboard-list"></ul>
+        <p class="hint">依本人手動狀態與已完成練習的實際播放速度彙整，不會自動修改 #17 的「會了」狀態。</p>
+        <details>
+          <summary>展開各動作明細</summary>
+          <ul id="dashboard-mastery-details" class="dashboard-list"></ul>
+        </details>
+      </section>
+    </div>
+  </details>
   <details id="offline-panel" data-deferred><summary>離線、容量與更新</summary><p id="offline-status" role="status">正在檢查離線資源…</p><p id="capacity-status" role="status"></p><p id="persistence-status" role="status"></p><p id="update-status" role="status"></p><div class="actions"><button type="button" id="check-offline">重新檢查離線與容量</button><button type="button" id="request-persist">請求瀏覽器持久保存</button><button type="button" id="check-update">檢查新版</button></div><p class="hint">應用資源與影片副本分開保存。第一次開站需要連線；離線前請確認影片清單，JSON 不含影片。任何保存方式仍須另行備份。</p></details>
   <details data-deferred><summary>測試資訊（不含檔名或影像）</summary><pre id="diagnostics"></pre></details>
   <dialog id="share-dialog" aria-labelledby="share-title" aria-describedby="share-warning"><h2 id="share-title">選片段分享筆記</h2><p>這是筆記檔，不含影片。標題與時間一定包含；請先核對標題是否含私人內容。預設不選任何片段、練習或額外欄位。</p><p id="share-warning">另傳影片的畫面、聲音、檔名與內嵌資訊不受筆記篩選保護。已下載副本不能撤回。此入口只下載筆記檔。個人雲端或影片觀看連結須另從首頁選擇並確認；觀看頁不能當作原片重新連結。</p><fieldset id="share-controls"><legend>選取內容</legend><div id="share-items"></div><h3>額外允許的欄位（預設不包含）</h3><div id="share-fields"><label class="check-label"><input type="checkbox" value="note">筆記正文</label><label class="check-label"><input type="checkbox" value="teacher">老師</label><label class="check-label"><input type="checkbox" value="danceStyle">舞風</label><label class="check-label"><input type="checkbox" value="originalName">原檔名</label><label class="check-label"><input type="checkbox" value="recordedDate">拍攝日期</label></div><button id="share-preview" type="button">預覽分享檔內容</button><p id="share-summary" role="status"></p><h3>分享內容預覽</h3><div id="share-readable"></div><details><summary>檢視檔案完整內容（JSON）</summary><pre id="share-content"></pre></details><div class="actions"><button id="share-download" type="button" disabled>下載筆記分享檔</button><button id="share-system" type="button" hidden>交給系統分享筆記檔</button></div></fieldset><p class="hint">示範原片、自己的原片與已合成 VS 是不同檔案；VS 不能代替原片重連。舞伴已有相同原片時只需筆記。可下載後自行用一般檔案、Google Drive、Dropbox、iCloud Drive 或 AirDrop 傳送；無帳號或系統分享不可用時仍可下載。下載或交給系統不代表對方收到。</p><button id="share-cancel" type="button">關閉，保留原資料</button></dialog>

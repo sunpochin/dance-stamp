@@ -1,18 +1,44 @@
 {
   "name": "reviewlatch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Review-aware delivery gates for coding agents",
   "type": "module",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/sunpochin/reviewlatch.git" },
-  "bin": { "reviewlatch": "src/cli.ts" },
-  "exports": "./src/index.ts",
-  "files": ["src", "examples", "docs", "integrations", "action.yml", "AGENTS.md", "TECHNICAL.md", "CHANGELOG.md", "README.md", "README.zh-TW.md", "LICENSE", "NOTICE.md"],
-  "engines": { "bun": ">=1.4.2" },
+  "homepage": "https://github.com/sunpochin/reviewlatch#readme",
+  "bugs": { "url": "https://github.com/sunpochin/reviewlatch/issues" },
+  "keywords": [
+    "ai-agents",
+    "code-review",
+    "github-actions",
+    "pull-requests",
+    "merge-gate",
+    "security",
+    "devops",
+    "claude-code",
+    "codex",
+    "cli",
+    "bun",
+    "reviewlatch"
+  ],
+  "bin": { "reviewlatch": "./dist/cli.mjs" },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "import": "./dist/index.mjs",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "files": ["dist", "src", "examples", "assets", "docs", "action.yml", "AGENTS.md", "TECHNICAL.md", "CHANGELOG.md", "README.md", "README.zh-TW.md", "CONTRIBUTING.md", "LICENSE", "NOTICE.md"],
+  "engines": { "node": ">=18.0.0", "bun": ">=1.4.2" },
   "scripts": {
+    "build": "node scripts/build-npm.mjs",
+    "prepack": "bun run build",
+    "smoke:node": "bun run build && node dist/cli.mjs check --config examples/reviewlatch.json --snapshot examples/ready.json",
     "test": "bun test --isolate tests",
     "test:unit": "bun test --isolate tests/unit",
     "demo": "bun --no-env-file src/cli.ts check --config examples/reviewlatch.json --snapshot examples/ready.json",
+    "demo:audit": "bun --no-env-file src/cli.ts audit-history --snapshots examples/history.json --config examples/reviewlatch.json",
     "check": "bun --no-env-file src/cli.ts"
   }
 }

@@ -14,7 +14,10 @@ runner 上輪詢最多 10 分鐘等它，換來的是每張 PR 多付數分鐘 A
 另外從行內 review 留言數出「Codex 有 P1 意見的審查輪數」，到上限就停止重審請求（見 P1_ROUND_LIMIT）。
 */
 
-import { reviewedCommit } from '../vendor/reviewlatch/src/gate'
+// 上游 ReviewLatch v1 移除脆性文字解析，此處保留供 codex-review/current 狀態檢查辨識明確 commit 證據。
+export function reviewedCommit(body: string): string | null {
+  return /\*\*Reviewed commit:\*\*\s*`([0-9a-f]{7,40})`/i.exec(body)?.[1]?.toLowerCase() ?? null
+}
 
 export const CODEX_LOGIN = 'chatgpt-codex-connector[bot]'
 export const STATUS_CONTEXT = 'codex-review/current'
