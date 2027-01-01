@@ -193,6 +193,30 @@ export interface Elements {
   "gesture-action-replay": HTMLButtonElement;
   "gesture-action-toggle": HTMLButtonElement;
   "gesture-action-rate": HTMLButtonElement;
+  "ramp-panel": HTMLElement;
+  "ramp-controls": HTMLFieldSetElement;
+  "ramp-enabled": HTMLInputElement;
+  "ramp-config": HTMLDivElement;
+  "ramp-start": HTMLInputElement;
+  "ramp-target": HTMLInputElement;
+  "ramp-mode": HTMLSelectElement;
+  "ramp-step-label": HTMLLabelElement;
+  "ramp-step": HTMLInputElement;
+  "ramp-rounds-label": HTMLLabelElement;
+  "ramp-rounds": HTMLInputElement;
+  "ramp-rest-mode": HTMLSelectElement;
+  "ramp-rest-beats-label": HTMLLabelElement;
+  "ramp-rest-beats": HTMLInputElement;
+  "ramp-rest-seconds-label": HTMLLabelElement;
+  "ramp-rest-seconds": HTMLInputElement;
+  "ramp-plan": HTMLParagraphElement;
+  "ramp-status": HTMLParagraphElement;
+  "ramp-countdown": HTMLParagraphElement;
+  "ramp-progress": HTMLProgressElement;
+  "ramp-start-btn": HTMLButtonElement;
+  "ramp-pause-btn": HTMLButtonElement;
+  "ramp-stop-btn": HTMLButtonElement;
+  "ramp-reset-btn": HTMLButtonElement;
   "marker-form": HTMLFormElement;
   "marker-title": HTMLInputElement;
   "marker-start": HTMLInputElement;
@@ -294,6 +318,13 @@ export interface Elements {
   "beat-guide-status": HTMLParagraphElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
+export type TempoRampMode = 'step' | 'rounds';
+export type TempoRampRestMode = 'beats' | 'seconds';
+export type TempoRampPhase = 'idle' | 'playing' | 'resting' | 'paused' | 'completed' | 'cancelled';
+export interface TempoRampConfig { startRate: number; targetRate: number; mode: TempoRampMode; step: number; rounds: number; restMode: TempoRampRestMode; restBeats: number; restSeconds: number; bpm?: number }
+export interface TempoRampRestPlan { mode: TempoRampRestMode; beats: number; intervalMs: number; durationMs: number }
+export interface TempoRampState { phase: TempoRampPhase; config: TempoRampConfig; schedule: number[]; roundIndex: number; completedRounds: number; currentRate: number; nextRoundIndex: number | null; nextRate: number | null; restDurationMs: number; restRemainingMs: number; restBeatTotal: number; restBeatIntervalMs: number; restBeatRemaining: number; pausedFrom: 'playing' | 'resting' | null }
+export type TempoRampEvent = { type: 'START' } | { type: 'ROUND_ENDED' } | { type: 'REST_TICK'; remainingMs: number } | { type: 'PAUSE' } | { type: 'RESUME' } | { type: 'CANCEL' } | { type: 'RESET' };
 export interface Video { id: string; title: string; durationMs: number; revision: number; teacher?: string; danceStyle?: string; recordedDate?: string; beatGrid?: BeatGrid }
 export interface Asset { id: string; videoId?: string; kind: 'reference' | 'take' | 'vs'; byteLength: number; mimeType: string; originalName?: string; durationMs?: number; mediaIncluded?: boolean; state?: 'session-only' | 'copying' | 'ready' | 'missing' | 'interrupted' | 'failed'; storageKind?: 'session' | 'indexeddb' | 'external' }
 export interface Marker { id: string; videoId: string; startMs: number; endMs?: number; title: string; note: string; revision: number; moveId?: string }

@@ -7,6 +7,7 @@ import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { createAudioMonitor, formatMonitorControlStatus, formatReferenceAudioStatus, normalizeMonitorMode } from './audio-monitor.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn, beatGuideNextEvent, scheduleGuideBeat } from './beats.js';
+import { createTempoRampState, transitionTempoRamp, validateTempoRampConfig, buildTempoRampSchedule, formatTempoRampPlan, describeTempoRampState, formatRate, planRestBeatCues, unlockAudioForRest } from './tempo-ramp.js';
 import { createRecallState, setRecallMode, resetRecallLoop, advanceRecallLoop, setRecallPeek, toggleRecallPeek, evaluateRecallMask } from './recall-mask.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, readPartyGoal, writePartyGoal, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
@@ -138,6 +139,21 @@ let demoActive = false;
 let savedUserState = null;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0, practicePlaybackSession = 0;
+/** @type {number | null} */
+let practiceSeekTarget = null;
+/** @type {import('./types').TempoRampState | null} */
+let rampState = null;
+/** @type {(() => void) | null} */
+let rampRestCancel = null;
+// 爬坡提示音使用獨立 AudioContext，避免呼叫 prepareAudio() 不可逆綁定 reference 聲路。
+/** @type {AudioContext | undefined} */ let rampCueAudio;
+let rampAdvancing = false, rampNeedsRewind = false, rampLastStatus = '', rampLastCountdown = '';
+/** @type {{ mode: 'audio' | 'clock', startSec: number, deadlineMs: number, totalMs: number } | null} */
+let rampRestClock = null;
+
+function isRampRunning() { return !!rampState && (rampState.phase === 'playing' || rampState.phase === 'resting'); }
+function isRampPaused() { return rampState?.phase === 'paused'; }
+function rampOwnsPlayback() { return isRampRunning() || isRampPaused(); }
 let recallState = createRecallState(), lastRecallStatus = '', lastRecallReason = '', lastRecallCue = '';
 
 let lastGestureRunning = false;
@@ -160,6 +176,10 @@ const gestureRemote = createGestureRemoteController({
       return togglePracticePlayback(source);
     }
     if (action === 'cycle_rate') {
+      // 自動爬坡擁有並停用 #practice-rate；進行或暫停中不得由手勢遙控搶改速度。
+      if (rampOwnsPlayback()) {
+        return { ok: false, message: '自動爬坡練習進行中，請先停止爬坡再切換練習速度。' };
+      }
       const next = nextSlowPracticeRate(Number($('practice-rate').value));
       $('practice-rate').value = String(next);
       applyPracticeSettings();
@@ -201,7 +221,7 @@ function clearAutoSyncUndo(resetStatus = false) {
 }
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
-  const stoppable = !!active || !!camera || gestureRemote.isActive() || looping || practiceStarting || !reference.paused || !self.paused || following.playing();
+  const stoppable = !!active || !!camera || gestureRemote.isActive() || looping || practiceStarting || isRampRunning() || !reference.paused || !self.paused || following.playing();
   $('stop').toggleAttribute('data-stoppable', stoppable);
   // 閒置會收起停止鍵，先交回可見控制，避免鍵盤焦點落在已隱藏的按鈕。
   if (comparisonOnly && !stoppable && document.activeElement === $('stop')) focusControl(operationTrigger || (referenceDurationMs ? reference : $('select-video')));
@@ -332,6 +352,7 @@ function updateControls() {
   // 錄製後固定來源區間與速度，避免調校時悄悄改變自拍的時間意義。
   for (const id of /** @type {const} */ (['start', 'end', 'rate'])) $(id).disabled = !!selfDurationMs && !existingMode;
   $('practice').disabled = !currentVideoId || !!active;
+  $('ramp-controls').disabled = !currentVideoId || !!active;
   $('beat-guide').disabled = !currentVideoId || !!active;
   $('try-demo').disabled = !!active || storageUnconfirmed();
   $('clear-demo').hidden = !demoActive;
@@ -344,7 +365,7 @@ function updateControls() {
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = !!active;
   if (storageUnconfirmed()) {
     // 停止接受可能改寫或換掉當次影片的操作；原生下載連結及救援備份在 fieldset 外，仍可使用。
-    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
+    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
     for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = el.id !== 'backup' || !!active;
     showStorageRecovery();
   }
@@ -544,6 +565,7 @@ async function operation(task) {
   reference.controls = false; self.controls = false;
   updateOverlayControls();
   $('practice').disabled = true;
+  $('ramp-controls').disabled = true;
   $('beat-guide').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
@@ -880,6 +902,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   });
   if (!selected) return;
   stopBeatGuide({ close: true });
+  stopRampCueAudio({ close: true });
   clearMarkerEditor(); referenceDurationMs = selected.duration; currentReferenceFile = selected.file;
   download('reference-download', selected.file, 'dance-reference'); updateAudioStatus();
   if (pendingLinkId) {
@@ -1621,11 +1644,12 @@ $('stop').addEventListener('click', () => {
 for (const video of [reference, self]) for (const type of ['play', 'pause', 'ended']) video.addEventListener(type, updateStopControl);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
 window.addEventListener('orientationchange', stop);
-document.addEventListener('freeze', () => { stop(); audio?.suspend().catch(() => {}); });
+document.addEventListener('freeze', () => { stop(); audio?.suspend().catch(() => {}); stopRampCueAudio({ close: false }); });
 window.addEventListener('pagehide', e => {
   gestureRemote.disable('離頁已停止手勢遙控並釋放相機。');
   stop();
   stopBeatGuide({ close: !e.persisted });
+  stopRampCueAudio({ close: !e.persisted });
   // BFCache 仍保留同一個 video／音訊來源，不能關掉 context 後再替它建立第二個來源節點。
   if (e.persisted) { audio?.suspend().catch(() => {}); return; }
   audio?.close().catch(() => {});
@@ -1664,6 +1688,7 @@ function resetBeatEditor() {
   $('beat-count-in').value = String(grid?.countInBeats || 0);
   $('beat-status').textContent = grid ? `已保存：原速 ${grid.bpm} BPM，第一拍 ${grid.firstBeatMs / 1000} 秒；${grid.countInBeats ? `${grid.countInBeats} 拍提示音倒數` : '使用秒倒數'}。` : '未設定拍點；使用秒數與秒倒數。';
   renderBeatPosition();
+  renderRampPlan();
   renderRecallMask();
   if ($('beat-guide').checked) {
     if (!grid || !referenceDurationMs) stopBeatGuide({ close: true });
@@ -2471,6 +2496,138 @@ function clearPracticeWatch() {
   }
   practiceFrame = undefined;
 }
+function cancelRampRestAudio() {
+  const cancel = rampRestCancel;
+  rampRestCancel = null;
+  if (cancel) cancel();
+}
+/** @param {{ close?: boolean }} [options] */
+function stopRampCueAudio({ close = false } = {}) {
+  cancelRampRestAudio();
+  if (close && rampCueAudio) {
+    // 先摘除參考再 close，避免關閉期間另一道 async 啟動誤關新的 AudioContext。
+    const ctx = rampCueAudio;
+    rampCueAudio = undefined;
+    ctx.close().catch(() => {});
+  } else if (!close && rampCueAudio) {
+    rampCueAudio.suspend().catch(() => {});
+  }
+}
+function snapshotRampRestRemaining() {
+  if (rampState?.phase !== 'resting' || !rampRestClock) return;
+  const elapsedMs = rampRestClock.mode === 'audio' && rampCueAudio?.state === 'running'
+    ? Math.max(0, (rampCueAudio.currentTime - rampRestClock.startSec) * 1000)
+    : Math.max(0, rampRestClock.totalMs - (rampRestClock.deadlineMs - performance.now()));
+  const remainingMs = Math.max(0, rampRestClock.totalMs - elapsedMs);
+  rampState = transitionTempoRamp(rampState, { type: 'REST_TICK', remainingMs });
+}
+function readRampInput() {
+  const bpm = state ? currentVideo()?.beatGrid?.bpm : undefined;
+  return {
+    bpm,
+    input: {
+      startRate: $('ramp-start').value,
+      targetRate: $('ramp-target').value,
+      mode: $('ramp-mode').value,
+      step: $('ramp-step').value,
+      rounds: $('ramp-rounds').value,
+      restMode: $('ramp-rest-mode').value,
+      restBeats: $('ramp-rest-beats').value,
+      restSeconds: $('ramp-rest-seconds').value,
+    },
+  };
+}
+function syncRampModeFields() {
+  const byStep = $('ramp-mode').value === 'step';
+  $('ramp-step-label').hidden = !byStep;
+  $('ramp-rounds-label').hidden = byStep;
+  const byBeats = $('ramp-rest-mode').value === 'beats';
+  $('ramp-rest-beats-label').hidden = !byBeats;
+  $('ramp-rest-seconds-label').hidden = byBeats;
+}
+function renderRampPlan() {
+  syncRampModeFields();
+  if (!$('ramp-enabled').checked) return;
+  const { input, bpm } = readRampInput();
+  try {
+    const config = validateTempoRampConfig(input, { bpm });
+    const schedule = buildTempoRampSchedule(config);
+    let hint = formatTempoRampPlan(config, schedule);
+    if (config.restMode === 'beats' && schedule.length > 1) {
+      const sampleSec = (config.restBeats * 60) / (config.bpm ?? 120) / schedule[1];
+      hint += `（下一輪首次約 ${sampleSec.toFixed(1)} 秒）`;
+    } else if (config.restMode === 'seconds' && bpm) {
+      hint += ` · 已保存 ${bpm} BPM，可切換拍數倒數`;
+    }
+    $('ramp-plan').textContent = hint;
+    if (!rampState || rampState.phase === 'idle') {
+      rampState = createTempoRampState(input, { bpm });
+      renderRampUI();
+    }
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('ramp-plan').textContent = error.message;
+    // 設定驗證失敗且尚未鎖定播放時，同步清掉舊狀態並重繪，避免殘留已完成／已停止進度。
+    if (!rampOwnsPlayback()) {
+      rampState = null;
+      renderRampUI();
+    }
+  }
+}
+function renderRampUI() {
+  const enabled = $('ramp-enabled').checked;
+  $('ramp-config').hidden = !enabled;
+  const locked = rampOwnsPlayback();
+  for (const id of /** @type {const} */ (['ramp-enabled', 'ramp-start', 'ramp-target', 'ramp-mode', 'ramp-step', 'ramp-rounds', 'ramp-rest-mode', 'ramp-rest-beats', 'ramp-rest-seconds', 'practice-rate'])) {
+    $(id).disabled = locked;
+  }
+  if (!enabled) return;
+  if (!rampState) {
+    rampLastStatus = '請先確認上方爬坡設定。';
+    rampLastCountdown = '';
+    $('ramp-status').textContent = rampLastStatus;
+    $('ramp-countdown').hidden = true;
+    $('ramp-progress').max = 1;
+    $('ramp-progress').value = 0;
+    $('ramp-start-btn').textContent = '開始爬坡';
+    $('ramp-pause-btn').hidden = true;
+    $('ramp-stop-btn').hidden = true;
+    return;
+  }
+  const view = describeTempoRampState(rampState);
+  // 只在輪次或階段文字真的改變時寫入 live region，避免倒數更新洗版干擾讀屏器。
+  if (view.status !== rampLastStatus) {
+    $('ramp-status').textContent = view.status;
+    rampLastStatus = view.status;
+  }
+  if (view.countdown !== rampLastCountdown) {
+    $('ramp-countdown').textContent = view.countdown;
+    $('ramp-countdown').hidden = !view.countdown;
+    rampLastCountdown = view.countdown;
+  }
+  $('ramp-progress').max = Math.max(1, view.progressMax);
+  $('ramp-progress').value = view.progressValue;
+  const phase = rampState.phase;
+  $('ramp-start-btn').textContent = phase === 'idle' ? '開始爬坡' : phase === 'completed' || phase === 'cancelled' ? '重新開始' : '重跑';
+  $('ramp-pause-btn').hidden = phase !== 'playing' && phase !== 'resting' && phase !== 'paused';
+  $('ramp-pause-btn').textContent = phase === 'paused' ? '繼續' : '暫停';
+  $('ramp-stop-btn').hidden = phase !== 'playing' && phase !== 'resting' && phase !== 'paused';
+}
+function stopRampInternal(resetToIdle) {
+  stopRampCueAudio({ close: false });
+  // 輪間倒數時 reference 已是 paused，再次 pause() 不會觸發 pause 事件，需主動暫停非 operation 持有的主音訊圖。
+  if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
+  rampRestClock = null;
+  rampAdvancing = false;
+  rampNeedsRewind = false;
+  if (rampState) {
+    if (resetToIdle) rampState = transitionTempoRamp(rampState, { type: 'RESET' });
+    else if (rampState.phase === 'playing' || rampState.phase === 'resting' || rampState.phase === 'paused') {
+      rampState = transitionTempoRamp(rampState, { type: 'CANCEL' });
+    }
+  }
+  renderRampUI();
+}
 function currentRecallView() {
   const grid = state && currentVideo()?.beatGrid;
   // 與拍號顯示同樣取整到毫秒，避免畫面秒數、拍號與後半八拍遮罩切換點不一致。
@@ -2757,12 +2914,15 @@ function stopPractice() {
   // 停止練習時獨立遞增播放會話，與 watchPractice 內部更新的 practiceToken 分開，避免正常 resume 被誤判為取消。
   practicePlaybackSession++;
   looping = false; practiceStarting = false; clearPracticeWatch(); practiceController?.abort(); practiceController = null; practiceSeek = null;
+  const hadRamp = rampOwnsPlayback();
+  stopRampInternal(false);
+  // 停止爬坡後還原手動變速下拉的預設值，不讓爬坡尾端速度悄悄留著。
+  if (hadRamp) applyPracticeSettings();
   recallState = setRecallPeek(recallState, false);
   stopBeatGuide({ close: !$('beat-guide').checked });
   reference.pause(); $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍'; renderRecallMask(); updateStopControl();
 }
-function applyPracticeSettings() {
-  const rate = Number($('practice-rate').value);
+function applyReferenceRate(rate) {
   // 媒體操作暫用錄影速度，結束後還給練習選項；load 與原生播放也沿用同一預設。
   reference.defaultPlaybackRate = rate; reference.playbackRate = rate;
   if ('preservesPitch' in reference) {
@@ -2771,6 +2931,9 @@ function applyPracticeSettings() {
   } else $('pitch-status').textContent = '此瀏覽器未提供音高保持，變速時聲音可能變調。';
   if (!active && !reference.paused && $('beat-guide').checked) resetBeatGuideSchedule();
   else if (!active) refreshBeatGuideStatus();
+}
+function applyPracticeSettings() {
+  applyReferenceRate(Number($('practice-rate').value));
 }
 function drawPractice() {
   renderBeatPosition();
@@ -2789,7 +2952,18 @@ async function rewindPractice(seconds, signal, advanceLoop = false) {
   }
   const pending = (async () => {
     if (reference.seeking) await mediaAction(reference, 'seeked', () => {}, signal);
-    await seek(reference, seconds, signal);
+    const shouldSeek = !(Math.abs(reference.currentTime - seconds) < 0.001 && reference.readyState >= 2)
+      && Number.isFinite(seconds) && seconds >= 0 && reference.readyState >= 1;
+    signal?.throwIfAborted();
+    // 獨立記錄程式發起的跳轉目標，避免暫停先清掉 practiceSeek 後，晚到的 seeking 事件被誤判為手動跳轉。
+    if (shouldSeek) practiceSeekTarget = seconds;
+    try {
+      await seek(reference, seconds, signal);
+    } catch (error) {
+      // 尚未實際觸發原生 seeking 就失敗時清掉標記；若已開始 seeking 卻被取消等待，則留給 seeking 事件消費。
+      if (!reference.seeking && practiceSeekTarget === seconds) practiceSeekTarget = null;
+      throw error;
+    }
     // 只在實際回捲完成且仍處於 A–B 循環時推進輪次，避免中止或 tick／ended 雙重計數。
     if (advanceLoop && looping && !active && !signal.aborted) {
       recallState = advanceRecallLoop(recallState);
@@ -2815,6 +2989,267 @@ async function playLoopFromA(controller, advanceLoop = false) {
 function practiceRange() {
   return parsePracticeRange($('start').value, $('end').value, referenceDurationMs);
 }
+async function playRampRound(controller, seekToA = true) {
+  practiceStarting = true; updateStopControl();
+  try {
+    if (rampState?.phase !== 'playing') return;
+    const { a } = practiceRange();
+    if (seekToA) {
+      // 記錄回捲尚未完成，若啟動途中被暫停，續播時會補完回到 A 的定位。
+      rampNeedsRewind = true;
+      reference.pause();
+      await rewindPractice(a, controller.signal);
+      controller.signal.throwIfAborted();
+      if (controller === practiceController) rampNeedsRewind = false;
+    }
+    applyReferenceRate(rampState.currentRate);
+    renderRampUI();
+    await mediaAction(reference, 'playing', () => reference.play(), controller.signal);
+    controller.signal.throwIfAborted();
+    if (controller === practiceController && !reference.paused) watchPractice();
+  } finally {
+    if (controller === practiceController) { practiceStarting = false; updateStopControl(); }
+  }
+}
+async function runRampRest(controller) {
+  if (rampState?.phase !== 'resting') return;
+  const totalMs = Math.max(0, rampState.restRemainingMs);
+  if (totalMs <= 0) {
+    rampState = transitionTempoRamp(rampState, { type: 'REST_TICK', remainingMs: 0 });
+    await playRampRound(controller, true);
+    return;
+  }
+  /** @type {{ mode: 'audio' | 'clock', startSec: number, deadlineMs: number, totalMs: number }} */
+  let clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
+  if (rampState.restBeatTotal > 0) {
+    const { beats, firstCueDelayMs } = planRestBeatCues(totalMs, rampState.restBeatIntervalMs, rampState.restBeatTotal);
+    if (beats > 0) {
+      /** @type {AudioContext | undefined} */
+      let cueCtx;
+      const unlockCue = async () => {
+        if (!rampCueAudio || rampCueAudio.state === 'closed') rampCueAudio = new AudioContext();
+        cueCtx = rampCueAudio;
+        await cueCtx.resume();
+        if (cueCtx.state !== 'running') throw new Error('提示音音訊環境尚未啟動。');
+      };
+      const suspendIfIdle = () => {
+        if (cueCtx && rampCueAudio === cueCtx && (active || rampState?.phase !== 'resting' || rampRestClock?.mode !== 'audio') && cueCtx.state === 'running') {
+          cueCtx.suspend().catch(() => {});
+        }
+      };
+      const readiness = await unlockAudioForRest(unlockCue, {
+        signal: controller.signal,
+        timeoutMs: 300,
+        onLateUnlock: suspendIfIdle,
+      });
+      controller.signal.throwIfAborted();
+      if (readiness === 'ready' && cueCtx && rampCueAudio === cueCtx) {
+        try {
+          const audioStart = cueCtx.currentTime + 0.05;
+          // 重用 beats.js 既有監聽端提示音排程並對齊原拍格，確保倒數聲不進影片輸出音軌且拍間續數不失拍。
+          rampRestCancel = scheduleCountIn(cueCtx, { beats, intervalMs: rampState.restBeatIntervalMs, durationMs: beats * rampState.restBeatIntervalMs }, audioStart + firstCueDelayMs / 1000);
+          // 等完音訊解鎖再重算備援截止時間，避免慢速解鎖吞掉原本的休息倒數秒數。
+          clock = { mode: 'audio', startSec: audioStart, deadlineMs: performance.now() + totalMs + 50, totalMs };
+        } catch {
+          suspendIfIdle();
+          controller.signal.throwIfAborted();
+          // 音訊未解鎖或被拒時退回純計時倒數，並重算截止時間避免休息階段直接跳過。
+          clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
+          status('無法播放拍點提示音，改以畫面倒數緩衝。');
+        }
+      } else {
+        // 音訊解鎖逾時或被拒時直接切回視覺倒數，避免休息階段永遠卡住。
+        clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
+        status('無法播放拍點提示音，改以畫面倒數緩衝。');
+      }
+    }
+  }
+  rampRestClock = clock;
+  renderRampUI();
+  try {
+    while (controller === practiceController && rampState?.phase === 'resting') {
+      controller.signal.throwIfAborted();
+      const cue = rampCueAudio;
+      const elapsedMs = clock.mode === 'audio' && cue?.state === 'running'
+        ? Math.max(0, (cue.currentTime - clock.startSec) * 1000)
+        : Math.max(0, clock.totalMs - (clock.deadlineMs - performance.now()));
+      const remainingMs = Math.max(0, clock.totalMs - elapsedMs);
+      rampState = transitionTempoRamp(rampState, { type: 'REST_TICK', remainingMs });
+      renderRampUI();
+      if (rampState.phase === 'playing') break;
+      await wait(50, controller.signal);
+    }
+  } finally {
+    if (rampRestClock === clock) {
+      // 倒數結束或中止時一併掛起獨立提示音環境，避免下一輪播放期間背景空轉。
+      stopRampCueAudio({ close: false });
+      rampRestClock = null;
+    }
+  }
+  controller.signal.throwIfAborted();
+  if (controller === practiceController && rampState?.phase === 'playing') {
+    status(`進入第 ${rampState.roundIndex + 1}/${rampState.schedule.length} 輪 · ${formatRate(rampState.currentRate)}`);
+    await playRampRound(controller, true);
+  }
+}
+async function handleRampRoundEnded(controller) {
+  // 以旗標擋下 tick 與 ended 同時抵達，避免單一輪次跳升兩段速度。
+  if (rampAdvancing || controller !== practiceController || rampState?.phase !== 'playing') return;
+  rampAdvancing = true;
+  try {
+    clearPracticeWatch();
+    reference.pause();
+    rampState = transitionTempoRamp(rampState, { type: 'ROUND_ENDED' });
+    if (rampState.phase === 'completed') {
+      // 須先清掉 rampAdvancing 再把 practiceController 歸零，否則 finally 判斷相等會失敗而永久吞掉 pause 事件。
+      rampAdvancing = false;
+      rampNeedsRewind = false;
+      practiceController = null;
+      applyPracticeSettings();
+      // 自然播到片尾結束最後一輪時不會再觸發第二次 pause 事件，需主動掛起提示音環境。
+      stopRampCueAudio({ close: false });
+      renderRampUI();
+      updateStopControl();
+      status(`已完成全部 ${rampState.schedule.length} 輪爬坡練習，可按「重新開始」再練一次。`);
+      return;
+    }
+    if (rampState.phase === 'playing') {
+      renderRampUI();
+      status(`進入第 ${rampState.roundIndex + 1}/${rampState.schedule.length} 輪 · ${formatRate(rampState.currentRate)}`);
+      await playRampRound(controller, true);
+      return;
+    }
+    if (rampState.phase === 'resting') {
+      renderRampUI();
+      const { a } = practiceRange();
+      await rewindPractice(a, controller.signal);
+      controller.signal.throwIfAborted();
+      // 純秒數休息不使用拍點提示音，進入倒數前先掛起提示音環境避免背景空轉。
+      if (rampState.restBeatTotal === 0) stopRampCueAudio({ close: false });
+      // 狀態已轉為 resting（不會重複觸發 ROUND_ENDED），進入倒數前釋放旗標以免下一輪播放吃掉暫停事件。
+      if (controller === practiceController) rampAdvancing = false;
+      status(`休息緩衝後進入第 ${(rampState.nextRoundIndex ?? 0) + 1}/${rampState.schedule.length} 輪 · ${formatRate(rampState.nextRate ?? rampState.currentRate)}`);
+      await runRampRest(controller);
+    }
+  } catch (caught) {
+    if (controller !== practiceController) return;
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    stopPractice();
+    if (error.name !== 'AbortError') status(error.message);
+  } finally {
+    if (controller === practiceController) rampAdvancing = false;
+  }
+}
+async function startRamp() {
+  if (active) return;
+  let nextState;
+  try {
+    const { input, bpm } = readRampInput();
+    nextState = createTempoRampState(input, { bpm });
+    practiceRange();
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    status(error.message);
+    $('ramp-plan').textContent = error.message;
+    return;
+  }
+  // 先清掉既有單純 A–B 循環或舊爬坡，確保兩種練習模式互斥不打架。
+  looping = false; practiceStarting = false; clearPracticeWatch();
+  cancelRampRestAudio(); rampRestClock = null; rampAdvancing = false; rampNeedsRewind = false;
+  practiceController?.abort(); practiceSeek = null;
+  $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍';
+  const controller = new AbortController();
+  practiceController = controller;
+  rampState = transitionTempoRamp(nextState, { type: 'START' });
+  // 拍數倒數模式於 Start 手勢同步堆疊暖機獨立提示音 AudioContext，絕不綁定 reference 的 MediaElementSource。
+  if (nextState.config.restMode === 'beats' && nextState.schedule.length > 1) {
+    try {
+      if (!rampCueAudio || rampCueAudio.state === 'closed') rampCueAudio = new AudioContext();
+      const ctx = rampCueAudio;
+      ctx.resume().then(() => {
+        if (rampCueAudio === ctx && (active || rampState?.phase !== 'resting' || rampRestClock?.mode !== 'audio')) {
+          ctx.suspend().catch(() => {});
+        }
+      }).catch(() => {});
+    } catch {
+      stopRampCueAudio({ close: true });
+    }
+  }
+  renderRampUI();
+  updateStopControl();
+  try {
+    status(`開始爬坡練習：第 1/${rampState.schedule.length} 輪 · ${formatRate(rampState.currentRate)}`);
+    await playRampRound(controller, true);
+  } catch (caught) {
+    if (controller !== practiceController) return;
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    stopPractice();
+    if (error.name !== 'AbortError') status(error.message);
+  }
+}
+function pauseRamp() {
+  if (!rampState || (rampState.phase !== 'playing' && rampState.phase !== 'resting')) return;
+  if (rampState.phase === 'resting') snapshotRampRestRemaining();
+  stopRampCueAudio({ close: false });
+  // 輪間倒數時 reference 已是 paused，再次 pause() 不會觸發 pause 事件，需主動暫停非 operation 持有的主音訊圖。
+  if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
+  rampRestClock = null;
+  rampAdvancing = false;
+  clearPracticeWatch();
+  practiceStarting = false;
+  const previous = practiceController;
+  practiceController = null;
+  practiceSeek = null;
+  previous?.abort();
+  rampState = transitionTempoRamp(rampState, { type: 'PAUSE' });
+  reference.pause();
+  renderRampUI();
+  updateStopControl();
+  status('爬坡練習已暫停，可按「繼續」或「停止爬坡」。');
+}
+async function resumeRamp() {
+  if (active || !rampState || rampState.phase !== 'paused') return;
+  const controller = new AbortController();
+  practiceController = controller;
+  rampState = transitionTempoRamp(rampState, { type: 'RESUME' });
+  renderRampUI();
+  updateStopControl();
+  try {
+    if (rampState.phase === 'resting') {
+      status(`繼續倒數緩衝，準備第 ${(rampState.nextRoundIndex ?? 0) + 1}/${rampState.schedule.length} 輪 · ${formatRate(rampState.nextRate ?? rampState.currentRate)}`);
+      await runRampRest(controller);
+    } else if (rampState.phase === 'playing') {
+      status(`繼續第 ${rampState.roundIndex + 1}/${rampState.schedule.length} 輪 · ${formatRate(rampState.currentRate)}`);
+      // 啟動途中的初始回捲若被中斷，續播時必須補完回到 A；正常輪中暫停則維持原位置。
+      await playRampRound(controller, rampNeedsRewind);
+    }
+  } catch (caught) {
+    if (controller !== practiceController) return;
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    stopPractice();
+    if (error.name !== 'AbortError') status(error.message);
+  }
+}
+function resetRamp() {
+  if (active) return;
+  looping = false; practiceStarting = false; clearPracticeWatch();
+  stopRampCueAudio({ close: false });
+  // 輪間倒數時 reference 已是 paused，再次 pause() 不會觸發 pause 事件，需主動暫停非 operation 持有的主音訊圖。
+  if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
+  rampRestClock = null; rampAdvancing = false; rampNeedsRewind = false;
+  practiceController?.abort(); practiceController = null; practiceSeek = null;
+  reference.pause(); $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍';
+  try {
+    const { input, bpm } = readRampInput();
+    rampState = createTempoRampState(input, { bpm });
+  } catch {
+    rampState = null;
+  }
+  applyPracticeSettings();
+  renderRampPlan();
+  renderRampUI();
+  updateStopControl();
+}
 function watchPractice() {
   if (active) return;
   clearPracticeWatch(); practiceController ??= new AbortController();
@@ -2824,7 +3259,16 @@ function watchPractice() {
     practiceFrame = undefined;
     if (active || reference.paused || document.hidden) return;
     drawPractice();
-    if (looping && !reference.seeking) {
+    if (rampState?.phase === 'playing' && !reference.seeking) {
+      try {
+        const { a, b } = practiceRange();
+        if (reference.currentTime >= b) { void handleRampRoundEnded(owner); return; }
+        if (reference.currentTime < a - 0.15) await rewindPractice(a, owner.signal);
+      } catch (caught) {
+        if (owner !== practiceController || token !== practiceToken) return;
+        const error = caught instanceof Error ? caught : new Error(String(caught)); if (error.name !== 'AbortError') status(error.message); stopPractice(); return;
+      }
+    } else if (looping && !reference.seeking) {
       try {
         const { a, b } = practiceRange();
         // 抵達 B 才算完成一輪盲練；若只是手動往回改 A，不能誤計為多跑一輪。
@@ -2877,19 +3321,57 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
   toggleRecallPeekUI(false);
 });
-$('practice-rate').addEventListener('change', () => { if (!active) applyPracticeSettings(); });
+$('practice-rate').addEventListener('change', () => { if (!active && !rampOwnsPlayback()) applyPracticeSettings(); });
 $('practice-mirror').addEventListener('change', () => { $('practice-canvas').hidden = !$('practice-mirror').checked; if (!active) drawPractice(); });
 $('beat-guide').addEventListener('change', () => {
   if ($('beat-guide').checked) warmBeatGuideAudio();
   else stopBeatGuide({ close: true });
 });
-reference.addEventListener('seeked', () => { if (!active) { drawPractice(); if (!reference.paused && $('beat-guide').checked) resetBeatGuideSchedule(); } });
+$('ramp-enabled').addEventListener('change', () => {
+  if (rampOwnsPlayback()) { $('ramp-enabled').checked = true; return; }
+  if ($('ramp-enabled').checked) {
+    renderRampPlan();
+    renderRampUI();
+  } else {
+    rampState = null;
+    rampLastStatus = '';
+    rampLastCountdown = '';
+    renderRampUI();
+  }
+});
+for (const id of /** @type {const} */ (['ramp-start', 'ramp-target', 'ramp-mode', 'ramp-step', 'ramp-rounds', 'ramp-rest-mode', 'ramp-rest-beats', 'ramp-rest-seconds'])) {
+  $(id).addEventListener('input', () => {
+    if (rampOwnsPlayback()) return;
+    if (rampState && rampState.phase !== 'idle') rampState = null;
+    renderRampPlan();
+  });
+}
+$('ramp-start-btn').addEventListener('click', () => { void startRamp(); });
+$('ramp-pause-btn').addEventListener('click', () => { if (isRampPaused()) void resumeRamp(); else pauseRamp(); });
+$('ramp-stop-btn').addEventListener('click', () => { stopPractice(); status('已停止爬坡練習；可按「重新開始」重跑或改回手動速度。'); });
+$('ramp-reset-btn').addEventListener('click', () => { resetRamp(); status('已重設爬坡練習設定。'); });
+reference.addEventListener('seeked', () => {
+  if (!reference.seeking) practiceSeekTarget = null;
+  if (!active) {
+    drawPractice();
+    if (!reference.paused && $('beat-guide').checked) resetBeatGuideSchedule();
+  }
+});
 reference.addEventListener('ratechange', () => { if (!active && !reference.paused && $('beat-guide').checked) resetBeatGuideSchedule(); });
 reference.addEventListener('timeupdate', () => { renderBeatPosition(); renderRecallMask(); });
 reference.addEventListener('seeking', () => {
   // 跳轉開始時同步遞增 token，使尚未完成的 async resume() 無法在 seeked 之前補排拍點。
   if ($('beat-guide').checked) { beatGuideToken++; clearBeatGuideQueue(); }
-  if (!active && looping && !practiceSeek) { stopPractice(); status('已手動跳轉並停止 A–B；重新開始會從 A 校正。'); }
+  // 消費 rewindPractice() 發起的程式跳轉，防止暫停後才派發的 seeking 誤停爬坡。
+  if (practiceSeekTarget !== null && Math.abs(reference.currentTime - practiceSeekTarget) < 0.05) {
+    practiceSeekTarget = null;
+    return;
+  }
+  if (!active && !practiceSeek && (looping || isRampRunning() || isRampPaused())) {
+    const wasRamp = rampOwnsPlayback();
+    stopPractice();
+    status(wasRamp ? '已手動跳轉並停止爬坡練習；可按「重新開始」從第 1 輪開始。' : '已手動跳轉並停止 A–B；重新開始會從 A 校正。');
+  }
 });
 reference.addEventListener('waiting', () => {
   // 媒體緩衝暫停推進時清掉預排拍點並使待決啟動失效，避免緩衝期間多敲一聲。
@@ -2907,8 +3389,11 @@ async function startPracticeLoop(restartMessage = 'A–B 循環練習中。') {
   if (active || storageUnconfirmed()) {
     return { ok: false, message: '目前正在處理其他操作或保存未確認，無法重播 A–B。' };
   }
+  // 單純 A–B 循環與自動爬坡互斥，先釋放舊爬坡狀態以免互相改速。
+  if (rampOwnsPlayback()) stopRampInternal(false);
   practicePlaybackSession++;
-  clearPracticeWatch(); practiceController?.abort();
+  // 同步清掉舊回捲 Promise，避免從爬坡切回 A–B 時共用已取消的 seek 而靜默失敗。
+  clearPracticeWatch(); practiceController?.abort(); practiceSeek = null;
   const controller = new AbortController(); practiceController = controller;
   recallState = resetRecallLoop(recallState);
   // 同時更新主循環鈕與內建範例導覽列鈕，避免由不同入口觸發時兩處文字不同步。
@@ -2936,7 +3421,7 @@ function togglePracticePlayback(source) {
   if (active || storageUnconfirmed()) {
     return { ok: false, message: '目前正在處理其他操作或保存未確認，無法切換播放。' };
   }
-  if (!reference.paused || practiceStarting) {
+  if (!reference.paused || practiceStarting || isRampRunning()) {
     stopPractice();
     status(source === 'gesture' ? '已透過手勢遙控暫停播放。' : '已暫停播放。');
     return { ok: true };
@@ -2948,7 +3433,8 @@ function togglePracticePlayback(source) {
   }
   // watchPractice 會在 play 事件內呼叫 clearPracticeWatch() 遞增 practiceToken，不可拿來當取消旗標。
   const session = ++practicePlaybackSession;
-  applyPracticeSettings();
+  // 爬坡暫停續播時交由 play 事件依 rampState 決定速度，避免先被手動下拉覆寫閃跳。
+  if (!isRampPaused()) applyPracticeSettings();
   return reference.play().then(() => {
     // 播放啟動可能晚於停止、切背景、再次重播或 prepareAudio 失敗；狀態已換輪時不得覆蓋既有提示。
     if (session !== practicePlaybackSession || active || storageUnconfirmed() || reference.paused) {
@@ -2987,7 +3473,29 @@ for (const video of [reference, self, output]) video.addEventListener('error', (
 reference.addEventListener('play', async () => {
   if (active) return;
   try {
-    applyPracticeSettings();
+    // 使用者在爬坡暫停或休息倒數期間直接點原生 video 播放鍵時，恢復或取消爬坡以免倒數與手動播放重疊或控制項鎖死。
+    if (rampState?.phase === 'resting') {
+      practiceController?.abort();
+      practiceController = null;
+      practiceSeek = null;
+      stopRampInternal(false);
+      updateStopControl();
+      status('已改由播放器直接播放，爬坡練習已停止。');
+    } else if (rampState?.phase === 'paused') {
+      if (rampState.pausedFrom === 'playing') {
+        practiceController ??= new AbortController();
+        rampNeedsRewind = false;
+        rampState = transitionTempoRamp(rampState, { type: 'RESUME' });
+        renderRampUI();
+        updateStopControl();
+      } else {
+        stopRampInternal(false);
+        updateStopControl();
+        status('已改由播放器直接播放，爬坡練習已停止。');
+      }
+    }
+    if (rampState?.phase === 'playing') applyReferenceRate(rampState.currentRate);
+    else applyPracticeSettings();
     renderRecallMask();
     // 接過 Web Audio 的 video 不會自動回到原生出聲路徑；一般播放與循環都需恢復同一 context。
     if (audio) await prepareAudio();
@@ -3000,14 +3508,34 @@ reference.addEventListener('play', async () => {
 });
 reference.addEventListener('pause', () => {
   if (!active && reference.paused && !practiceStarting) {
+    // 輪間倒數、換輪回捲，或由 pauseRamp() 先轉 paused 後才排隊送達的 pause 事件，不可落入 stopPractice() 誤取消爬坡。
+    if (rampState?.phase === 'resting' || rampState?.phase === 'paused' || rampAdvancing) {
+      renderRecallMask();
+      if (rampState?.phase === 'paused') {
+        if (audio?.state === 'running') audio.suspend().catch(() => {});
+        stopRampCueAudio({ close: false });
+      }
+      return;
+    }
+    if (rampState?.phase === 'playing') {
+      // 自然播到片尾時瀏覽器會先派發 pause 再派發 ended，不可提前轉為 paused 而攔截自動換輪。
+      if (reference.ended) { beatGuideWaiting = false; clearPracticeWatch(); clearBeatGuideQueue(); }
+      else pauseRamp();
+      renderRecallMask();
+      return;
+    }
     if (reference.ended && looping) { beatGuideWaiting = false; clearPracticeWatch(); clearBeatGuideQueue(); } else stopPractice();
   }
   renderRecallMask();
-  // 練習暫停也要釋放音訊運算；合成中的暫停由 operation 統一清理。
-  if (!active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
+  // 練習暫停也要釋放音訊運算；倒數提示音與合成中的暫停由各自 owner 清理。
+  if (!active && reference.paused && audio?.state === 'running' && rampState?.phase !== 'resting') audio.suspend().catch(() => {});
 });
 reference.addEventListener('ended', async () => {
   const owner = practiceController;
+  if (rampState?.phase === 'playing' && !active && owner) {
+    void handleRampRoundEnded(owner);
+    return;
+  }
   if (looping && !active && owner) {
     try { await playLoopFromA(owner, true); }
     catch { if (owner === practiceController) stopPractice(); }
@@ -3521,8 +4049,8 @@ ready = (async () => {
   applyPracticeSettings(); updateControls(); syncShareControl();
   // 能力檢查獨立於筆記開啟；離線服務或 persist 失敗不能讓既有資料無法使用。
   startOffline({ offline: $('offline-status'), capacity: $('capacity-status'), persistence: $('persistence-status'), updates: $('update-status'), updateNotice: $('update-notice'), applyUpdate: $('apply-update'),
-    // 保存佇列、播放與相機（含手勢遙控前鏡頭）也要結束；已選 File 則由提示明說重載後須重新選取。
-    canUpdate: () => !hasUnsavedWork() && !camera && !gestureRemote.isActive() && reference.paused && self.paused && !looping && !practiceStarting && !practiceSeek && !document.querySelector('[aria-busy="true"]'),
+    // 保存佇列、播放、相機（含手勢遙控前鏡頭）與自動爬坡也要結束；已選 File 則由提示明說重載後須重新選取。
+    canUpdate: () => !hasUnsavedWork() && !camera && !gestureRemote.isActive() && reference.paused && self.paused && !looping && !practiceStarting && !rampOwnsPlayback() && !practiceSeek && !document.querySelector('[aria-busy="true"]'),
     refresh: $('check-offline'), persist: $('request-persist'), checkUpdate: $('check-update') }).catch(() => { $('offline-status').textContent = '離線能力暫時無法確認；本機資料保留。'; });
 })().catch(error => { $('storage-status').textContent = `本機儲存無法開啟：${error.message} 沒有重置或刪除舊資料。`; status($('storage-status').textContent); throw error; });
 ready.catch(() => {}); report();
