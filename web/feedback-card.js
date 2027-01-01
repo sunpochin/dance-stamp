@@ -32,25 +32,36 @@ function stripControlChars(text, allowNewline) {
 }
 
 /**
- * 從字串中剝除網址、路徑、email、憑證樣式、UUID 與檔案名稱，防止錯誤訊息或描述夾帶本機私密資訊。
+ * 從字串中剝除網址、行動端 URI、路徑、Unicode 檔名、email、憑證樣式、IP 與電話，防止誤貼私密資訊外洩。
  * @param {string} text
- * @returns {string}
+ * @returns {{ text: string, changed: boolean }}
  */
-function redactSensitiveFragments(text) {
-  return text
-    // 先移除各類協定網址，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
-    .replace(/\b(?:https?|blob|file|data|ftp|wss?|mailto):[^\s]*/gi, ' [redacted] ')
+function sanitizeSensitiveText(text) {
+  let current = text
+    // 先移除各類協定網址與行動端媒體 URI，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
+    .replace(/\b(?:https?|blob|file|data|ftp|wss?|mailto|content|ph|assets-library|javascript|vbscript):[^\s]*/gi, ' [redacted] ')
     .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, ' [redacted] ')
-    // 移除 Bearer 與常見金鑰／JWT 前綴，防止誤貼憑證樣式。
-    .replace(/\b(?:Bearer\s+[A-Za-z0-9._~+/-]+=*|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9]{16,})\b/gi, ' [redacted] ')
+    // 移除 Bearer、常見雲端／GitHub／AI 金鑰與無前導問號之 query token。
+    .replace(/\b(?:Bearer\s+[A-Za-z0-9._~+/-]+=*|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9_]+|sk_test_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9]{16,})\b/gi, ' [redacted] ')
+    .replace(/\b(?:token|secret|password|api_?key|access_token|auth)=[^\s&;]+/gi, ' [redacted] ')
     .replace(/[?&][A-Za-z0-9_.-]+=[^\s&]*/g, ' [redacted] ')
-    // 清除 Windows 磁碟機路徑與含兩層以上的路徑片段，保留單純 "Chrome / Safari" 並排文字。
-    .replace(/(?:[A-Za-z]:\\|(?:^|[\s"'(])\/(?:Users|home|var|tmp|private|Volumes|sdcard|storage|mnt|etc|opt|srv|root)\b)[^\s,;'"()<>]*/gi, ' [redacted] ')
-    .replace(/(?:^|[\s"'(])(?:[A-Za-z0-9_.-]+[\\/]){2,}[A-Za-z0-9_.-]+/g, ' [redacted] ')
-    // 清除常見影音、圖片、文件與程式檔名，避免無路徑的單獨檔名外洩。
-    .replace(/\b[\w.-]+\.(?:mp4|mov|m4v|webm|mkv|avi|3gp|mp3|wav|aac|m4a|flac|ogg|json|png|jpe?g|webp|txt|csv|html|js|ts)\b/gi, ' [redacted] ')
+    // 清除 Windows UNC（\\server\share）、磁碟機路徑與 ~/ 家目錄，保留前導 =/: 等符號。
+    .replace(/\\\\[^\s\\,;'"()<>]+(?:\\[^\s,;'"()<>]+)+/g, ' [redacted] ')
+    .replace(/(^|[\s"'(=:[{])([A-Za-z]:\\[^\s,;'"()<>]+|~\/[^\s,;'"()<>]*)/g, '$1[redacted]')
+    // 清除知名系統根目錄（含中段空白資料夾如 /Volumes/My Drive/private-song）。
+    .replace(/(^|[\s"'(=:[{])(\/(?:Users|home|var|tmp|private|Volumes|sdcard|storage|mnt|etc|opt|srv|root|Desktop|Documents|Downloads|Movies|Pictures|Music)(?:\/[^/\n,;'"()<>]+)*\/[^\s,;'"()<>]+|\/(?:Users|home|var|tmp|private|Volumes|sdcard|storage|mnt|etc|opt|srv|root|Desktop|Documents|Downloads|Movies|Pictures|Music)\/[^\s,;'"()<>]*)/gi, '$1[redacted]')
+    // 清除其他雙層以上之 POSIX／Windows 相對與絕對路徑，保留單純 "Chrome / Safari" 空格分隔文字。
+    .replace(/(^|[\s"'(=:[{])(\/[^\s/\\,;'"()<>]+\/[^\s,;'"()<>]*)/g, '$1[redacted]')
+    .replace(/(^|[\s"'(=:[{])((?:[^\s/\\,;'"()<>]+[\\/]){2,}[^\s,;'"()<>]+)/g, '$1[redacted]')
+    // 清除含 Unicode（例如中文課堂名稱）之常見影音、圖片、文件、壓縮與程式檔名。
+    .replace(/(^|[\s"'(=:[{,，。；;])([^\s/\\"'<>()[\]{},，。；;]+\.(?:mp4|mov|m4v|webm|mkv|avi|3gp|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|webp|txt|csv|md|pdf|zip|log|srt|vtt|html|js|ts))(?=$|[\s"'`),，。；;\]}])/gi, '$1[redacted]')
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' [redacted] ')
-    .replace(/\b09\d{8}\b/g, ' [redacted] ');
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, ' [redacted] ')
+    .replace(/\b09\d{2}[-\s]?\d{3}[-\s]?\d{3}\b/g, ' [redacted] ');
+
+  // 最後針對非空格的 "=/" 或 ":/" 前綴路徑再做一次兜底掃描，避免複雜組合漏網。
+  current = current.replace(/(^|[^\s])([:=])(\/[^\s,;'"()<>]+)/g, (_match, prev, sep) => `${prev}${sep}[redacted]`);
+  return { text: current, changed: current !== text };
 }
 
 /**
@@ -67,19 +78,25 @@ export function sanitizeErrorToken(value) {
     raw = typeof value.name === 'string' && value.name.trim() ? value.name : 'Error';
   } else if (typeof value === 'string') {
     raw = value;
-  } else if (typeof value === 'number' || typeof value === 'boolean') {
-    raw = String(value);
-  } else if (typeof value === 'object' && 'code' in value && typeof value.code === 'string') {
-    raw = value.code;
+  } else if (typeof value === 'object') {
+    if ('code' in value && typeof value.code === 'string') {
+      raw = value.code;
+    } else if ('name' in value && typeof value.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{1,46}(?:Error|Exception)$/.test(value.name.trim())) {
+      // 支援跨 realm 或 Worker 序列化之純物件錯誤名稱（絕不讀取 message）。
+      raw = value.name;
+    } else {
+      return 'unknown-error';
+    }
   } else {
     return 'unknown-error';
   }
 
-  const normalized = stripControlChars(raw, false).trim();
+  const normalized = stripControlChars(raw, false).replace(/\s+/g, ' ').trim();
   if (!normalized) return 'none';
 
   // 先剝除所有路徑、網址、email、token 與檔名後再做代碼判斷，避免網址 scheme 誤判為錯誤前綴。
-  const cleaned = redactSensitiveFragments(normalized)
+  const redactedResult = sanitizeSensitiveText(normalized);
+  const cleaned = redactedResult.text
     .replace(/[\\/]+/g, ' ')
     .replace(/\[redacted\]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -87,10 +104,15 @@ export function sanitizeErrorToken(value) {
 
   if (!cleaned) return 'redacted';
 
-  // 接受 "QuotaExceededError: ..." 這類標準例外前綴，只取安全的 Error/Exception 名稱。
+  // 接受 "QuotaExceededError: ..." 這類標準例外前綴，且嚴格套用 MAX_ERROR_TOKEN_LENGTH 上限。
   const errorPrefix = cleaned.match(/^([A-Za-z][A-Za-z0-9_]{1,46}(?:Error|Exception))(?:\s*:|\s|$)/);
   if (errorPrefix) {
-    return errorPrefix[1];
+    return errorPrefix[1].length <= MAX_ERROR_TOKEN_LENGTH ? errorPrefix[1] : 'redacted';
+  }
+
+  // 若剝除敏感片段後仍有殘餘文字（如網址後方附帶雜訊），一律遮罩以免殘餘字詞外洩。
+  if (redactedResult.changed) {
+    return 'redacted';
   }
 
   // 只允許簡短、無空白的 ASCII 錯誤代碼，其餘自然語言句子一律遮罩以防筆記或名稱洩漏。
@@ -146,7 +168,7 @@ export function detectFeedbackCapabilities(env = globalThis) {
 }
 
 /**
- * 淨化使用者選填的卡點描述為純文字：限長、移除控制碼、遮罩誤貼路徑/網址，並將尖括號轉全形避免 HTML 解析。
+ * 淨化使用者選填的卡點描述為純文字：限長、移除控制碼、遮罩誤貼路徑/網址，並替換圍欄與尖括號避免跳脫或 HTML 解析。
  * @param {unknown} value
  * @returns {string}
  */
@@ -154,8 +176,8 @@ export function sanitizeUserDescription(value) {
   if (typeof value !== 'string') return '';
   const stripped = stripControlChars(value, true).trim();
   if (!stripped) return '';
-  const redacted = redactSensitiveFragments(stripped)
-    .replace(/```/g, "'''")
+  const redacted = sanitizeSensitiveText(stripped).text
+    .replace(/```|~~~/g, "'''")
     .replace(/</g, '＜')
     .replace(/>/g, '＞')
     .replace(/[ \t]+/g, ' ')
@@ -206,12 +228,18 @@ export function buildFeedbackCardMarkdown(snapshot = {}) {
   const safeSnapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
   const viewportWidth = safeSnapshot.viewport?.width;
   const viewportHeight = safeSnapshot.viewport?.height;
-  const viewportLabel =
-    typeof viewportWidth === 'number' && typeof viewportHeight === 'number'
-      ? bucketViewport(viewportWidth, viewportHeight)
-      : typeof safeSnapshot.viewportBucket === 'string' && VALID_VIEWPORT_BUCKETS.has(safeSnapshot.viewportBucket)
-        ? safeSnapshot.viewportBucket
-        : 'unknown';
+  const hasValidViewport =
+    typeof viewportWidth === 'number' &&
+    typeof viewportHeight === 'number' &&
+    Number.isFinite(viewportWidth) &&
+    Number.isFinite(viewportHeight) &&
+    viewportWidth > 0 &&
+    viewportHeight > 0;
+  const viewportLabel = hasValidViewport
+    ? bucketViewport(viewportWidth, viewportHeight)
+    : typeof safeSnapshot.viewportBucket === 'string' && VALID_VIEWPORT_BUCKETS.has(safeSnapshot.viewportBucket)
+      ? safeSnapshot.viewportBucket
+      : 'unknown';
 
   const caps = safeSnapshot.capabilities && typeof safeSnapshot.capabilities === 'object' ? safeSnapshot.capabilities : {};
   const capLine = [
@@ -265,6 +293,25 @@ export function buildFeedbackCardMarkdown(snapshot = {}) {
 }
 
 /**
+ * 安全嘗試對焦並全選唯讀預覽框，回傳實際是否成功選取，避免某些環境拋錯時誤導狀態訊息。
+ * @param {{ focus?: () => void, select?: () => void, setSelectionRange?: (start: number, end: number) => void } | null | undefined} previewElement
+ * @param {number} length
+ * @returns {boolean}
+ */
+export function selectFeedbackPreview(previewElement, length) {
+  if (!previewElement) return false;
+  try {
+    previewElement.focus?.();
+    previewElement.select?.();
+    previewElement.setSelectionRange?.(0, length);
+    return true;
+  } catch {
+    // 某些環境下只讀欄位焦點切換失敗時，仍保留畫面上的預覽純文字讓使用者手動選取。
+    return false;
+  }
+}
+
+/**
  * 嘗試寫入系統剪貼簿；若權限遭拒或 API 不可用，改為全選預覽文字框以便使用者手動複製。
  * @param {{
  *   text: string,
@@ -279,25 +326,10 @@ export async function copyFeedbackText({ text, clipboard, previewElement }) {
       await clipboard.writeText(text);
       return { copied: true, fallbackSelected: false, reason: 'clipboard' };
     } catch {
-      selectPreviewFallback(previewElement, text.length);
-      return { copied: false, fallbackSelected: Boolean(previewElement), reason: 'clipboard-denied' };
+      const fallbackSelected = selectFeedbackPreview(previewElement, text.length);
+      return { copied: false, fallbackSelected, reason: 'clipboard-denied' };
     }
   }
-  selectPreviewFallback(previewElement, text.length);
-  return { copied: false, fallbackSelected: Boolean(previewElement), reason: 'clipboard-unavailable' };
-}
-
-/**
- * @param {{ focus?: () => void, select?: () => void, setSelectionRange?: (start: number, end: number) => void } | null | undefined} previewElement
- * @param {number} length
- */
-function selectPreviewFallback(previewElement, length) {
-  if (!previewElement) return;
-  try {
-    previewElement.focus?.();
-    previewElement.select?.();
-    previewElement.setSelectionRange?.(0, length);
-  } catch {
-    // 某些環境下只讀欄位焦點切換失敗時，仍保留畫面上的預覽純文字讓使用者手動選取。
-  }
+  const fallbackSelected = selectFeedbackPreview(previewElement, text.length);
+  return { copied: false, fallbackSelected, reason: 'clipboard-unavailable' };
 }

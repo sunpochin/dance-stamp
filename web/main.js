@@ -22,7 +22,7 @@ import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
-import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities } from './feedback-card.js';
+import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities, selectFeedbackPreview } from './feedback-card.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -3094,12 +3094,13 @@ ready.catch(() => {}); report();
  */
 function collectFeedbackSnapshot() {
   const rateSource = !selfDurationMs && !comparisonOnly ? $('practice-rate').value : $('rate').value;
-  const playbackRate = Number(rateSource || $('rate').value || 1);
+  const parsedRate = Number(rateSource || $('rate').value);
+  const playbackRate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : undefined;
   const [[followReference], [followSelf]] = following.signature();
   return {
     viewport: { width: window.innerWidth, height: window.innerHeight },
     capabilities: detectFeedbackCapabilities(globalThis),
-    playbackRate: Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1,
+    playbackRate,
     modes: {
       compare: Boolean(referenceDurationMs && selfDurationMs && activeTakeId && !pendingTakeId),
       comparisonOnly: Boolean(comparisonOnly),
@@ -3148,17 +3149,25 @@ $('feedback-copy').addEventListener('click', async () => {
     clipboard: navigator.clipboard,
     previewElement: $('feedback-preview'),
   });
-  $('feedback-status').textContent = result.copied
-    ? '已複製匿名診斷回饋小卡到剪貼簿（完全本機產生，未上傳任何資料）。'
-    : '瀏覽器未允許自動存取剪貼簿。已為你全選上方純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。';
+  if (result.copied) {
+    $('feedback-status').textContent = '已複製匿名診斷回饋小卡到剪貼簿（完全本機產生，未上傳任何資料）。';
+  } else if (result.reason === 'clipboard-unavailable') {
+    $('feedback-status').textContent = result.fallbackSelected
+      ? '此瀏覽器目前未提供自動剪貼簿功能。已為你全選上方純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。'
+      : '此瀏覽器目前未提供自動剪貼簿功能。請直接選取上方純文字並手動複製。';
+  } else {
+    $('feedback-status').textContent = result.fallbackSelected
+      ? '瀏覽器未允許自動存取剪貼簿。已為你全選上方純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。'
+      : '瀏覽器未允許自動存取剪貼簿。請直接選取上方純文字並手動複製。';
+  }
 });
 $('feedback-select').addEventListener('click', () => {
   refreshFeedbackPreview();
   const previewEl = $('feedback-preview');
-  previewEl.focus();
-  previewEl.select();
-  previewEl.setSelectionRange(0, previewEl.value.length);
-  $('feedback-status').textContent = '已全選診斷小卡純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。';
+  const selected = selectFeedbackPreview(previewEl, previewEl.value.length);
+  $('feedback-status').textContent = selected
+    ? '已全選診斷小卡純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。'
+    : '請直接於上方預覽框內手動全選並複製純文字。';
 });
 $('feedback-close').addEventListener('click', closeFeedbackDialog);
 $('feedback-dialog').addEventListener('cancel', event => {

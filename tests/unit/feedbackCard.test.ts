@@ -38,8 +38,13 @@ describe('sanitizeErrorToken 隱私與錯誤代碼淨化', () => {
     const jwt = 'Bearer eyJ' + 'abcdefghij0123456789.klmnopqrst0123456789.uvwxyz'
     const ghToken = 'ghp_' + 'x'.repeat(36)
     const phone = '09' + '12345678'
+    const dashedPhone = '09' + '12-345-678'
+    const contentUri = 'content://com.android.providers.media.documents/document/video%3A12345'
+    const phUri = 'ph://CC95F08C-88C3-4012-9D6D-64A413D254B3/L0/001'
+    const uncPath = '\\\\server\\share\\private-folder'
+    const unicodeFile = '第一堂課.mp4'
 
-    for (const dirty of [posixPath, winPath, httpUrl, blobUrl, fileUrl, email, jwt, ghToken, phone, 'my-private-clip.mp4', 'notes-backup.json']) {
+    for (const dirty of [posixPath, winPath, httpUrl, blobUrl, fileUrl, email, jwt, ghToken, phone, dashedPhone, contentUri, phUri, uncPath, unicodeFile, '192.168.1.42', 'my-private-clip.mp4', 'notes-backup.json']) {
       const token = sanitizeErrorToken(dirty)
       expect(token.length).toBeLessThanOrEqual(MAX_ERROR_TOKEN_LENGTH)
       expect(token).not.toContain('/')
@@ -47,17 +52,33 @@ describe('sanitizeErrorToken 隱私與錯誤代碼淨化', () => {
       expect(token).not.toContain('@')
       expect(token).not.toContain('blob:')
       expect(token).not.toContain('file:')
+      expect(token).not.toContain('content:')
+      expect(token).not.toContain('ph:')
       expect(token).not.toContain('http')
       expect(token).not.toContain('alice')
       expect(token).not.toContain('secret')
       expect(token).not.toContain('lesson')
       expect(token).not.toContain('IMG_1234')
+      expect(token).not.toContain('第一堂課')
+      expect(token).not.toContain('192.168')
       expect(token).not.toContain('eyJ')
       expect(token).not.toContain('ghp_')
       expect(token).not.toContain('mp4')
       expect(token).not.toContain('mov')
       expect(token).not.toContain('json')
     }
+  })
+
+  test('嚴格遵守 MAX_ERROR_TOKEN_LENGTH 上限、跨 realm 例外物件與敏感片段殘餘防護', () => {
+    const exact48 = 'A'.repeat(48 - 'Exception'.length) + 'Exception'
+    const over48 = 'A'.repeat(49 - 'Exception'.length) + 'Exception'
+    expect(exact48.length).toBe(48)
+    expect(sanitizeErrorToken(`${exact48}: detail`)).toBe(exact48)
+    expect(sanitizeErrorToken(`${over48}: detail`)).toBe('redacted')
+    expect(sanitizeErrorToken('file:///Users/' + 'alice/secret.mp4\nSafeCode')).toBe('redacted')
+    expect(sanitizeErrorToken({ name: 'QuotaExceededError', message: '/Users/' + 'alice/secret.mp4' })).toBe('QuotaExceededError')
+    expect(sanitizeErrorToken(123)).toBe('unknown-error')
+    expect(sanitizeErrorToken(true)).toBe('unknown-error')
   })
 
   test('長字串、高熵亂碼與自然語言筆記正文一律遮罩且不超長', () => {
@@ -156,12 +177,34 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
     expect(md).not.toContain('https://leak.example.org')
   })
 
-  test('限制使用者卡點描述長度並阻斷 Markdown 程式碼區塊跳脫', () => {
-    const raw = '```html\n<img src=x onerror=alert(1)>\n```\n' + '練'.repeat(600)
+  test('限制使用者卡點描述長度、攔截 Unicode 檔名與特殊路徑並阻斷圍欄跳脫', () => {
+    const raw = '```html\n<img src=x onerror=alert(1)>\n```\n~~~\nalert(2)\n~~~\n' + '練'.repeat(600)
     const clean = sanitizeUserDescription(raw)
     expect(clean.length).toBeLessThanOrEqual(MAX_USER_DESCRIPTION_LENGTH)
     expect(clean).not.toContain('```')
+    expect(clean).not.toContain('~~~')
     expect(clean).not.toContain('<img')
+
+    const tricky = sanitizeUserDescription(
+      '第一堂課.mp4 path=/Users/' +
+        'alice/private-dance error:~/Movies/clip.mov content://media/1234 ph://CC95F08C-88C3-4012-9D6D-64A413D254B3/L0/001 /Volumes/My Drive/private-song token=supersecret123 IMG_999.HEIC 在 Chrome / Safari 0.75× 卡住',
+    )
+    expect(tricky).not.toContain('第一堂課')
+    expect(tricky).not.toContain('private-dance')
+    expect(tricky).not.toContain('clip.mov')
+    expect(tricky).not.toContain('content://')
+    expect(tricky).not.toContain('ph://')
+    expect(tricky).not.toContain('private-song')
+    expect(tricky).not.toContain('supersecret123')
+    expect(tricky).not.toContain('IMG_999')
+    // 保留無關的瀏覽器並排斜線文字。
+    expect(tricky).toContain('Chrome / Safari')
+
+    const fallbackMd = buildFeedbackCardMarkdown({
+      viewport: { width: Number.NaN, height: 800 },
+      viewportBucket: 'mobile',
+    })
+    expect(fallbackMd).toContain('視窗級距：mobile')
   })
 
   test('產生過程絕不發出任何網路請求', () => {
@@ -242,6 +285,17 @@ describe('copyFeedbackText 剪貼簿與降級選取', () => {
     })
     expect(unavailable).toEqual({ copied: false, fallbackSelected: true, reason: 'clipboard-unavailable' })
     expect(calls).toEqual(['focus', 'select', 'range:0-5'])
+
+    const broken = await copyFeedbackText({
+      text: 'hello',
+      clipboard: null,
+      previewElement: {
+        focus() {
+          throw new Error('cannot focus')
+        },
+      },
+    })
+    expect(broken).toEqual({ copied: false, fallbackSelected: false, reason: 'clipboard-unavailable' })
   })
 })
 
