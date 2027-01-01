@@ -12,7 +12,7 @@
   <header><span class="eyebrow">DANCE STAMP / WEB PREVIEW</span><h1>看示範影片，對照練習影片。</h1>
     <p>先選示範影片，再選練習影片；對齊同一個動作，一起看、存成左右並排或疊影影片。</p>
     <!-- 另開工具以保留原工作台的當次影片，不能靠重新載入找回未保存的 File。 -->
-    <div class="actions"><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-cloud">個人雲端／影片連結</button></div>
+    <div class="actions"><button type="button" id="try-demo" class="demo-trigger">試用內建範例（免上傳）</button><button type="button" id="clear-demo" hidden>清除範例</button><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-cloud">個人雲端／影片連結</button></div>
     <nav class="actions" aria-label="練習入口" data-deferred><button type="button" id="existing-mode" aria-pressed="false">比較已有影片</button><a href="#library-panel">繼續之前的練習</a></nav>
     <!-- 顯示受測瀏覽器，讓使用者先選能重現完整流程的環境。 -->
     <p class="notice" data-deferred>桌面 Chrome 預覽版。筆記及完成的自拍保存在此瀏覽器，請定期備份；Safari 匯出與手機支援尚未通過驗收。</p>
@@ -23,6 +23,12 @@
     </aside>
   </header>
   <div class="statusbar"><p id="status" role="status" aria-live="polite" aria-atomic="true">先選左邊示範影片，再選右邊練習影片。</p><div class="status-actions"><button type="button" id="pause-comparison" hidden>一起暫停</button><button type="button" id="stop" class="stop">停止／取消</button></div></div>
+  <!-- data-comparison-only 會暫藏 #practice；另置輕量範例導覽列，讓訪客能直接點示範標記與 A–B 循環。 -->
+  <aside id="demo-strip" class="demo-strip" aria-label="內建範例導覽" hidden>
+    <p id="demo-summary">內建合成範例（100% 本機產生，無真人影像，不會覆蓋既有筆記）。</p>
+    <div id="demo-markers" class="actions"></div>
+    <div class="actions"><button type="button" id="demo-align">套用 +0.250 秒對齊</button><button type="button" id="demo-loop">A–B 循環第 1 組八拍</button></div>
+  </aside>
   <section id="storage-recovery" aria-labelledby="storage-recovery-title" hidden>
     <h2 id="storage-recovery-title">保存狀態未確認</h2>
     <p role="alert">瀏覽器沒有確認這次保存是否完成或回復。本頁暫停儲存，保留目前原片與可下載的 VS，請先使用下方影片下載連結另存。</p>
