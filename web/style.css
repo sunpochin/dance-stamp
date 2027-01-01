@@ -146,10 +146,20 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) .segment
 }
 /* 僅老師模式只需示範影片即可匯出 8 拍小抄卡；未載入示範時維持初始簡潔畫面。 */
 /* biome-ignore lint/complexity/noImportantStyles: 分階段顯示必須覆蓋 section 的版面規則。 */
-body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact-sheet-section { display: none !important; }
+body[data-comparison-only]:not(:has(#reference-selection[data-source])) :is(#contact-sheet-section, #ramp-panel) { display: none !important; }
 .contact-sheet-preview { display: block; width: 100%; max-width: 720px; height: auto; margin-top: 12px; border: 1px solid #455258; border-radius: 8px; background: #090c0e; }
 /* 放在共用播放器之後，避免較窄的預覽上限被其他播放器規則蓋過。 */
 #cloud-media-preview video, #cloud-share-preview { width: 100%; max-height: 240px; }
+/* 自動爬坡區塊沿用練習卡色票，進度與倒數使用等寬數字避免跳動。 */
+.ramp-panel { margin: 16px 0; padding: 14px; border: 1px solid #455258; border-radius: 10px; background: #1b272c; }
+.ramp-controls { border: 0; margin: 0; padding: 0; min-width: 0; }
+.ramp-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ramp-header h3 { margin: 0; font-size: 1rem; color: #b9f2c8; }
+.ramp-header .check-label { margin: 0; flex-direction: row; align-items: center; }
+.ramp-header .check-label input { width: 24px; min-height: 24px; }
+.ramp-progress-box { margin: 12px 0; padding: 12px; border: 1px solid #455258; border-radius: 8px; background: #141c20; }
+.ramp-status { margin: 0 0 6px; color: #f4f2ee; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ramp-countdown { margin: 4px 0 8px; color: #b9f2c8; font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 /* 內建範例入口維持顯眼但與主選片區隔，讓初次訪客一鍵體驗而不混淆正式檔案上傳。 */
 .demo-trigger { border-color: #2ee6b8; color: #b9f2c8; }
 .demo-strip { margin: 16px 0; border: 1px solid #2ee6b8; border-radius: 12px; padding: 14px 18px; background: #16262a; }
