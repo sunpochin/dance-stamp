@@ -3,8 +3,8 @@
 所在層：本機按需 QA 腳本（不納入預設 bun run check，不隨產品 dist/web 分發）。
 主要關聯：scripts/web-assets.ts、package.json（playtest:web）、tests/unit/playtestJourney.test.ts、TECHNICAL.md、docs/ACCEPTANCE.md。
 */
-import { existsSync, lstatSync, writeFileSync } from 'node:fs'
-import { relative, resolve, sep } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { chromium, type Browser, type Page } from 'playwright-core'
 import { webHeaders, webPaths } from './web-assets'
 
@@ -40,6 +40,7 @@ export interface PlaytestEvaluationInput {
   browserSkipReason?: string
   distAvailable: boolean
   distSkipReason?: string
+  runtimeFailure?: string
   titlePresent: boolean
   mainPresent: boolean
   pageErrors: number
@@ -91,16 +92,18 @@ export const PLAYTEST_DISCLAIMER = '本報告僅代表無頭瀏覽器自動化�
 // 以片段組合正規式，避免腳本本身觸發 check-public.ts 的個人路徑模式掃描。
 const PERSONAL_HOME_RE = new RegExp(`(?:/${['Us', 'ers'].join('')}|/${['ho', 'me'].join('')})/[^\\s"'\`)]+`, 'g')
 const WINDOWS_PATH_RE = /[A-Za-z]:\\[^\s"'`)]+/g
-const URL_RE = /(?:https?|wss?|file):\/\/[^\s"'`)]+/gi
+const URL_RE = /(?:https?|wss?|ftp|file):\/\/[^\s"'`)]+/gi
+const DATA_URL_RE = /data:[^\s"'`)]+/gi
 const EMAIL_RE = /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g
 const PHONE_RE = /\b09\d{8}\b/g
 const CONTROL_CHAR_RE = /\p{Cc}+/gu
-const DANCER_SCORE_RE = /(?:舞者評分|動作分數|總分|得\s*\d+\s*分|score\s*[:=]\s*\d+)/gi
+const DANCER_SCORE_RE = /(?:舞者評分\s*[:：]?\s*\d*|動作分數\s*[:：]?\s*\d*|總分\s*[:：]?\s*\d*|得分\s*[:：]?\s*\d+|分數\s*[:：]?\s*\d+|得\s*\d+\s*分|\b\d{1,3}\s*\/\s*100\b|score\s*[:=]\s*\d+)/gi
 
 // 在報告產生前移除路徑、網址、聯絡資訊與分數用語，確保 JSON 與 Markdown 皆為匿名工程健康紀錄。
 export function sanitizePlaytestDetail(raw: string): string {
   const cleaned = raw
     .replaceAll(URL_RE, '[url-redacted]')
+    .replaceAll(DATA_URL_RE, '[data-redacted]')
     .replaceAll(PERSONAL_HOME_RE, '[path-redacted]')
     .replaceAll(WINDOWS_PATH_RE, '[path-redacted]')
     .replaceAll(EMAIL_RE, '[email-redacted]')
@@ -110,6 +113,12 @@ export function sanitizePlaytestDetail(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned
+}
+
+function safeNonNegativeCount(value: number): number {
+  // 非有限數字視為異常（fail-closed 為 1），避免 NaN 被靜默當成 0 隱藏錯誤。
+  if (!Number.isFinite(value)) return 1
+  return Math.max(0, Math.trunc(value))
 }
 
 function summarizeCounts(checks: PlaytestCheckResult[]): { pass: number; fail: number; skip: number } {
@@ -134,9 +143,9 @@ function overallStatusFor(checks: PlaytestCheckResult[]): PlaytestStatus {
 export function evaluatePlaytestChecks(input: PlaytestEvaluationInput): PlaytestSummary {
   const checks: PlaytestCheckResult[] = []
   const errorCounts = {
-    pageErrors: Math.max(0, Math.trunc(input.pageErrors)),
-    consoleErrors: Math.max(0, Math.trunc(input.consoleErrors)),
-    blockedExternalRequests: Math.max(0, Math.trunc(input.blockedExternalRequests)),
+    pageErrors: safeNonNegativeCount(input.pageErrors),
+    consoleErrors: safeNonNegativeCount(input.consoleErrors),
+    blockedExternalRequests: safeNonNegativeCount(input.blockedExternalRequests),
   }
 
   if (!input.distAvailable) {
@@ -153,6 +162,13 @@ export function evaluatePlaytestChecks(input: PlaytestEvaluationInput): Playtest
       status: 'skip',
       detail: sanitizePlaytestDetail(input.browserSkipReason || '未偵測到本機 Chromium／Chrome，標記為未驗證'),
     })
+  } else if (input.runtimeFailure) {
+    checks.push({
+      id: 'playtest-runtime',
+      label: '無頭瀏覽器巡檢執行完整',
+      status: 'fail',
+      detail: sanitizePlaytestDetail(input.runtimeFailure),
+    })
   } else {
     checks.push({
       id: 'landing-title',
@@ -168,11 +184,11 @@ export function evaluatePlaytestChecks(input: PlaytestEvaluationInput): Playtest
     })
 
     for (const vp of input.viewports) {
-      const vpLabel = `${vp.phase}:${vp.name} (${vp.width}x${vp.height})`
+      const vpLabel = sanitizePlaytestDetail(`${vp.phase}:${vp.name} (${vp.width}x${vp.height})`)
       // 允許 1px 子像素四捨五入誤差，避免高 DPI 或字型微幅取整造成假陽性。
       const noOverflow = vp.scrollWidth <= vp.clientWidth + 1
       checks.push({
-        id: `overflow-${vp.phase}-${vp.name}`,
+        id: sanitizePlaytestDetail(`overflow-${vp.phase}-${vp.name}`),
         label: '無水平溢位',
         status: noOverflow ? 'pass' : 'fail',
         viewport: vpLabel,
@@ -181,7 +197,7 @@ export function evaluatePlaytestChecks(input: PlaytestEvaluationInput): Playtest
       for (const control of vp.controls) {
         const hasBox = control.visible && control.width > 0 && control.height > 0
         checks.push({
-          id: `box-${vp.phase}-${vp.name}-${control.selector.replace(/[^a-z0-9_-]+/gi, '_')}`,
+          id: sanitizePlaytestDetail(`box-${vp.phase}-${vp.name}-${control.selector.replace(/[^a-z0-9_-]+/gi, '_')}`),
           label: sanitizePlaytestDetail(`控制項可見：${control.label}`),
           status: hasBox ? 'pass' : 'fail',
           viewport: vpLabel,
@@ -252,7 +268,7 @@ export function formatPlaytestMarkdown(summary: PlaytestSummary): string {
     `- 整體狀態：**${STATUS_BADGE[summary.overallStatus]}**`,
     `- 統計：pass=${summary.counts.pass} / fail=${summary.counts.fail} / skip=${summary.counts.skip}`,
     `- 錯誤計數：pageerror=${summary.errorCounts.pageErrors}、console.error=${summary.errorCounts.consoleErrors}、已阻斷外部請求=${summary.errorCounts.blockedExternalRequests}`,
-    '- 隱私保證：僅連線 `127.0.0.1`、阻斷外部網路、僅使用合成測試媒體、不替舞者打分數。',
+    '- 隱私保證：僅連線 `127.0.0.1`、攔截外部 HTTP／WebSocket、僅使用合成測試媒體、不替舞者打分數。',
     '',
     '| 視窗／階段 | 檢查項目 | 狀態 | 匿名說明 |',
     '| --- | --- | --- | --- |',
@@ -272,6 +288,7 @@ export function parsePlaytestArgs(argv: string[], defaultDistDir: string): Playt
   let jsonOut: string | undefined
   let mdOut: string | undefined
   let distDir = defaultDistDir
+  let sawDist = false
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -286,30 +303,105 @@ export function parsePlaytestArgs(argv: string[], defaultDistDir: string): Playt
       continue
     }
     if (arg === '--out' || arg === '--md-out' || arg === '--dist') {
+      if ((arg === '--out' && jsonOut !== undefined) || (arg === '--md-out' && mdOut !== undefined) || (arg === '--dist' && sawDist)) {
+        throw new Error(`參數 ${arg} 不可重複指定`)
+      }
       const next = argv[i + 1]
-      if (!next || next.startsWith('--')) throw new Error(`參數 ${arg} 必須提供路徑`)
+      if (!next || !next.trim() || next.startsWith('--')) throw new Error(`參數 ${arg} 必須提供路徑`)
       i += 1
       if (arg === '--out') jsonOut = resolve(next)
       else if (arg === '--md-out') mdOut = resolve(next)
-      else distDir = resolve(next)
+      else { distDir = resolve(next); sawDist = true }
       continue
     }
-    throw new Error(`不支援的參數：${arg}（僅支援 --json、--markdown、--out、--md-out、--dist）`)
+    // 不回顯未知旗標原文，避免呼叫端誤貼敏感字串後被錯誤訊息帶出。
+    throw new Error('不支援的參數（僅支援 --json、--markdown、--out、--md-out、--dist）')
   }
   if (sawJson && sawMarkdown) throw new Error('--json 與 --markdown 不可同時使用')
   return { format, jsonOut, mdOut, distDir }
 }
 
+// 確認請求 URL 屬於本機伺服器允許範圍；解析失敗採 fail-closed 阻斷。
+export function isAllowedLocalRequest(rawUrl: string, origin: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.origin === origin) return true
+    if (parsed.protocol === 'data:' || parsed.protocol === 'about:') return true
+    // 只放行同源產生的 blob URL，防止未知跨源 blob 繞過網路隔離。
+    if (parsed.protocol === 'blob:') return rawUrl.startsWith(`blob:${origin}/`)
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isAllowedLocalWebSocket(rawUrl: string, origin: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    const allowed = new URL(origin)
+    return parsed.protocol === 'ws:' && parsed.host === allowed.host
+  } catch {
+    return false
+  }
+}
+
+function validateDistDir(distDir: string, repoRoot: string): { ok: true } | { ok: false; reason: string } {
+  let distStat: ReturnType<typeof lstatSync>
+  try {
+    distStat = lstatSync(distDir)
+  } catch {
+    return { ok: false, reason: '缺少 dist/web 目錄，請先執行 bun run build' }
+  }
+  if (!distStat.isDirectory()) {
+    return { ok: false, reason: '靜態建置目錄不可為符號連結或非目錄檔案' }
+  }
+  // 當目標位於 repo 內時，比照 build-web.ts 從 repo 根逐層檢查（避開 macOS /tmp 等系統別名誤擋）。
+  const rel = relative(repoRoot, distDir)
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+    let cursor = repoRoot
+    for (const part of rel.split(sep)) {
+      cursor = resolve(cursor, part)
+      let stat: ReturnType<typeof lstatSync>
+      try {
+        stat = lstatSync(cursor)
+      } catch {
+        return { ok: false, reason: '缺少 dist/web 上層目錄，請先執行 bun run build' }
+      }
+      if (!stat.isDirectory()) {
+        return { ok: false, reason: 'repo 內的建置路徑包含符號連結，拒絕讀取' }
+      }
+    }
+  }
+  const indexPath = resolve(distDir, 'index.html')
+  try {
+    const indexStat = lstatSync(indexPath)
+    if (!indexStat.isFile() || indexStat.nlink !== 1) {
+      return { ok: false, reason: 'dist/web/index.html 必須為單一硬連結的一般檔案' }
+    }
+  } catch {
+    return { ok: false, reason: '缺少 dist/web/index.html，請先執行 bun run build' }
+  }
+  return { ok: true }
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 function resolveChromiumExecutable(): string | undefined {
   const configured = process.env.DANCE_STAMP_CHROMIUM?.trim()
-  if (configured) return existsSync(configured) ? configured : undefined
+  if (configured) return isRegularFile(configured) ? configured : undefined
   if (process.platform === 'darwin') {
     const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-    if (existsSync(macChrome)) return macChrome
+    if (isRegularFile(macChrome)) return macChrome
   }
   for (const name of ['google-chrome', 'chromium', 'chromium-browser']) {
     const found = Bun.which(name)
-    if (found) return found
+    if (found && isRegularFile(found)) return found
   }
   return undefined
 }
@@ -331,7 +423,12 @@ function startLocalServer(distDir: string) {
     hostname: '127.0.0.1',
     port: 0,
     fetch(request) {
-      const pathname = new URL(request.url).pathname
+      let pathname: string
+      try {
+        pathname = new URL(request.url).pathname
+      } catch {
+        return new Response('Bad request', { status: 400, headers: notFoundHeaders })
+      }
       const file = webPaths.get(pathname)
       if (!file || !['GET', 'HEAD'].includes(request.method)) {
         return new Response('Not found', { status: 404, headers: notFoundHeaders })
@@ -365,7 +462,7 @@ async function inspectViewport(
   selectors: ReadonlyArray<{ selector: string; label: string }>,
 ): Promise<PlaytestViewportObservation> {
   await page.setViewportSize({ width: viewport.width, height: viewport.height })
-  // 等待一次版面重排與繪製，避免量測到剛改視窗尺寸前的舊寬度。
+  // 等待兩次繪製週期完成版面重排，避免量測到剛改視窗尺寸前的舊寬度。
   await page.evaluate(() => new Promise<void>(resolveFrame => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame()))
   }))
@@ -400,43 +497,90 @@ async function inspectViewport(
 function generateSyntheticMp4(): { ok: true; buffer: Buffer } | { ok: false; reason: string } {
   const ffmpeg = Bun.which('ffmpeg')
   if (!ffmpeg) return { ok: false, reason: '未偵測到本機 ffmpeg，已略過合成影片互動驗證' }
+  // 改用非對稱 testsrc 畫面，才能在切換左右鏡像後真正驗證 canvas 畫面翻轉而非純色無變化。
   const result = Bun.spawnSync([
     ffmpeg,
     '-v', 'error',
     '-f', 'lavfi',
-    '-i', 'color=c=teal:s=160x90:r=15',
+    '-i', 'testsrc=size=160x90:rate=15',
     '-t', '2',
     '-c:v', 'libx264',
     '-pix_fmt', 'yuv420p',
     '-f', 'mp4',
     '-movflags', 'frag_keyframe+empty_moov',
     'pipe:1',
-  ])
+  ], { stdout: 'pipe', stderr: 'pipe', timeout: 15_000 })
   if (result.exitCode !== 0 || result.stdout.byteLength === 0) {
-    return { ok: false, reason: '本機 ffmpeg 無法產生合成 MP4（可能缺少 libx264），已略過' }
+    return { ok: false, reason: '本機 ffmpeg 無法產生合成 MP4（可能逾時或缺少 libx264），已略過' }
   }
   return { ok: true, buffer: Buffer.from(result.stdout) }
 }
 
-async function waitForVideoReadyOrError(page: Page, selector: string, timeoutMs = 6000): Promise<'ready' | 'codec-error' | 'timeout'> {
-  return page.evaluate(({ targetSelector, limit }) => new Promise<'ready' | 'codec-error' | 'timeout'>(resolveWait => {
-    const el = document.querySelector(targetSelector)
-    if (!(el instanceof HTMLVideoElement)) { resolveWait('timeout'); return }
-    if (el.readyState >= 2) { resolveWait('ready'); return }
-    if (el.error) { resolveWait('codec-error'); return }
-    const timer = window.setTimeout(() => { cleanup(); resolveWait('timeout') }, limit)
-    const onReady = () => { cleanup(); resolveWait('ready') }
-    const onError = () => { cleanup(); resolveWait('codec-error') }
-    const cleanup = () => {
+// 先在獨立 <video> 實測瀏覽器能否解碼合成 MP4，才能區分瀏覽器缺編解碼（skip）與應用載入失敗（fail）。
+async function probeBrowserMp4Decode(page: Page, mp4Bytes: Buffer, timeoutMs = 6000): Promise<boolean> {
+  const encoded = mp4Bytes.toString('base64')
+  return page.evaluate(({ base64, limit }) => new Promise<boolean>(resolveProbe => {
+    const binary = atob(base64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }))
+    const probe = document.createElement('video')
+    probe.muted = true
+    probe.playsInline = true
+    const timer = window.setTimeout(() => done(false), limit)
+    const done = (ok: boolean) => {
       window.clearTimeout(timer)
-      el.removeEventListener('loadeddata', onReady)
-      el.removeEventListener('canplay', onReady)
-      el.removeEventListener('error', onError)
+      probe.removeEventListener('loadeddata', onReady)
+      probe.removeEventListener('canplay', onReady)
+      probe.removeEventListener('error', onError)
+      probe.removeAttribute('src')
+      probe.load()
+      URL.revokeObjectURL(blobUrl)
+      resolveProbe(ok)
     }
-    el.addEventListener('loadeddata', onReady)
-    el.addEventListener('canplay', onReady)
-    el.addEventListener('error', onError)
-  }), { targetSelector: selector, limit: timeoutMs })
+    const onReady = () => done(probe.videoWidth > 0 && probe.videoHeight > 0)
+    const onError = () => done(false)
+    probe.addEventListener('loadeddata', onReady)
+    probe.addEventListener('canplay', onReady)
+    probe.addEventListener('error', onError)
+    probe.src = blobUrl
+  }), { base64: encoded, limit: timeoutMs })
+}
+
+async function waitForCommittedVideo(
+  page: Page,
+  videoSelector: string,
+  selectionSelector: string,
+  timeoutMs = 8000,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    await page.waitForFunction(({ videoSel, selectionSel }) => {
+      const video = document.querySelector(videoSel)
+      const selection = document.querySelector(selectionSel)
+      const controls = document.getElementById('controls')
+      const compare = document.getElementById('compare')
+      const controlsReady = controls instanceof HTMLFieldSetElement ? !controls.disabled : true
+      const compareIdle = compare?.getAttribute('aria-busy') !== 'true'
+      const committed = selection instanceof HTMLElement && Boolean(selection.dataset.source)
+      const decoded = video instanceof HTMLVideoElement && video.readyState >= 2 && video.error === null
+      return controlsReady && compareIdle && committed && decoded
+    }, { videoSel: videoSelector, selectionSel: selectionSelector }, { timeout: timeoutMs })
+    return { ok: true }
+  } catch {
+    await waitWorkspaceIdle(page).catch(() => {})
+    const state = await page.evaluate(({ videoSel, selectionSel }) => {
+      const video = document.querySelector(videoSel)
+      const selection = document.querySelector(selectionSel)
+      return {
+        committed: selection instanceof HTMLElement && Boolean(selection.dataset.source),
+        readyState: video instanceof HTMLVideoElement ? video.readyState : -1,
+        hasError: video instanceof HTMLVideoElement && video.error !== null,
+      }
+    }, { videoSel: videoSelector, selectionSel: selectionSelector })
+    if (state.hasError) return { ok: false, reason: '應用內影片元素回報媒體錯誤（瀏覽器已確認可解碼此測片）' }
+    if (!state.committed) return { ok: false, reason: '影片未完成提交或於提交階段被回滾（data-source 為空）' }
+    return { ok: false, reason: `等待應用載入並解碼逾時（readyState=${state.readyState}）` }
+  }
 }
 
 async function waitWorkspaceIdle(page: Page): Promise<void> {
@@ -447,6 +591,13 @@ async function waitWorkspaceIdle(page: Page): Promise<void> {
     const compareIdle = compare?.getAttribute('aria-busy') !== 'true'
     return controlsReady && compareIdle
   }, undefined, { timeout: 10_000 })
+}
+
+async function captureCanvasDigest(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const canvas = document.getElementById('canvas')
+    return canvas instanceof HTMLCanvasElement ? canvas.toDataURL('image/png') : ''
+  })
 }
 
 const LANDING_CONTROLS = [
@@ -470,12 +621,24 @@ const LOADED_CONTROLS = [
   { selector: '#export', label: '輸出 VS 影片按鈕' },
 ] as const
 
-async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
-  if (!existsSync(resolve(distDir, 'index.html'))) {
+function writeSafeOutput(filePath: string, content: string): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  try {
+    const stat = lstatSync(filePath)
+    if (!stat.isFile()) throw new Error('輸出目標不可為符號連結或目錄')
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('不可為符號連結')) throw error
+  }
+  writeFileSync(filePath, content, 'utf8')
+}
+
+async function runPlaytest(distDir: string, repoRoot: string): Promise<PlaytestSummary> {
+  const distCheck = validateDistDir(distDir, repoRoot)
+  if (!distCheck.ok) {
     return evaluatePlaytestChecks({
       browserAvailable: false,
       distAvailable: false,
-      distSkipReason: '缺少 dist/web/index.html，請先執行 bun run build',
+      distSkipReason: distCheck.reason,
       titlePresent: false,
       mainPresent: false,
       pageErrors: 0,
@@ -502,8 +665,7 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
     })
   }
 
-  const server = startLocalServer(distDir)
-  const origin = server.url.origin
+  let server: ReturnType<typeof startLocalServer> | undefined
   let browser: Browser | undefined
   let pageErrors = 0
   let consoleErrors = 0
@@ -512,6 +674,8 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
   const interactions: PlaytestInteractionObservation[] = []
 
   try {
+    server = startLocalServer(distDir)
+    const origin = server.url.origin
     browser = await chromium.launch({
       executablePath,
       headless: true,
@@ -525,12 +689,18 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
     })
     try {
       await context.route('**/*', route => {
-        const parsed = new URL(route.request().url())
-        if (parsed.origin === origin || ['data:', 'blob:', 'about:'].includes(parsed.protocol)) {
-          return route.continue()
-        }
+        if (isAllowedLocalRequest(route.request().url(), origin)) return route.continue()
         blockedExternalRequests += 1
         return route.abort()
+      })
+      // 同步攔截 WebSocket，避免跨源 ws://／wss:// 繞過一般 HTTP 路由攔截。
+      await context.routeWebSocket('**/*', ws => {
+        if (isAllowedLocalWebSocket(ws.url(), origin)) {
+          ws.connectToServer()
+          return
+        }
+        blockedExternalRequests += 1
+        void ws.close()
       })
 
       const page = await context.newPage()
@@ -554,7 +724,7 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
         viewports.push(await inspectViewport(page, 'landing', vp, LANDING_CONTROLS))
       }
 
-      // 階段二：載入純合成測試媒體並驗證無需相機的比較／速度／鏡像互動。
+      // 階段二：載入純合成測試媒體並驗證無需相機的比較／速度／鏡像／播放互動。
       const fixture = generateSyntheticMp4()
       if (!fixture.ok) {
         interactions.push({
@@ -564,91 +734,167 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
           detail: fixture.reason,
         })
       } else {
-        const filePayload = { name: 'synthetic.mp4', mimeType: 'video/mp4', buffer: fixture.buffer }
-        await page.locator('#reference-file').setInputFiles(filePayload)
-        const refState = await waitForVideoReadyOrError(page, '#reference')
-        if (refState !== 'ready') {
+        const browserCanDecode = await probeBrowserMp4Decode(page, fixture.buffer)
+        if (!browserCanDecode) {
           interactions.push({
             id: 'synthetic-media-load',
-            label: '載入合成示範影片',
+            label: '載入合成雙片與比較控制互動',
             status: 'skip',
-            detail: refState === 'codec-error'
-              ? '瀏覽器環境不支援合成 MP4 編解碼，已明確略過'
-              : '等待合成示範影片解碼逾時，已略過後續雙片互動',
+            detail: '獨立測試元素確認本瀏覽器不支援合成 MP4 編解碼，已明確略過',
           })
         } else {
-          await waitWorkspaceIdle(page)
-          await page.locator('#self-file').setInputFiles(filePayload)
-          const selfState = await waitForVideoReadyOrError(page, '#self')
-          if (selfState !== 'ready') {
+          const filePayload = { name: 'synthetic.mp4', mimeType: 'video/mp4', buffer: fixture.buffer }
+          await page.locator('#reference-file').setInputFiles(filePayload)
+          const refResult = await waitForCommittedVideo(page, '#reference', '#reference-selection')
+          if (!refResult.ok) {
             interactions.push({
               id: 'synthetic-media-load',
-              label: '載入合成練習影片',
-              status: 'skip',
-              detail: selfState === 'codec-error'
-                ? '瀏覽器環境不支援合成練習 MP4 編解碼，已明確略過'
-                : '等待合成練習影片解碼逾時，已略過後續雙片互動',
+              label: '載入合成示範影片',
+              status: 'fail',
+              detail: refResult.reason,
             })
           } else {
-            await waitWorkspaceIdle(page)
-            interactions.push({
-              id: 'synthetic-media-load',
-              label: '載入合成雙片',
-              status: 'pass',
-              detail: '合成示範與練習影片皆已達 readyState >= 2',
-            })
-
-            // 雙片就緒後，檢查比較區與控制項在桌面與手機皆無溢位且可見。
-            for (const vp of PLAYTEST_VIEWPORTS) {
-              viewports.push(await inspectViewport(page, 'loaded', vp, LOADED_CONTROLS))
-            }
-
-            // 驗證速度切換互動（1× -> 0.75×）。
-            const rateSelect = page.locator('#rate')
-            const rateBefore = await rateSelect.inputValue()
-            await rateSelect.selectOption('0.75')
-            await waitWorkspaceIdle(page)
-            const rateAfter = await rateSelect.inputValue()
-            interactions.push({
-              id: 'interaction-rate',
-              label: '切換比較速度（0.75×）',
-              status: rateAfter === '0.75' ? 'pass' : 'fail',
-              detail: `速度狀態：${rateBefore} -> ${rateAfter}`,
-            })
-
-            // 驗證兩側鏡像開關切換互動。
-            const refMirror = page.locator('#reference-mirror')
-            const selfMirror = page.locator('#self-mirror')
-            await refMirror.check()
-            await selfMirror.check()
-            const refChecked = await refMirror.isChecked()
-            const selfChecked = await selfMirror.isChecked()
-            interactions.push({
-              id: 'interaction-mirror',
-              label: '切換老師與自己左右鏡像',
-              status: refChecked && selfChecked ? 'pass' : 'fail',
-              detail: `老師鏡像=${refChecked ? 'on' : 'off'}、自己鏡像=${selfChecked ? 'on' : 'off'}`,
-            })
-
-            // 驗證播放／停止按鈕可觸發且不產生錯誤（短暫播放後立刻停止並復原）。
-            const playButton = page.locator('#play')
-            if (await playButton.isEnabled()) {
-              await playButton.click()
-              await page.waitForTimeout(250)
-              await playButton.click()
+            await page.locator('#self-file').setInputFiles(filePayload)
+            const selfResult = await waitForCommittedVideo(page, '#self', '#self-selection')
+            if (!selfResult.ok) {
               interactions.push({
-                id: 'interaction-compare-play-pause',
-                label: '左右比較播放與暫停切換',
-                status: 'pass',
-                detail: '播放與暫停按鈕均可觸發且未擲出例外',
+                id: 'synthetic-media-load',
+                label: '載入合成練習影片',
+                status: 'fail',
+                detail: selfResult.reason,
               })
             } else {
               interactions.push({
-                id: 'interaction-compare-play-pause',
-                label: '左右比較播放與暫停切換',
-                status: 'skip',
-                detail: '目前合成片狀態未啟用播放按鈕',
+                id: 'synthetic-media-load',
+                label: '載入合成雙片',
+                status: 'pass',
+                detail: '合成示範與練習影片皆已提交 data-source 且達 readyState >= 2',
               })
+
+              // 雙片就緒後，檢查比較區與控制項在桌面與手機皆無溢位且可見。
+              for (const vp of PLAYTEST_VIEWPORTS) {
+                viewports.push(await inspectViewport(page, 'loaded', vp, LOADED_CONTROLS))
+              }
+
+              // 驗證速度切換確實更新應用計算結果（#intersection 文案反映 0.75×）。
+              const rateSelect = page.locator('#rate')
+              const rateBefore = await rateSelect.inputValue()
+              await rateSelect.selectOption('0.75')
+              await waitWorkspaceIdle(page)
+              const rateAfter = await rateSelect.inputValue()
+              const intersectionText = await page.locator('#intersection').innerText()
+              const rateApplied = rateAfter === '0.75' && intersectionText.includes('示範 0.75×')
+              interactions.push({
+                id: 'interaction-rate',
+                label: '切換比較速度（0.75×）',
+                status: rateApplied ? 'pass' : 'fail',
+                detail: rateApplied
+                  ? `速度已套用：${rateBefore} -> ${rateAfter}（共同區間摘要已更新）`
+                  : `速度未正確反映於共同區間摘要（欄位=${rateAfter}）`,
+              })
+
+              // 驗證鏡像開關確實觸發 canvas 重繪翻轉，而非僅讀回 checkbox 狀態。
+              const canvasBefore = await captureCanvasDigest(page)
+              const refMirror = page.locator('#reference-mirror')
+              const selfMirror = page.locator('#self-mirror')
+              await refMirror.check()
+              await selfMirror.check()
+              await waitWorkspaceIdle(page)
+              const refChecked = await refMirror.isChecked()
+              const selfChecked = await selfMirror.isChecked()
+              const canvasAfter = await captureCanvasDigest(page)
+              const mirrorRendered = refChecked && selfChecked && canvasBefore.length > 0 && canvasBefore !== canvasAfter
+              interactions.push({
+                id: 'interaction-mirror',
+                label: '切換老師與自己左右鏡像',
+                status: mirrorRendered ? 'pass' : 'fail',
+                detail: mirrorRendered
+                  ? '老師與自己鏡像皆開啟，且並排預覽 canvas 已重繪更新'
+                  : `鏡像狀態或畫面未更新（老師=${refChecked ? 'on' : 'off'}、自己=${selfChecked ? 'on' : 'off'}、畫布變更=${canvasBefore !== canvasAfter}）`,
+              })
+
+              // 驗證播放啟動後雙片時間實際前進，且再次點擊後確實暫停並回到 idle。
+              const playButton = page.locator('#play')
+              if (await playButton.isEnabled()) {
+                const beforeTimes = await page.evaluate(() => {
+                  const ref = document.getElementById('reference')
+                  const self = document.getElementById('self')
+                  return {
+                    ref: ref instanceof HTMLVideoElement ? ref.currentTime : 0,
+                    self: self instanceof HTMLVideoElement ? self.currentTime : 0,
+                  }
+                })
+                await playButton.click()
+                let started = false
+                let startDetail = ''
+                try {
+                  await page.waitForFunction(({ refStart, selfStart }) => {
+                    const pauseBtn = document.getElementById('pause-comparison')
+                    const playBtn = document.getElementById('play')
+                    const ref = document.getElementById('reference')
+                    const self = document.getElementById('self')
+                    const pauseVisible = pauseBtn instanceof HTMLElement && !pauseBtn.hidden
+                    const labelPlaying = (playBtn?.textContent ?? '').includes('暫停')
+                    const refMoved = ref instanceof HTMLVideoElement && ref.currentTime > refStart + 0.05
+                    const selfMoved = self instanceof HTMLVideoElement && self.currentTime > selfStart + 0.05
+                    return pauseVisible && labelPlaying && refMoved && selfMoved
+                  }, { refStart: beforeTimes.ref, selfStart: beforeTimes.self }, { timeout: 4000 })
+                  started = true
+                } catch {
+                  const snapshot = await page.evaluate(({ refStart, selfStart }) => {
+                    const pauseBtn = document.getElementById('pause-comparison')
+                    const ref = document.getElementById('reference')
+                    const self = document.getElementById('self')
+                    return {
+                      pauseVisible: pauseBtn instanceof HTMLElement && !pauseBtn.hidden,
+                      refAdvanced: ref instanceof HTMLVideoElement && ref.currentTime > refStart + 0.05,
+                      selfAdvanced: self instanceof HTMLVideoElement && self.currentTime > selfStart + 0.05,
+                    }
+                  }, { refStart: beforeTimes.ref, selfStart: beforeTimes.self })
+                  startDetail = `播放未進入可觀測前進狀態（暫停鈕可見=${snapshot.pauseVisible}、老師前進=${snapshot.refAdvanced}、自己前進=${snapshot.selfAdvanced}）`
+                }
+
+                let pausedCleanly = false
+                try {
+                  if (await page.locator('#pause-comparison').isVisible()) {
+                    await playButton.click()
+                  }
+                  await waitWorkspaceIdle(page)
+                  pausedCleanly = await page.evaluate(() => {
+                    const pauseBtn = document.getElementById('pause-comparison')
+                    const playBtn = document.getElementById('play')
+                    const ref = document.getElementById('reference')
+                    const self = document.getElementById('self')
+                    const pauseHidden = pauseBtn instanceof HTMLElement ? pauseBtn.hidden : true
+                    const labelIdle = !(playBtn?.textContent ?? '').includes('暫停')
+                    const bothPaused = (ref instanceof HTMLVideoElement ? ref.paused : true)
+                      && (self instanceof HTMLVideoElement ? self.paused : true)
+                    return pauseHidden && labelIdle && bothPaused
+                  })
+                } finally {
+                  if (await page.locator('#pause-comparison').isVisible().catch(() => false)) {
+                    await page.locator('#stop').click().catch(() => {})
+                    await waitWorkspaceIdle(page).catch(() => {})
+                  }
+                }
+
+                const playbackOk = started && pausedCleanly
+                interactions.push({
+                  id: 'interaction-compare-play-pause',
+                  label: '左右比較播放與暫停切換',
+                  status: playbackOk ? 'pass' : 'fail',
+                  detail: playbackOk
+                    ? '雙片皆實際向前播放，且再次點擊後恢復暫停與 idle'
+                    : (startDetail || '點擊暫停後未能確認雙片停止並恢復 idle'),
+                })
+              } else {
+                interactions.push({
+                  id: 'interaction-compare-play-pause',
+                  label: '左右比較播放與暫停切換',
+                  status: 'skip',
+                  detail: '目前合成片狀態未啟用播放按鈕',
+                })
+              }
             }
           }
         }
@@ -666,13 +912,28 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
         interactions,
       })
     } finally {
-      await context.close()
+      // 忽略瀏覽器崩潰引發的次要關閉錯誤，避免覆蓋原本的巡檢例外。
+      await context.close().catch(() => {})
     }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : '巡檢執行過程發生未知錯誤'
+    return evaluatePlaytestChecks({
+      browserAvailable: true,
+      distAvailable: true,
+      runtimeFailure: `無頭瀏覽器啟動或頁面操作失敗：${detail}`,
+      titlePresent: false,
+      mainPresent: false,
+      pageErrors,
+      consoleErrors,
+      blockedExternalRequests,
+      viewports,
+      interactions,
+    })
   } finally {
     try {
-      await browser?.close()
+      await browser?.close().catch(() => {})
     } finally {
-      await server.stop(true)
+      await server?.stop(true)
     }
   }
 }
@@ -680,33 +941,11 @@ async function runPlaytest(distDir: string): Promise<PlaytestSummary> {
 async function main(): Promise<void> {
   const root = resolve(import.meta.dir, '..')
   const options = parsePlaytestArgs(process.argv.slice(2), resolve(root, 'dist/web'))
-  // 驗證輸出路徑時不自動建立 repo 追蹤檔；僅於使用者明確指定時寫入。
-  if (!existsSync(options.distDir)) {
-    const missingSummary = evaluatePlaytestChecks({
-      browserAvailable: false,
-      distAvailable: false,
-      distSkipReason: '缺少 dist/web，請先執行 bun run build',
-      titlePresent: false,
-      mainPresent: false,
-      pageErrors: 0,
-      consoleErrors: 0,
-      blockedExternalRequests: 0,
-      viewports: [],
-      interactions: [],
-    })
-    const jsonText = JSON.stringify(missingSummary, null, 2)
-    const mdText = formatPlaytestMarkdown(missingSummary)
-    if (options.jsonOut) writeFileSync(options.jsonOut, `${jsonText}\n`, 'utf8')
-    if (options.mdOut) writeFileSync(options.mdOut, `${mdText}\n`, 'utf8')
-    console.log(options.format === 'json' ? jsonText : options.format === 'markdown' ? mdText : `${mdText}\n\n\`\`\`json\n${jsonText}\n\`\`\``)
-    process.exitCode = 1
-    return
-  }
-  const summary = await runPlaytest(options.distDir)
+  const summary = await runPlaytest(options.distDir, root)
   const jsonText = JSON.stringify(summary, null, 2)
   const mdText = formatPlaytestMarkdown(summary)
-  if (options.jsonOut) writeFileSync(options.jsonOut, `${jsonText}\n`, 'utf8')
-  if (options.mdOut) writeFileSync(options.mdOut, `${mdText}\n`, 'utf8')
+  if (options.jsonOut) writeSafeOutput(options.jsonOut, `${jsonText}\n`)
+  if (options.mdOut) writeSafeOutput(options.mdOut, `${mdText}\n`)
   if (options.format === 'json') console.log(jsonText)
   else if (options.format === 'markdown') console.log(mdText)
   else console.log(`${mdText}\n\n\`\`\`json\n${jsonText}\n\`\`\``)

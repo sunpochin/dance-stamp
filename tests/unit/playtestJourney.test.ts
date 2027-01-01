@@ -1,5 +1,5 @@
 /*
-檔案用途：驗證無頭瀏覽器 playtest 巡檢腳本的純邏輯判定、匿名化與 Markdown 摘要格式。
+檔案用途：驗證無頭瀏覽器 playtest 巡檢腳本的純邏輯判定、網路隔離、匿名化與 Markdown 摘要格式。
 所在層：單元測試（不啟動瀏覽器，保持預設 bun run check 快速）。
 主要關聯：scripts/playtest-journey.ts、scripts/publicSafety.ts。
 */
@@ -7,6 +7,8 @@ import { describe, expect, test } from 'bun:test'
 import {
   evaluatePlaytestChecks,
   formatPlaytestMarkdown,
+  isAllowedLocalRequest,
+  isAllowedLocalWebSocket,
   parsePlaytestArgs,
   sanitizePlaytestDetail,
   type PlaytestEvaluationInput,
@@ -61,10 +63,10 @@ describe('evaluatePlaytestChecks', () => {
     expect(summary.errorCounts).toEqual({ pageErrors: 0, consoleErrors: 0, blockedExternalRequests: 0 })
   })
 
-  test('水平溢位超過 1px、控制項零寬高或未捕獲錯誤皆判定為 fail', () => {
+  test('水平溢位超過 1px、控制項零寬高或未捕獲錯誤（含 NaN）皆判定為 fail', () => {
     const summary = evaluatePlaytestChecks(createPassingInput({
       pageErrors: 1,
-      consoleErrors: 2,
+      consoleErrors: Number.NaN,
       blockedExternalRequests: 1,
       viewports: [
         {
@@ -82,6 +84,7 @@ describe('evaluatePlaytestChecks', () => {
       ],
     }))
     expect(summary.overallStatus).toBe('fail')
+    expect(summary.errorCounts.consoleErrors).toBe(1)
     expect(summary.checks.find(check => check.id === 'overflow-landing-mobile')?.status).toBe('fail')
     expect(summary.checks.find(check => check.id === 'box-landing-mobile-_select-video')?.status).toBe('fail')
     expect(summary.checks.find(check => check.id === 'box-landing-mobile-_play')?.status).toBe('fail')
@@ -120,18 +123,55 @@ describe('evaluatePlaytestChecks', () => {
     expect(mixed.counts.skip).toBe(1)
   })
 
-  test('缺少 dist/web 建置產物時判定為 fail 並提示執行 build', () => {
+  test('缺少 dist/web 或執行期崩潰皆保留結構化 fail 報告且匿名化訊息', () => {
     const missingDist = evaluatePlaytestChecks(createPassingInput({
       distAvailable: false,
       distSkipReason: '缺少 dist/web，請先執行 bun run build',
     }))
     expect(missingDist.overallStatus).toBe('fail')
     expect(missingDist.checks[0]?.id).toBe('dist-available')
+
+    const runtimeFail = evaluatePlaytestChecks(createPassingInput({
+      runtimeFailure: '啟動失敗：' + '/Users/' + 'alice/chrome 缺少函式庫',
+    }))
+    expect(runtimeFail.overallStatus).toBe('fail')
+    expect(runtimeFail.checks[0]?.id).toBe('playtest-runtime')
+    expect(runtimeFail.checks[0]?.detail).not.toContain('alice')
+  })
+})
+
+describe('網路隔離與 CLI 參數防護', () => {
+  const origin = 'http://127.0.0.1:41234'
+
+  test('僅放行同源 HTTP、同源 blob、data 與 about，阻斷外部與畸形 URL', () => {
+    expect(isAllowedLocalRequest(`${origin}/main.js`, origin)).toBe(true)
+    expect(isAllowedLocalRequest(`blob:${origin}/abc-123`, origin)).toBe(true)
+    expect(isAllowedLocalRequest('data:text/plain,ok', origin)).toBe(true)
+    expect(isAllowedLocalRequest('about:blank', origin)).toBe(true)
+    expect(isAllowedLocalRequest('blob:https://other.example/abc-123', origin)).toBe(false)
+    expect(isAllowedLocalRequest('https://other.example/track', origin)).toBe(false)
+    expect(isAllowedLocalRequest('://not-a-url', origin)).toBe(false)
+  })
+
+  test('WebSocket 僅放行同主機連接埠的 ws://，阻斷外部 wss:// 與畸形網址', () => {
+    expect(isAllowedLocalWebSocket('ws://127.0.0.1:41234/live', origin)).toBe(true)
+    expect(isAllowedLocalWebSocket('wss://127.0.0.1:41234/live', origin)).toBe(false)
+    expect(isAllowedLocalWebSocket('wss://other.example/socket', origin)).toBe(false)
+    expect(isAllowedLocalWebSocket('not-a-url', origin)).toBe(false)
+  })
+
+  test('CLI 參數解析拒絕未知旗標、空白路徑、重複參數與衝突輸出格式', () => {
+    expect(parsePlaytestArgs(['--json', '--out', 'tmp/out.json'], '/dist').format).toBe('json')
+    expect(() => parsePlaytestArgs(['--json', '--markdown'], '/dist')).toThrow()
+    expect(() => parsePlaytestArgs(['--unknown'], '/dist')).toThrow()
+    expect(() => parsePlaytestArgs(['--out'], '/dist')).toThrow()
+    expect(() => parsePlaytestArgs(['--out', '   '], '/dist')).toThrow()
+    expect(() => parsePlaytestArgs(['--out', 'a.json', '--out', 'b.json'], '/dist')).toThrow()
   })
 })
 
 describe('匿名性與 Markdown 輸出', () => {
-  test('移除個人路徑、網址、信箱、電話與舞者評分字眼並通過公開檢查', () => {
+  test('移除個人路徑、網址、信箱、電話與多種舞者評分字眼並通過公開檢查', () => {
     // 以字串拼接合成敏感格式，避免測試檔本身觸發 check-public.ts 掃描。
     const rawDetail = [
       '/Users/' + 'alice/Videos/class.mp4',
@@ -139,6 +179,8 @@ describe('匿名性與 Markdown 輸出', () => {
       'dancer@' + 'mail.test',
       '09' + '12345678',
       '舞者評分 88',
+      '得分：92',
+      '85/100',
     ].join(' ')
     const sanitized = sanitizePlaytestDetail(rawDetail)
     expect(sanitized).not.toContain('alice')
@@ -146,6 +188,9 @@ describe('匿名性與 Markdown 輸出', () => {
     expect(sanitized).not.toContain('mail.test')
     expect(sanitized).not.toContain('09' + '12345678')
     expect(sanitized).not.toContain('舞者評分')
+    expect(sanitized).not.toContain('88')
+    expect(sanitized).not.toContain('92')
+    expect(sanitized).not.toContain('85/100')
 
     const summary = evaluatePlaytestChecks(createPassingInput({
       interactions: [{ id: 'interaction-note', label: '狀態|測試', status: 'pass', detail: rawDetail }],
@@ -156,12 +201,5 @@ describe('匿名性與 Markdown 輸出', () => {
     expect(markdown).toContain('不替舞者打分數')
     expect(markdown).toContain('docs/ACCEPTANCE.md')
     expect(markdown).toContain('狀態\\|測試')
-  })
-
-  test('CLI 參數解析拒絕未知旗標與衝突輸出格式', () => {
-    expect(parsePlaytestArgs(['--json', '--out', 'tmp/out.json'], '/dist').format).toBe('json')
-    expect(() => parsePlaytestArgs(['--json', '--markdown'], '/dist')).toThrow()
-    expect(() => parsePlaytestArgs(['--unknown'], '/dist')).toThrow()
-    expect(() => parsePlaytestArgs(['--out'], '/dist')).toThrow()
   })
 })

@@ -1861,13 +1861,15 @@ stateDiagram-v2
 
 1. **重用既有工具與本機隔離**：
    - `scripts/playtest-journey.ts`（指令 `bun run playtest:web`）直接重用 repo 既有的 `playwright-core`、`scripts/web-assets.ts`（`webPaths` 與 `webHeaders`）及 `Bun.serve` 的符號連結防護，只綁定 `127.0.0.1` 隨機空埠，不新增重量級依賴或付費服務。
-   - 瀏覽器 context 明確停用 Service Worker（`serviceWorkers: 'block'`）、清空權限並移除 `navigator.mediaDevices`，且透過 `context.route('**/*', ...)` 阻斷所有非本機網路請求（僅放行同源 `http://127.0.0.1:<port>` 與 `data:`／`blob:`／`about:`），確保巡檢全程零外傳、零觸碰真實相機。
+   - 瀏覽器 context 明確停用 Service Worker（`serviceWorkers: 'block'`）、清空權限並移除 `navigator.mediaDevices`，且透過 `context.route('**/*', ...)` 與 `context.routeWebSocket('**/*', ...)` 攔截非本機 HTTP／WebSocket 請求（僅放行同源 `http://127.0.0.1:<port>`、同源 `ws://127.0.0.1:<port>`、同源 `blob:`、`data:` 與 `about:`，網址解析失敗採 fail-closed 阻斷），確保巡檢全程零外傳、零觸碰真實相機。
 2. **兩階段視窗與合成媒體檢查**：
-   - 在初始首頁與雙片就緒兩個階段，分別檢查桌面（`1280x800`）與手機（`390x844`）兩個 viewport 的水平溢位（`scrollWidth <= clientWidth + 1`，容許 1px 子像素誤差）與關鍵控制項非零 `boundingBox`。
-   - 透過本機 `ffmpeg` 即時在記憶體產生合成 MP4（不將影片寫入 Git）；若環境缺少 Chrome／Chromium、`ffmpeg` 或瀏覽器不支援對應編解碼，會明確標記 `skip` 並交代原因，絕不假裝 `pass`。
-   - 同時收集 `pageerror`、`console.error` 與被阻斷的外部請求次數，三者任一非零皆判定為 `fail`。
+   - 啟動前先以 `lstatSync` 拒絕符號連結的建置目錄或 `index.html`，於初始首頁與雙片就緒兩個階段分別檢查桌面（`1280x800`）與手機（`390x844`）兩個 viewport 的水平溢位（`scrollWidth <= clientWidth + 1`，容許 1px 子像素誤差）與關鍵控制項非零 `boundingBox`。
+   - 透過本機 `ffmpeg`（附 15 秒逾時保護）即時在記憶體產生非對稱 `testsrc` 合成 MP4（不將影片寫入 Git）；先以獨立 `<video>` 實測瀏覽器能否解碼，只有確認缺少 Chrome／Chromium、`ffmpeg` 或瀏覽器不支援該編解碼時才標記 `skip`，應用內的載入回滾、逾時或播放失敗一律標記 `fail`。
+   - 互動驗證不只讀回表單值：切換速度須反映於 `#intersection` 摘要、切換雙側鏡像須觸發 `#canvas` 實際重繪、播放須確認 `#pause-comparison` 顯示與雙片時間皆前進，再點擊後恢復暫停與 idle。
+   - 同時收集 `pageerror`、`console.error` 與被阻斷的外部請求次數，三者任一非零皆判定為 `fail`；若瀏覽器啟動或頁面操作中途擲錯，仍輸出結構化 `fail` 報告至 stdout／指定輸出檔（寫檔前建立父目錄並拒絕覆寫符號連結）。
 3. **匿名性與純函式設計**：
-   - 判定與報告邏輯抽離為 `evaluatePlaytestChecks`、`formatPlaytestMarkdown` 與 `sanitizePlaytestDetail` 等純函式，由 `tests/unit/playtestJourney.test.ts` 快速驗證 `pass`／`fail`／`skip` 與匿名性保證（輸出前遮蔽路徑、網址、信箱、電話與舞者評分字眼，且固定 `dancerScoring: false`）。
-4. **維持預設檢查快速與誠實邊界**：
+   - 判定與報告邏輯抽離為 `evaluatePlaytestChecks`、`formatPlaytestMarkdown`、`sanitizePlaytestDetail`、`isAllowedLocalRequest` 與 `isAllowedLocalWebSocket` 等純函式，由 `tests/unit/playtestJourney.test.ts` 快速驗證 `pass`／`fail`／`skip` 與匿名性保證（輸出前遮蔽路徑、網址、信箱、電話與舞者評分字眼，且固定 `dancerScoring: false`）。
+4. **維持預設檢查快速、退出碼與誠實邊界**：
    - **取捨**：不將無頭瀏覽器完整巡檢塞進預設 `bun run check`，保留 `bun run check` 的快速回饋；只有需要驗證瀏覽器互動時按需執行 `bun run playtest:web`（或先 `bun run build`）。
+   - **退出碼約定**：`overallStatus === 'fail'` 回傳 exit code `1`；`pass` 與 `skip` 皆回傳 `0`，自動化呼叫端須檢查 JSON 的 `overallStatus` 欄位，不可只憑退出碼區分通過與略過。
    - **邊界聲明**：自動化無頭巡檢能抓到版面溢位、零寬高控制項與執行期例外，但**不等同真機觸控手感、聽感同步或實機相機錄影／匯出驗收**（見 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）。
