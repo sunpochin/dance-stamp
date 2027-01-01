@@ -1432,15 +1432,25 @@ async function performSnapshotExport(mode, signal) {
   const value = recipe(), range = comparison(value);
   following.assertCoverage();
   const first = positions(value, 0);
-  // 播放中改讀老師影片當下影格時間；閒置時先將兩側影片 seek 對齊目標毫秒，確保擷取影格與烙印時間標籤一致。
+  // 播放中同時取樣老師與自拍當下實際秒數，避免追幀漂移時把理論映射時間錯標到自拍上；閒置時先等既有跳轉完成再對齊。
+  const capturedReferenceTime = comparisonPlayback ? reference.currentTime : 0;
+  const capturedSelfTime = comparisonPlayback ? self.currentTime : 0;
   const elapsedMs = comparisonPlayback
-    ? Math.max(0, Math.min(range.durationMs, (reference.currentTime * 1000 - first.referenceMs) / value.rate))
+    ? Math.max(0, Math.min(range.durationMs, (capturedReferenceTime * 1000 - first.referenceMs) / value.rate))
     : activeComparisonElapsedMs(range.durationMs);
   if (!comparisonPlayback && signal) {
+    // 原生跳轉進行中時 currentTime 可能已回報目標值，align() 內的 seek() 會提早返回；先等兩側既有 seeked 完成再對齊。
+    await Promise.all([
+      reference.seeking ? mediaAction(reference, 'seeked', () => {}, signal) : Promise.resolve(),
+      self.seeking ? mediaAction(self, 'seeked', () => {}, signal) : Promise.resolve(),
+    ]);
+    abortIfNeeded(signal);
     await align(value, elapsedMs, signal);
     abortIfNeeded(signal);
   }
-  const { referenceMs, selfMs } = positions(value, elapsedMs);
+  const { referenceMs, selfMs } = comparisonPlayback
+    ? { referenceMs: Math.round(capturedReferenceTime * 1000), selfMs: Math.round(capturedSelfTime * 1000) }
+    : positions(value, elapsedMs);
   const presentation = mode === 'overlay' ? overlayPresentation() : undefined;
   const adjustedSideValues = mode === 'side-by-side'
     ? adjustedSideFields.map(([input]) => Number($(input).value) / 100)
