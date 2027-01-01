@@ -196,3 +196,8 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact
 .beat-guide-toggle input[type="checkbox"][switch] { width: auto; min-width: 24px; min-height: 24px; margin: 0; padding: 0; accent-color: #b9f2c8; cursor: pointer; }
 .beat-guide-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
 #beat-guide-status { margin: 0; }
+/* 本機開發回饋快照入口採用虛線框區別於一般產品按鈕，且於 320px／200% 字級自動換行不溢出。 */
+.dev-feedback-actions { margin-top: 10px; }
+.dev-feedback-trigger { border-style: dashed; border-color: #dfbb72; color: #f4e3be; max-width: 100%; }
+#dev-feedback-dialog select, #dev-feedback-dialog textarea { width: 100%; min-width: 0; }
+.dev-feedback-output { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .84rem; line-height: 1.45; background: #0f1619; }

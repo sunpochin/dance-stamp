@@ -35,8 +35,8 @@ function isIgnoredShortcutTarget(target) {
   const tag = typeof candidate.tagName === 'string' ? candidate.tagName.toUpperCase() : '';
   if (IGNORED_TAGS.has(tag)) return true;
   if (candidate.isContentEditable === true || candidate.contentEditable === 'true' || candidate.contentEditable === '') return true;
-  // 在真實 DOM 中焦點可能落在 contentEditable 容器內部的文字節點包裹元素上，需往祖先鏈確認。
-  if (typeof candidate.closest === 'function' && candidate.closest('[contenteditable="true"], [contenteditable=""]')) return true;
+  // 在真實 DOM 中焦點可能落在 contentEditable 容器或開啟的 modal dialog 內，需往祖先鏈確認以免穿透對話框觸發背景節拍器。
+  if (typeof candidate.closest === 'function' && candidate.closest('[contenteditable="true"], [contenteditable=""], dialog')) return true;
   return false;
 }
 
