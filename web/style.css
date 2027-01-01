@@ -157,6 +157,10 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) #contact
 .gesture-legend { margin: 12px 0 0; padding: 12px; }
 .gesture-legend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 10px; }
 #gesture-remote-cooldown { margin: 4px 0; }
+/* 內建範例入口維持顯眼但與主選片區隔，讓初次訪客一鍵體驗而不混淆正式檔案上傳。 */
+.demo-trigger { border-color: #2ee6b8; color: #b9f2c8; }
+.demo-strip { margin: 16px 0; border: 1px solid #2ee6b8; border-radius: 12px; padding: 14px 18px; background: #16262a; }
+#demo-summary { margin: 0 0 10px; color: #d8f5ea; }
 /* 差異熱點清單直接貼在共同時間線下方，讓點擊跳轉與重看維持同一操作距離。 */
 .diff-hotspots { margin: 16px 0 0; padding: 14px; border: 1px solid #455258; border-radius: 8px; background: #1b272c; }
 .diff-hotspots h3 { margin: 0 0 6px; font-size: .98rem; color: #b9f2c8; }
