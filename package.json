@@ -14,6 +14,7 @@
     "build": "bun --no-env-file scripts/build-web.ts",
     "preview:check": "bun run build && bun --no-env-file scripts/preview-ready.ts --check",
     "preview:local": "bun run build && bun --no-env-file scripts/preview-ready.ts --serve",
+    "playtest:web": "bun run scripts/playtest-journey.ts",
     "package:web": "bun run build && bun --no-env-file scripts/package-web.ts",
     "check:package": "bun --no-env-file scripts/package-web.ts --check",
     "dev": "bun --watch --no-clear-screen --no-env-file scripts/serve-web.ts --watch",

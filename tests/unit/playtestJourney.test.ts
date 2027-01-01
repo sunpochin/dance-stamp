@@ -1,0 +1,167 @@
+/*
+檔案用途：驗證無頭瀏覽器 playtest 巡檢腳本的純邏輯判定、匿名化與 Markdown 摘要格式。
+所在層：單元測試（不啟動瀏覽器，保持預設 bun run check 快速）。
+主要關聯：scripts/playtest-journey.ts、scripts/publicSafety.ts。
+*/
+import { describe, expect, test } from 'bun:test'
+import {
+  evaluatePlaytestChecks,
+  formatPlaytestMarkdown,
+  parsePlaytestArgs,
+  sanitizePlaytestDetail,
+  type PlaytestEvaluationInput,
+} from '../../scripts/playtest-journey'
+import { publicProblems } from '../../scripts/publicSafety'
+
+function createPassingInput(overrides: Partial<PlaytestEvaluationInput> = {}): PlaytestEvaluationInput {
+  return {
+    browserAvailable: true,
+    distAvailable: true,
+    titlePresent: true,
+    mainPresent: true,
+    pageErrors: 0,
+    consoleErrors: 0,
+    blockedExternalRequests: 0,
+    viewports: [
+      {
+        phase: 'landing',
+        name: 'desktop',
+        width: 1280,
+        height: 800,
+        scrollWidth: 1280,
+        clientWidth: 1280,
+        controls: [{ selector: '#select-video', label: '選擇示範影片按鈕', visible: true, width: 240, height: 48 }],
+      },
+      {
+        phase: 'landing',
+        name: 'mobile',
+        width: 390,
+        height: 844,
+        scrollWidth: 391,
+        clientWidth: 390,
+        controls: [{ selector: '#select-video', label: '選擇示範影片按鈕', visible: true, width: 320, height: 48 }],
+      },
+    ],
+    interactions: [
+      { id: 'interaction-rate', label: '切換比較速度（0.75×）', status: 'pass', detail: '速度狀態：1 -> 0.75' },
+    ],
+    ...overrides,
+  }
+}
+
+describe('evaluatePlaytestChecks', () => {
+  test('所有關鍵條件通過（含 1px 誤差容許）時整體為 pass 且不替舞者打分', () => {
+    const summary = evaluatePlaytestChecks(createPassingInput())
+    expect(summary.overallStatus).toBe('pass')
+    expect(summary.localOnly).toBe(true)
+    expect(summary.syntheticMediaOnly).toBe(true)
+    expect(summary.dancerScoring).toBe(false)
+    expect(summary.counts.fail).toBe(0)
+    expect(summary.counts.skip).toBe(0)
+    expect(summary.errorCounts).toEqual({ pageErrors: 0, consoleErrors: 0, blockedExternalRequests: 0 })
+  })
+
+  test('水平溢位超過 1px、控制項零寬高或未捕獲錯誤皆判定為 fail', () => {
+    const summary = evaluatePlaytestChecks(createPassingInput({
+      pageErrors: 1,
+      consoleErrors: 2,
+      blockedExternalRequests: 1,
+      viewports: [
+        {
+          phase: 'landing',
+          name: 'mobile',
+          width: 390,
+          height: 844,
+          scrollWidth: 420,
+          clientWidth: 390,
+          controls: [
+            { selector: '#select-video', label: '選擇示範影片按鈕', visible: true, width: 0, height: 48 },
+            { selector: '#play', label: '播放按鈕', visible: false, width: 120, height: 44 },
+          ],
+        },
+      ],
+    }))
+    expect(summary.overallStatus).toBe('fail')
+    expect(summary.checks.find(check => check.id === 'overflow-landing-mobile')?.status).toBe('fail')
+    expect(summary.checks.find(check => check.id === 'box-landing-mobile-_select-video')?.status).toBe('fail')
+    expect(summary.checks.find(check => check.id === 'box-landing-mobile-_play')?.status).toBe('fail')
+    expect(summary.checks.find(check => check.id === 'error-pageerror')?.status).toBe('fail')
+    expect(summary.checks.find(check => check.id === 'error-console')?.status).toBe('fail')
+    expect(summary.checks.find(check => check.id === 'network-isolation')?.status).toBe('fail')
+  })
+
+  test('缺少本機瀏覽器或編解碼不支援時明確標記 skip 而非假裝 pass', () => {
+    const noBrowser = evaluatePlaytestChecks(createPassingInput({
+      browserAvailable: false,
+      browserSkipReason: '缺少本機 Chrome',
+    }))
+    expect(noBrowser.overallStatus).toBe('skip')
+    expect(noBrowser.counts).toEqual({ pass: 0, fail: 0, skip: 1 })
+
+    const codecSkip = evaluatePlaytestChecks(createPassingInput({
+      interactions: [
+        { id: 'synthetic-media-load', label: '載入合成影片', status: 'skip', detail: '瀏覽器不支援 MP4 編解碼' },
+      ],
+    }))
+    expect(codecSkip.overallStatus).toBe('skip')
+    expect(codecSkip.counts.skip).toBe(1)
+    expect(codecSkip.counts.fail).toBe(0)
+  })
+
+  test('同時有 fail 與 skip 時 overallStatus 必須維持 fail', () => {
+    const mixed = evaluatePlaytestChecks(createPassingInput({
+      titlePresent: false,
+      interactions: [
+        { id: 'synthetic-media-load', label: '載入合成影片', status: 'skip', detail: '缺少 ffmpeg' },
+      ],
+    }))
+    expect(mixed.overallStatus).toBe('fail')
+    expect(mixed.counts.fail).toBe(1)
+    expect(mixed.counts.skip).toBe(1)
+  })
+
+  test('缺少 dist/web 建置產物時判定為 fail 並提示執行 build', () => {
+    const missingDist = evaluatePlaytestChecks(createPassingInput({
+      distAvailable: false,
+      distSkipReason: '缺少 dist/web，請先執行 bun run build',
+    }))
+    expect(missingDist.overallStatus).toBe('fail')
+    expect(missingDist.checks[0]?.id).toBe('dist-available')
+  })
+})
+
+describe('匿名性與 Markdown 輸出', () => {
+  test('移除個人路徑、網址、信箱、電話與舞者評分字眼並通過公開檢查', () => {
+    // 以字串拼接合成敏感格式，避免測試檔本身觸發 check-public.ts 掃描。
+    const rawDetail = [
+      '/Users/' + 'alice/Videos/class.mp4',
+      'https://tracker.' + 'example.invalid/ping?id=1',
+      'dancer@' + 'mail.test',
+      '09' + '12345678',
+      '舞者評分 88',
+    ].join(' ')
+    const sanitized = sanitizePlaytestDetail(rawDetail)
+    expect(sanitized).not.toContain('alice')
+    expect(sanitized).not.toContain('tracker')
+    expect(sanitized).not.toContain('mail.test')
+    expect(sanitized).not.toContain('09' + '12345678')
+    expect(sanitized).not.toContain('舞者評分')
+
+    const summary = evaluatePlaytestChecks(createPassingInput({
+      interactions: [{ id: 'interaction-note', label: '狀態|測試', status: 'pass', detail: rawDetail }],
+    }))
+    const markdown = formatPlaytestMarkdown(summary)
+    expect(publicProblems('playtest-summary.md', markdown)).toEqual([])
+    expect(publicProblems('playtest-summary.json', JSON.stringify(summary))).toEqual([])
+    expect(markdown).toContain('不替舞者打分數')
+    expect(markdown).toContain('docs/ACCEPTANCE.md')
+    expect(markdown).toContain('狀態\\|測試')
+  })
+
+  test('CLI 參數解析拒絕未知旗標與衝突輸出格式', () => {
+    expect(parsePlaytestArgs(['--json', '--out', 'tmp/out.json'], '/dist').format).toBe('json')
+    expect(() => parsePlaytestArgs(['--json', '--markdown'], '/dist')).toThrow()
+    expect(() => parsePlaytestArgs(['--unknown'], '/dist')).toThrow()
+    expect(() => parsePlaytestArgs(['--out'], '/dist')).toThrow()
+  })
+})
