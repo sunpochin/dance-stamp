@@ -15,12 +15,14 @@ import { detectOverlayPeople } from './overlay-align-ui.js';
 import { isDefaultLoupe, loupeLabel, normalizeLoupe, presetLoupe } from './zoom-loupe.js';
 import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
 import { createFollowUI } from './follow-ui.js';
+import { createDiffHotspotsUI } from './diff-hotspots-ui.js';
 import { exportExplicitPts } from './export-pts.js';
 import { chooseExportTargetMode } from './pts-plan.js';
 import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
 import { nextSlowPracticeRate } from './gesture-remote.js';
 import { createGestureRemoteController, stopMediaStream } from './gesture-remote-ui.js';
+import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
@@ -66,6 +68,28 @@ const following = createFollowUI({ reference, self }, {
     try { draw(recipe()); } catch { /* 無有效共同區間時保留原片。 */ }
   },
 });
+const diffHotspots = createDiffHotspotsUI({
+  videos: { reference, self },
+  // 動態輪廓取樣必須兩側皆用全畫面（track: null），避免只有一側開啟人物跟隨時把裁切位移誤判成動作差異；成對軌跡模式仍由 track() 提供。
+  sources: () => ({
+    reference: { frame: videoFrame(reference), track: null },
+    self: { frame: videoFrame(self), track: null },
+  }),
+  recipe,
+  track: side => following.track(side),
+  canAnalyze: () => !$('export').disabled,
+  assertCoverage: () => following.assertCoverage(),
+  sourceKey: () => `${urls.get('reference') ?? ''}\n${urls.get('self') ?? ''}`,
+  signature: () => JSON.stringify({ ...recipe(), following: following.signature() }),
+  busy: () => !!active || storageUnconfirmed(),
+  operate: operation,
+  currentElapsedMs: () => Number($('scrub').value) * 1000,
+  seekTo: async (elapsedMs, signal) => {
+    $('scrub').value = String(elapsedMs / 1000);
+    await align(recipe(), elapsedMs, signal);
+  },
+  status,
+});
 let overlaySources = '';
 let contactSheetReferenceSource = '';
 const overlayLayoutFields = /** @type {const} */ ([
@@ -89,7 +113,7 @@ const sourceTimelines = [
 // File 只保留在本次頁面；不為了重開配方而暗中複製使用者的原片。
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
-let operationTrigger, operationFocus, comparisonPlayback, exportingVs = false;
+let operationTrigger, operationFocus, comparisonPlayback, exportingVs = false, operationMachine = createOperationMachine();
 /** @type {{ takeId: string, previousOffsetMs: number, appliedOffsetMs: number } | null} */
 let lastAutoSyncUndo = null;
 /** @type {{ file: File, revision: number } | null} */
@@ -329,6 +353,7 @@ function updateOverlayControls() {
     $(id).textContent = `${playing ? '暫停' : resumable ? '繼續' : '播放'}${label}`;
   }
   following.update(available);
+  diffHotspots.update(available);
   overlay.hidden = !available; $('overlay-empty').hidden = available;
   $('overlay-opacity').disabled = !available || !!active && !previewing;
   $('overlay-layout').disabled = $('overlay-opacity').disabled;
@@ -484,7 +509,15 @@ for (const entry of sourceTimelines) {
 async function operation(task) {
   if (active) return;
   if (storageUnconfirmed()) { showStorageRecovery(); return; }
+  const queued = transitionOperation(operationMachine, { type: 'enqueue' });
+  if (!queued.accepted) return;
+  operationMachine = queued.snapshot;
+  const { generation } = operationMachine;
   const controller = new AbortController(), trigger = document.activeElement;
+  const onAbort = () => {
+    operationMachine = transitionOperation(operationMachine, { type: 'cancel', generation }).snapshot;
+  };
+  controller.signal.addEventListener('abort', onAbort, { once: true });
   operationTrigger = trigger; operationFocus = null;
   active = controller; gestureRemote.disable(); updateStopControl();
   for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel', 'contact-sheet-section'])) $(id).setAttribute('aria-busy', 'true');
@@ -505,28 +538,47 @@ async function operation(task) {
     await ready; await comparisonSave;
     // 等待期間也可能轉為未確認；已排隊的換片不能越過封鎖，否則仍會清掉當次自拍。
     if (storageUnconfirmed()) throw new Error(storageUnconfirmedMessage);
+    operationMachine = transitionOperation(operationMachine, { type: 'start', generation }).snapshot;
     await task(controller.signal);
+    operationMachine = transitionOperation(operationMachine, { type: 'complete', generation }).snapshot;
   }
-  catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught));
+  catch (caught) {
+    const failure = classifyOperationFailure(caught, {
+      storageUnconfirmed: storageUnconfirmed(),
+      storageUnconfirmedMessage,
+      comparisonPlayback,
+    });
+    operationMachine = transitionOperation(operationMachine, { type: 'fail', generation, errorCode: failure.diagnosticCode }).snapshot;
     releaseCamera();
-    status(storageUnconfirmed() ? storageUnconfirmedMessage : error.name === 'AbortError' ? comparisonPlayback ? '兩片已一起暫停；可繼續播放或拖動共同時間線。' : '已停止，原片與上次成功的輸出仍保留。' : `${error.message} 原片仍保留，可重試。`);
+    status(failure.statusMessage);
     // 原生錯誤可能含檔名／裝置資訊；可帶走的診斷只留分類，詳細說明留在本機狀態。
-    diagnostics.lastError = storageUnconfirmed() ? 'storage-unconfirmed' : error.name === 'AbortError' ? 'cancelled' : error.name === 'QuotaExceededError' ? 'storage-full' : 'operation-failed';
+    diagnostics.lastError = failure.diagnosticCode;
   } finally {
+    controller.signal.removeEventListener('abort', onAbort);
     reference.pause(); self.pause();
     // 離開共同預覽或匯出後恢復單片練習監聽（老師 100%、自己靜音），並還原 Safari 原生音量快照。
     audioMonitor.apply({ exporting: false, practicing: true });
     if (audio?.state === 'running') await audio.suspend().catch(() => {});
-    active = null; comparisonPlayback = null; $('controls').disabled = false; $('pause-comparison').hidden = true;
+    active = null; comparisonPlayback = null;
+    operationMachine = transitionOperation(operationMachine, { type: 'reset', generation }).snapshot;
+    $('controls').disabled = false; $('pause-comparison').hidden = true;
     // 比較結束先收起暫停控制，再恢復練習速度，避免下一次播放沿用合成設定。
     applyPracticeSettings(); drawPractice();
     reference.controls = true; self.controls = true;
     for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel', 'contact-sheet-section'])) $(id).setAttribute('aria-busy', 'false');
     updateControls(); report();
     const current = document.activeElement, requested = operationFocus;
+    const currentDialog = current?.closest?.('dialog') ?? null;
+    const requestedDialog = requested?.closest?.('dialog') ?? null;
     operationTrigger = null; operationFocus = null;
     // 明確下一步且仍停在觸發控制時也要換焦；使用者已移到停止鍵等處則不搶回。
-    if (current === document.body || current === document.documentElement || (requested && (current === trigger || current?.closest('dialog') === requested.closest('dialog') && current?.closest('dialog')))) focusControl(requested || trigger);
+    if (shouldRestoreOperationFocus({
+      current,
+      trigger,
+      requested,
+      isDocumentRoot: current === document.body || current === document.documentElement,
+      sameDialog: Boolean(currentDialog && currentDialog === requestedDialog),
+    })) focusControl(requested || trigger);
   }
 }
 function abortIfNeeded(signal) { signal.throwIfAborted(); }
@@ -2696,10 +2748,7 @@ async function playLoopFromA(controller, advanceLoop = false) {
   } finally { if (controller === practiceController) practiceStarting = false; }
 }
 function practiceRange() {
-  const a = Number($('start').value), b = Number($('end').value);
-  // 與配方同以整數毫秒比較；65001ms 的秒數往返誤差不能誤拒完整片段。
-  if (!$('start').value || !$('end').value || !referenceDurationMs || !Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b <= a || Math.round(b * 1000) > referenceDurationMs) throw new Error('請填合法的 A–B 起訖；不會自動交換。');
-  return { a, b };
+  return parsePracticeRange($('start').value, $('end').value, referenceDurationMs);
 }
 function watchPractice() {
   if (active) return;
