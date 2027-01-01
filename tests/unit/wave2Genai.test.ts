@@ -120,6 +120,60 @@ describe('wave2-genai：接地筆記草稿與守衛', () => {
 
     // requireAllHotspots 擋掉 LLM 靜默漏寫熱點的情況。
     expect(validateGroundedDrafts([base[0]], ir, { requireAllHotspots: true }).ok).toBe(false);
+
+    // 換詞（右手臂比老師高）或省略部位／方向的曖昧敘述，即使數值相符也必須被守衛攔截。
+    const paraphrasedWrong = [{
+      ...base[0],
+      title: '右手臂調整',
+      note: '右手臂比老師高 28°',
+    }];
+    const paraphrasedCheck = validateGroundedDrafts(paraphrasedWrong, ir);
+    expect(paraphrasedCheck.ok).toBe(false);
+    expect(paraphrasedCheck.violations.some(v => v.includes('錯置部位'))).toBe(true);
+    expect(paraphrasedCheck.violations.some(v => v.includes('方向敘述'))).toBe(true);
+
+    const vague = [{
+      ...base[0],
+      title: '動作差異',
+      note: '這裡差距約 28°',
+    }];
+    const vagueCheck = validateGroundedDrafts(vague, ir);
+    expect(vagueCheck.ok).toBe(false);
+    expect(vagueCheck.violations.some(v => v.includes('未確認熱點部位'))).toBe(true);
+    expect(vagueCheck.violations.some(v => v.includes('未確認熱點方向'))).toBe(true);
+  });
+
+  test('Tier 0 模板依結構化欄位補齊省略的量測值，且退回草稿驗證失敗時不回傳違規草稿', async () => {
+    const shortSummaryIr = {
+      durationMs: 10_000,
+      hotspots: [{
+        id: 'h-short',
+        kind: /** @type {const} */ ('limb_angle'),
+        timeMs: 4000,
+        windowStartMs: 3000,
+        windowEndMs: 5000,
+        magnitude: 28,
+        unit: /** @type {const} */ ('deg'),
+        bodyPart: /** @type {const} */ ('left_arm'),
+        direction: '低於老師',
+        summary: '左臂偏低',
+      }],
+    };
+    const drafts = buildDeterministicNoteDrafts(shortSummaryIr);
+    expect(drafts[0].note).toContain('28°');
+    const res = await generateGroundedNoteDrafts(shortSummaryIr, { languageModel: null });
+    expect(res.validation.ok).toBe(true);
+    expect(res.drafts).toHaveLength(1);
+
+    // 若 summary 本身夾帶禁詞導致退回模板也無法通過守衛，不得回傳該違規草稿。
+    const badSummaryIr = {
+      ...shortSummaryIr,
+      hotspots: [{ ...shortSummaryIr.hotspots[0], summary: '這段 90分' }],
+    };
+    const rejectedFallback = await generateGroundedNoteDrafts(badSummaryIr, { languageModel: null });
+    expect(rejectedFallback.validation.ok).toBe(false);
+    expect(rejectedFallback.drafts).toEqual([]);
+    expect(rejectedFallback.fallbackReason).toContain('fallback-validation-failed:');
   });
 
   test('generateGroundedNoteDrafts 支援無縫 Tier 0 降級、驗證通過採用內建 AI、幻覺回退與中止傳遞', async () => {
@@ -156,23 +210,43 @@ describe('wave2-genai：接地筆記草稿與守衛', () => {
 
     // 模擬內建 AI 回傳完全接地內容 -> 正常採用且仍銷毀 session。
     const validLm = Object.assign(function MockLm() {}, {
-      availability: async () => 'available',
-      create: async () => ({
-        prompt: async () => JSON.stringify(ir.hotspots.map(spot => ({
-          hotspotId: spot.id,
-          startMs: spot.windowStartMs,
-          endMs: spot.windowEndMs,
-          title: spot.summary,
-          note: `${spot.summary}，慢放對齊示範`,
-        }))),
-        destroy: () => { destroyed += 1; },
-      }),
+      availability: async (opts) => {
+        expect(opts.expectedOutputs[0].languages).toEqual(['zh-Hant']);
+        return 'available';
+      },
+      create: async (opts) => {
+        expect(opts.expectedOutputs[0].languages).toEqual(['zh-Hant']);
+        return {
+          prompt: async (messages) => {
+            expect(messages[0].content[0].value).toContain('Traditional Chinese (zh-Hant)');
+            return JSON.stringify(ir.hotspots.map(spot => ({
+              hotspotId: spot.id,
+              startMs: spot.windowStartMs,
+              endMs: spot.windowEndMs,
+              title: spot.summary,
+              note: `${spot.summary}，慢放對齊示範`,
+            })));
+          },
+          destroy: () => { destroyed += 1; },
+        };
+      },
     });
     const aiRes = await generateGroundedNoteDrafts(ir, { languageModel: validLm });
     expect(aiRes.source).toBe('chrome-built-in-ai');
     expect(aiRes.drafts).toHaveLength(3);
     expect(aiRes.validation.ok).toBe(true);
     expect(destroyed).toBe(2);
+
+    // 模型不支援繁中時應保留 Tier 0 降級。
+    const noZhLm = {
+      availability: async (opts) => {
+        expect(opts.expectedOutputs[0].languages).toEqual(['zh-Hant']);
+        return 'unavailable';
+      },
+    };
+    const noZhRes = await generateGroundedNoteDrafts(ir, { languageModel: noZhLm });
+    expect(noZhRes.source).toBe('tier0-deterministic');
+    expect(noZhRes.fallbackReason).toBe('availability:unavailable');
 
     const ac = new AbortController();
     ac.abort();
@@ -209,11 +283,20 @@ describe('wave2-genai：禁止雲端語音與本機音訊轉標記', () => {
 
     let destroyed = 0;
     const goodAudioLm = Object.assign(function MockLm() {}, {
-      availability: async () => 'available',
-      create: async () => ({
-        prompt: async () => JSON.stringify([{ startMs: 1500, endMs: 3500, title: '手腕放鬆', note: '老師提醒轉腕先鬆' }]),
-        destroy: () => { destroyed += 1; },
-      }),
+      availability: async (opts) => {
+        expect(opts.expectedOutputs[0].languages).toEqual(['zh-Hant']);
+        return 'available';
+      },
+      create: async (opts) => {
+        expect(opts.expectedOutputs[0].languages).toEqual(['zh-Hant']);
+        return {
+          prompt: async (messages) => {
+            expect(messages[0].content[0].value).toContain('Traditional Chinese (zh-Hant)');
+            return JSON.stringify([{ startMs: 1500, endMs: 3500, title: '手腕放鬆', note: '老師提醒轉腕先鬆' }]);
+          },
+          destroy: () => { destroyed += 1; },
+        };
+      },
     });
     const okRes = await transcribeTeacherAudioToMarkers(sampleAudio, {
       optInLocalAudio: true,
@@ -231,6 +314,34 @@ describe('wave2-genai：禁止雲端語音與本機音訊轉標記', () => {
       optInConfirmed: true,
     });
 
+    // 帶 codec 參數的合法音訊 Blob 必須通過驗證並保留原始 type。
+    /** @type {Blob | null} */
+    let capturedAudioBlob = null;
+    const opusBlob = new Blob([sampleAudio], { type: 'audio/webm;codecs=opus' });
+    const codecLm = Object.assign(function MockLm() {}, {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async (messages) => {
+          capturedAudioBlob = messages[0].content[1].value;
+          return JSON.stringify([{ startMs: 1000, endMs: 2500, title: '拍點提醒', note: '第一拍先踏穩' }]);
+        },
+        destroy: () => { destroyed += 1; },
+      }),
+    });
+    const opusRes = await transcribeTeacherAudioToMarkers(opusBlob, {
+      optInLocalAudio: true,
+      durationMs: 12_000,
+      languageModel: codecLm,
+    });
+    expect(opusRes.ok).toBe(true);
+    expect(capturedAudioBlob?.type).toBe('audio/webm;codecs=opus');
+
+    // 不合法的參數尾段仍須拒絕。
+    await expect(transcribeTeacherAudioToMarkers(new Blob([sampleAudio], { type: 'audio/webm;' }), {
+      optInLocalAudio: true,
+      durationMs: 12_000,
+    })).rejects.toThrow('非音訊');
+
     const badScoreAudioLm = Object.assign(function MockLm() {}, {
       availability: async () => 'available',
       create: async () => ({
@@ -245,7 +356,7 @@ describe('wave2-genai：禁止雲端語音與本機音訊轉標記', () => {
     });
     expect(badRes.ok).toBe(false);
     expect(badRes.reason).toBe('audio-ai-output-contained-scoring');
-    expect(destroyed).toBe(2);
+    expect(destroyed).toBe(3);
   });
 });
 
@@ -289,6 +400,23 @@ describe('wave2-genai：WebMCP 工具層、註冊與規則意圖解析', () => {
     expect(registry.call('auto_overlay_fit', { scale: 10, x: 0, y: 0 }).ok).toBe(false);
     expect(registry.call('auto_align', { offsetMs: 400_000, rate: 1 }).ok).toBe(false);
     expect(JSON.stringify(registry.getState())).toBe(snapshot);
+
+    // 既有循環區間套用新速度超過 5 分鐘上限時，auto_align 必須拒絕並保留原 offsetMs 與 rate。
+    const longRegistry = createDanceToolRegistry({
+      durationMs: 300_000,
+      offsetMs: 500,
+      rate: 1,
+      loopStartMs: null,
+      loopEndMs: null,
+      overlay: { scale: 1, x: 0, y: 0 },
+      markers: [],
+      hotspots: [],
+    });
+    expect(longRegistry.call('set_loop', { startMs: 0, endMs: 200_000, rate: 1 }).ok).toBe(true);
+    const beforeAlign = JSON.stringify(longRegistry.getState());
+    const badAlign = longRegistry.call('auto_align', { offsetMs: 0, rate: 0.5 });
+    expect(badAlign.ok).toBe(false);
+    expect(JSON.stringify(longRegistry.getState())).toBe(beforeAlign);
   });
 
   test('registerWebMcpTools 僅對標準 document.modelContext 註冊並支援卸載，舊版 navigator 僅記錄', async () => {
@@ -354,12 +482,58 @@ describe('wave2-genai：WebMCP 工具層、註冊與規則意圖解析', () => {
     });
     expect(midRes.registered).toHaveLength(1);
     expect(midDisposed).toBe(1);
+
+    // registerTool 未回傳 handle 時，應改透過 unregisterTool(name) 完成清理與中止卸載。
+    /** @type {string[]} */
+    const unregisteredNames = [];
+    const byNameDoc = {
+      modelContext: {
+        registerTool: async () => undefined,
+        unregisterTool: (name) => { unregisteredNames.push(name); },
+      },
+    };
+    const byNameRes = await registerWebMcpTools(registry, { document: byNameDoc, navigator: {} });
+    expect(byNameRes.registered).toHaveLength(5);
+    byNameRes.unregister();
+    expect(unregisteredNames).toHaveLength(5);
+    expect(unregisteredNames).toContain('set_loop');
+
+    const byNameAbort = new AbortController();
+    /** @type {string[]} */
+    const abortUnregistered = [];
+    const byNameAbortDoc = {
+      modelContext: {
+        registerTool: async () => {
+          byNameAbort.abort();
+          return undefined;
+        },
+        unregisterTool: (name) => { abortUnregistered.push(name); },
+      },
+    };
+    await registerWebMcpTools(registry, {
+      document: byNameAbortDoc,
+      navigator: {},
+      signal: byNameAbort.signal,
+    });
+    expect(abortUnregistered).toHaveLength(1);
   });
 
   test('parseDanceIntent 過濾日期、無效秒數、否定子句與超長慢放區間，probeWave2Capabilities 唯讀探測', async () => {
     expect(parseDanceIntent('2026-12 練習 10.5倍，不要開疊影，關閉對齊', { offsetMs: 300 })).toEqual([]);
     expect(parseDanceIntent('0:90 到 0:95 循環')).toEqual([]);
     expect(parseDanceIntent('0:00 到 3:00 放慢到 0.5 倍')).toEqual([]);
+    // 區間後方否定、英文否定與不支援倍速皆須攔截，不靜默轉成正向或 0.75 倍。
+    expect(parseDanceIntent('0:04 到 0:09 不要循環')).toEqual([]);
+    expect(parseDanceIntent('0:04 到 0:09 do not loop')).toEqual([]);
+    expect(parseDanceIntent('do not overlay')).toEqual([]);
+    expect(parseDanceIntent("don't sync", { offsetMs: 300 })).toEqual([]);
+    expect(parseDanceIntent('never show diff')).toEqual([]);
+    expect(parseDanceIntent('0:04 到 0:09 放慢到 0.25 倍')).toEqual([]);
+    expect(parseDanceIntent('對齊，2 倍', { offsetMs: 300 })).toEqual([]);
+    expect(parseDanceIntent('0:04 到 0:09 放慢到 0.25 倍，並開啟自動疊影').map(item => item.tool)).toEqual(['auto_overlay_fit']);
+    expect(parseDanceIntent('0:04 到 0:09 循環但不要開疊影').map(item => item.tool)).toEqual(['set_loop']);
+    expect(parseDanceIntent('0:04 到 0:09 放慢到 0.75 倍不要開疊影').map(item => item.tool)).toEqual(['set_loop']);
+    expect(parseDanceIntent('0:04 到 0:09 循環，用 0.5 倍')).toEqual([{ tool: 'set_loop', args: { startMs: 4000, endMs: 9000, rate: 0.5 } }]);
     const ok = parseDanceIntent('把 0:04 到 0:09 放慢到 0.75 倍循環，並開啟自動疊影，看差異', {
       overlay: { scale: 1.38, x: -0.1, y: 0.05 },
       durationMs: 16_000,

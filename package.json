@@ -12,6 +12,8 @@
     "hooks:install": "bun --no-env-file scripts/install-hooks.ts",
     "probe": "bun run dev",
     "build": "bun --no-env-file scripts/build-web.ts",
+    "preview:check": "bun run build && bun --no-env-file scripts/preview-ready.ts --check",
+    "preview:local": "bun run build && bun --no-env-file scripts/preview-ready.ts --serve",
     "package:web": "bun run build && bun --no-env-file scripts/package-web.ts",
     "check:package": "bun --no-env-file scripts/package-web.ts --check",
     "dev": "bun --watch --no-clear-screen --no-env-file scripts/serve-web.ts --watch",
@@ -19,8 +21,7 @@
     "lint": "biome lint web --error-on-warnings",
     "pr:status": "bun --no-env-file scripts/pr-cli.ts status",
     "pr:threads": "bun --no-env-file scripts/pr-cli.ts threads",
-    "pr:merge": "bun --no-env-file scripts/pr-cli.ts merge",
-    "agy:review-post": "bun --no-env-file scripts/pr-cli.ts review-post",
+    "pr:gate": "bun --no-env-file scripts/pr-cli.ts gate",
     "reviewlatch:sync": "bun --no-env-file scripts/sync-reviewlatch.ts"
   },
   "license": "PolyForm-Noncommercial-1.0.0",

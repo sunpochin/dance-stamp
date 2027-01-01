@@ -31,6 +31,21 @@ export interface Elements {
   "beat-clear": HTMLButtonElement;
   "beat-status": HTMLParagraphElement;
   "beat-position": HTMLParagraphElement;
+  "reference-stage": HTMLDivElement;
+  "reference-recall-curtain": HTMLDivElement;
+  "reference-recall-reveal": HTMLButtonElement;
+  "reference-recall-cue": HTMLSpanElement;
+  "reference-recall-sub": HTMLSpanElement;
+  "practice-recall-curtain": HTMLDivElement;
+  "practice-recall-reveal": HTMLButtonElement;
+  "practice-recall-cue": HTMLSpanElement;
+  "practice-recall-sub": HTMLSpanElement;
+  "recall-controls": HTMLFieldSetElement;
+  "recall-peek": HTMLButtonElement;
+  "recall-fullscreen": HTMLButtonElement;
+  "recall-fs-peek": HTMLButtonElement;
+  "recall-fs-exit": HTMLButtonElement;
+  "recall-status": HTMLParagraphElement;
 
   "offline-status": HTMLParagraphElement;
   "capacity-status": HTMLParagraphElement;
@@ -105,6 +120,15 @@ export interface Elements {
   "copy-self": HTMLButtonElement;
   "reference-download": HTMLAnchorElement;
   "audio-status": HTMLParagraphElement;
+  "audio-monitor-section": HTMLElement;
+  "audio-monitor-controls": HTMLFieldSetElement;
+  "monitor-mode": HTMLSelectElement;
+  "monitor-blend-controls": HTMLDivElement;
+  "monitor-ref-gain": HTMLInputElement;
+  "monitor-ref-gain-value": HTMLOutputElement;
+  "monitor-self-gain": HTMLInputElement;
+  "monitor-self-gain-value": HTMLOutputElement;
+  "monitor-status": HTMLParagraphElement;
   "offset-controls": HTMLFieldSetElement;
   "library-panel": HTMLElement;
   "storage-status": HTMLParagraphElement;
@@ -163,9 +187,15 @@ export interface Elements {
   "remove-copy": HTMLButtonElement;
   "takes": HTMLUListElement;
   "compare": HTMLFieldSetElement;
+  "auto-sync": HTMLButtonElement;
+  "auto-sync-undo": HTMLButtonElement;
+  "auto-sync-status": HTMLParagraphElement;
   "offset": HTMLInputElement;
   "scrub": HTMLInputElement;
   "intersection": HTMLParagraphElement;
+  "diff-hotspots-analyze": HTMLButtonElement;
+  "diff-hotspots-status": HTMLParagraphElement;
+  "diff-hotspots-list": HTMLOListElement;
   "play": HTMLButtonElement;
   "overlay-play": HTMLButtonElement;
   "export": HTMLButtonElement;
@@ -179,6 +209,8 @@ export interface Elements {
   "overlay-layout": HTMLFieldSetElement;
   // 缺片時仍可讀取原因，顯示狀態與滑桿可用性分開。
   "overlay-layout-status": HTMLParagraphElement;
+  "overlay-auto-align": HTMLButtonElement;
+  "overlay-auto-align-status": HTMLParagraphElement;
   "overlay-layout-reset": HTMLButtonElement;
   "overlay-reference-scale": HTMLInputElement;
   "overlay-reference-scale-value": HTMLOutputElement;
@@ -210,6 +242,19 @@ export interface Elements {
   "adjusted-self-x-value": HTMLOutputElement;
   "adjusted-self-y": HTMLInputElement;
   "adjusted-self-y-value": HTMLOutputElement;
+  "loupe-controls": HTMLFieldSetElement;
+  "loupe-status": HTMLParagraphElement;
+  "loupe-full": HTMLButtonElement;
+  "loupe-footwork": HTMLButtonElement;
+  "loupe-upper-frame": HTMLButtonElement;
+  "loupe-zoom": HTMLInputElement;
+  "loupe-zoom-value": HTMLOutputElement;
+  "loupe-pan-x": HTMLInputElement;
+  "loupe-pan-x-value": HTMLOutputElement;
+  "loupe-pan-y": HTMLInputElement;
+  "loupe-pan-y-value": HTMLOutputElement;
+  "loupe-export": HTMLInputElement;
+  "loupe-reset": HTMLButtonElement;
   "canvas": HTMLCanvasElement;
   "progress": HTMLProgressElement;
   "take-download": HTMLAnchorElement;
@@ -218,13 +263,26 @@ export interface Elements {
   "share": HTMLButtonElement;
   "output": HTMLVideoElement;
   "output-status": HTMLParagraphElement;
+  "contact-sheet-section": HTMLElement;
+  "contact-sheet-controls": HTMLFieldSetElement;
+  "contact-sheet-mode": HTMLSelectElement;
+  "contact-sheet-layout": HTMLSelectElement;
+  "contact-sheet-eight": HTMLSelectElement;
+  "contact-sheet-export": HTMLButtonElement;
+  "contact-sheet-download": HTMLAnchorElement;
+  "contact-sheet-status": HTMLParagraphElement;
+  "contact-sheet-preview": HTMLImageElement;
   "diagnostics": HTMLPreElement;
+  "beat-guide": HTMLInputElement;
+  "beat-guide-status": HTMLParagraphElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export interface Video { id: string; title: string; durationMs: number; revision: number; teacher?: string; danceStyle?: string; recordedDate?: string; beatGrid?: BeatGrid }
 export interface Asset { id: string; videoId?: string; kind: 'reference' | 'take' | 'vs'; byteLength: number; mimeType: string; originalName?: string; durationMs?: number; mediaIncluded?: boolean; state?: 'session-only' | 'copying' | 'ready' | 'missing' | 'interrupted' | 'failed'; storageKind?: 'session' | 'indexeddb' | 'external' }
 export interface Marker { id: string; videoId: string; startMs: number; endMs?: number; title: string; note: string; revision: number; moveId?: string }
 export interface Move { id: string; name: string; danceStyle: string; status: 'wanted' | 'practicing' | 'learned'; revision: number }
+export interface PartyGoal { partyName: string; targetDate: string; targetMoveIds: string[]; customTargets: string[]; updatedAt: string }
+export interface PartyGoalState { revision: number; goal: PartyGoal | null }
 export interface ShareSelection { videoIds: string[]; markerIds: string[]; takeIds: string[]; exportIds: string[]; fields: string[] }
 
 export interface Take { id: string; referenceVideoId: string; cameraAssetId: string; referenceStartMs: number; referenceEndMs: number; rate: number; state: 'recording' | 'ready' | 'interrupted' | 'failed'; createdAt: string; captureTiming?: CaptureTiming; beatGrid?: BeatGrid }
@@ -234,9 +292,71 @@ export interface OverlayPresentation { layout: 'overlay'; opacity: number; refer
 export interface Artifact { presentation?: OverlayPresentation; id: string; recipeId: string; recipeRevision: number; assetId: string; mimeType: string; state: 'ready' | 'interrupted' | 'failed'; createdAt: string }
 export interface Library { format: string; schemaVersion: number; kind: string; exportedAt: string; sourceLibraryId: string; videos: Video[]; assets: Asset[]; markers: Marker[]; takes: Take[]; recipes: Recipe[]; exports: Artifact[]; moves: Move[] }
 export interface LibraryState { revision: number; data: Library }
+export type LoupePreset = 'full' | 'footwork' | 'upper-frame'
+export interface LoupeState { preset: LoupePreset; zoom: number; panX: number; panY: number }
 export interface Comparison { startMs: number; endMs: number; rate: number; offsetMs: number; selfDurationMs: number; referenceMirror: boolean; selfMirror: boolean }
 // 匯入原片沒有原生錄製觀測；允許缺欄，不能用檔案建立時間偽造同步資料。
 export interface CaptureTiming { recorderRequestedMs: number; recorderStartedMs?: number; referencePlayResolvedMs?: number; referenceAtPlayMs?: number }
-export interface CaptureInfo extends Partial<CaptureTiming> { rate?: number; interrupted?: boolean; mime?: string; durationMs?: number }
-export interface ExportInfo { presentation?: OverlayPresentation; maxRenderGapMs: number; elapsedMs: number; observedMaxDriftMs: number; mime: string; bytes: number; requestedWidth: number; requestedHeight: number; recipe: Comparison; decodedDurationMs?: number }
-export interface Diagnostics { stage: string; camera: Partial<MediaTrackSettings> | null; capture: CaptureInfo | null; export: ExportInfo | null; audioPath?: string; lastError?: string; chunkCleanup?: string; preview?: {elapsedMs: number; observedMaxDriftMs: number} }
+// 僅原聲音守門已拒絕時保存；null表示短路未讀，不是0或清理後回填，非finite用字串保留。
+// 原拒絕決定後的一次非原子原始輸出鐘；0／舊值仍保留，unsupported與失敗不猜聲音位置。
+export interface CaptureAudioOutputObservation {
+  readBeforeMs: number | string | null; readAfterMs: number | string | null;
+  timestampStatus: 'unsupported' | 'returned' | 'error'; contextTime: number | string | null; performanceTime: number | string | null;
+  baseLatency: number | string | null; outputLatency: number | string | null; sampleRate: number | string | null; errors: string[];
+}
+// 實際決定用的clock另存，不能拿決定後的outputObservation冒充此次判定讀值。
+export interface CaptureAudioDecisionClock {
+  mode: 'state-only' | 'render-fallback' | 'presentation-interval' | 'presentation-unconfirmed'; reason: string;
+  contextTime: number | string | null; performanceTime: number | string | null; readAtMs: number | string | null; renderPcmElapsedMs: number | string | null;
+  lowerTime: number | null; upperTime: number | null; lowerElapsedMs: number | null; upperElapsedMs: number | null;
+}
+export interface CaptureAudioGuardFailure {
+  reason: 'context-not-running' | 'clock-drift' | 'output-clock-unconfirmed'; state: AudioContextState;
+  referenceTime: number | string | null; audioTime: number | string | null;
+  mappedElapsedMs: number | string | null; pcmElapsedMs: number | string | null;
+  captureAudioAt: number | string; startMs: number; rate: number; expectedDurationMs: number; postDecisionAtMs: number | string;
+  outputObservation: CaptureAudioOutputObservation; decisionClock: CaptureAudioDecisionClock;
+}
+export interface CaptureInfo extends Partial<CaptureTiming> { rate?: number; interrupted?: boolean; mime?: string; durationMs?: number; audioGuardFailure?: CaptureAudioGuardFailure }
+export type AutoSyncRefusalReason =
+  | 'no-audio-track'
+  | 'segment-too-short'
+  | 'insufficient-onset-energy'
+  | 'ambiguous-periodic-peaks'
+  | 'low-correlation'
+  | 'empty-intersection'
+  | 'unsupported-or-cancelled';
+export interface AutoSyncResult {
+  confident: boolean;
+  reason: AutoSyncRefusalReason | null;
+  offsetMs: number | null;
+  correlation: number;
+  psr: number;
+  peakRatio: number;
+  secondPeak: number;
+  overlapMs: number;
+  rate: number;
+}
+export interface AutoSyncWorkerDiagnostics {
+  elapsedMs?: number;
+  ownerElapsedMs?: number;
+  cleanupCallsCompleted?: boolean;
+  cleanupErrors?: { name: string; error: string }[];
+  refWindowMs?: { startMs: number; endMs: number } | null;
+  selfWindowMs?: { startMs: number; endMs: number } | null;
+  workerTermination?: { called: boolean; returned: boolean };
+  ownerCleanupErrors?: { name: string; error: string }[];
+}
+export interface AutoSyncDiagnostics {
+  confident: boolean;
+  reason: AutoSyncRefusalReason | null;
+  offsetMs: number | null;
+  correlation?: number;
+  psr?: number;
+  peakRatio?: number;
+  overlapMs?: number;
+  rate?: number;
+  elapsedMs?: number;
+}
+export interface ExportInfo { presentation?: OverlayPresentation; loupe?: LoupeState; backend?: 'explicit-pts'; maxRenderGapMs?: number; elapsedMs?: number; observedMaxDriftMs?: number; mime: string; bytes: number; requestedWidth: number; requestedHeight: number; recipe: Comparison; decodedDurationMs?: number }
+export interface Diagnostics { exportFailure?: unknown; autoSync?: AutoSyncDiagnostics | null; stage: string; camera: Partial<MediaTrackSettings> | null; capture: CaptureInfo | null; export: ExportInfo | null; audioPath?: string; lastError?: string; chunkCleanup?: string; preview?: {elapsedMs: number; observedMaxDriftMs: number} }

@@ -18,13 +18,15 @@
 
 ## 技術設計、實測環境與數字
 
-- 追蹤 issue：[#269](https://github.com/sunpochin/dance-stamp/issues/269)
+- 追蹤 issue：[#269](https://github.com/sunpochin/dance-stamp/issues/269)（初版原型已於 PR `#270`／`f566189` 合併，並於 `6e1c7e8` 將 EfficientDet 模型載入改至 `ensureVisionModel(root)` 且移出互斥鎖；本輪補強邊界防護與 `0.5×`／負向合成覆蓋）
 - 工具入口：[MVE 執行說明](../../scripts/qa/ai-mve/README.md)（零改動 `web/` 與 `package.json`）
 - 測試環境：Apple M4 Pro／macOS 27.3／Bun 1.4.4／Chrome 159.0.8154.113 headless／FFmpeg
 
 ### MVE-1：本機頻譜通量互相關對時（`scripts/qa/ai-mve/audio-sync.ts`）
 
 使用 8 kHz 單聲道 PCM、256-sample Hann 窗（10ms hop）計算對數正半波頻譜通量（Spectral Flux），搭配 Radix-2 FFT 線性互相關與重疊區間精確 Pearson 正規化及拋物線子格內插；同步評估 `1× / 0.75× / 0.5×`。
+
+初版 4 案例（PR `#270`）：
 
 | 情境 | 目標速率 | 偵測速率 | 目標偏移 | 偵測偏移 | 誤差 | 相關係數 | 區辨比 | DSP 耗時 | 結果 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -33,7 +35,19 @@
 | `reverb-noisy-room`（含帶通、回音、粉紅噪音） | 1× | 1× | +1850 ms | +1850 ms | 0 ms | 0.8583 | 3.526 | 25.11 ms | Pass |
 | `slow-0.75x-noisy`（`atempo=0.75`＋回音噪音） | 0.75× | 0.75× | +1500 ms | +1469 ms | -31 ms | 0.4328 | 1.984 | 24.00 ms | Pass |
 
-- **單元測試**：`tests/unit/audioSyncMve.test.ts` 4/4 pass（含正／負偏移、加性雜訊、0.75× 變速、靜音防呆 `confident=false`）。
+補強後 6 案例實測（含 Issue #269 指定之 `0.5×` 與等距節拍器負向控制，2026-12-31）：
+
+| 情境 | 目標速率 | 偵測速率 | 目標偏移 | 偵測偏移 | 誤差 | 相關係數 | 區辨比 | `confident` | DSP 耗時 | 結果 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `clean-pos-offset` | 1× | 1× | +3200 ms | +3200 ms | 0 ms | 1.0000 | 3.851 | `true` | 28.33 ms | Pass |
+| `clean-neg-offset` | 1× | 1× | -2450 ms | -2450 ms | 0 ms | 0.9998 | 3.336 | `true` | 25.29 ms | Pass |
+| `reverb-noisy-room` | 1× | 1× | +1850 ms | +1850 ms | 0 ms | 0.8584 | 3.489 | `true` | 29.60 ms | Pass |
+| `slow-0.75x-noisy`（粉紅噪音 `amplitude=0.045`） | 0.75× | 0.75× | +1500 ms | +1469 ms | -31 ms | 0.4368 | 2.005 | `true` | 48.29 ms | Pass |
+| `slow-0.5x-noisy`（`atempo=0.5`＋回音＋粉紅噪音 `amplitude=0.035`） | 0.5× | 0.5× | +1500 ms | +1474 ms | -26 ms | 0.5513 | 2.293 | `true` | 159.51 ms | Pass |
+| `periodic-metronome-reject`（固定 0.5s 等距點擊） | 拒答 | 1× | 拒答 | +1500 ms | — | 1.0000 | 1.000 | `false` | 20.52 ms | Pass |
+
+- **單元測試**：`tests/unit/audioSyncMve.test.ts` **7/7 pass（23 expect()）**（新增 `0.5×` 慢速、等距節拍器拒絕、`maxOffsetSec=0` 零延遲不偽造區辨比，以及無效 `rates`／`hopMs`／`sampleRate`／負 `maxOffsetSec` 拋出 `RangeError`）。
+- **邊界補強**：區分 `maxOffsetSec = 0` 與未指定、無肩部外可比較樣本時將 `confidenceRatio` 設為 `0`、拋物線內插僅限嚴格凹向下（`denom < -1e-9`）、移除未使用匯入並驗證 CLI `--rates` 與缺值錯誤；`0.5×` 因重取樣包絡長度加倍，FFT 耗時由 ~25–48ms 升至 ~160ms（仍低於 500ms 門檻）。
 
 ### MVE-2：60 秒長 GOP（`-g 300`）481 影格對照與 10 秒離線裁切匯出
 
@@ -46,6 +60,20 @@
 | `mediabunny-pose-cpu`（CPU SIMD） | **6,328.9 ms** | **76.00** | **5.21×** | 294.8 ms | 5,972.1 ms | 100% (481/481) | 0.00740 / **0.0015** |
 | `mediabunny-pose-gpu`（GPU delegate） | 8,549.7 ms | 56.26 | 3.85× | 232.1 ms | 8,253.0 ms | 100% (481/481) | 0.00740 / 0.0015 |
 | `mediabunny-export-10s`（480×640 30fps H.264+AAC） | **854.1 ms** | 300 格 | **11.71× vs 即時** | — | — | 662,039 B | — |
+
+### 補強驗證：MVE-2 資源釋放與 CLI 防護（10 秒合成煙霧測試，2026-12-31）
+
+本輪未變更 60 秒基線量測條件；另補上 `waitVideoEvent` 30 秒逾時（`page.evaluate` 不套用 `page.setDefaultTimeout`）、`runBaselineSeekEfficientDet`／`runMediabunnyAnalysis` 初始化階段例外時仍執行 `try/finally` 釋放、`runMediabunnyExport10s` 未完成時主動 `output.cancel()`，以及 `--seconds` 與缺值參數檢查。以 `--seconds 10` 驗證 5 模式全數通過且全域媒體鎖已釋放（`status: passed`、`lockReleased: true`）：
+
+| 模式（10 秒煙霧驗證） | 總耗時 | 速度 / 輸出 | 相對基線 | 解碼 / 推論 | 檢出率 |
+| --- | --- | --- | --- | --- | --- |
+| `baseline-seek-efficientdet` | 9,235.4 ms | 8.77 FPS | 1.00× | 3,122.4 ms / 3,891.5 ms | 100% |
+| `mediabunny-efficientdet` | 4,578.8 ms | 17.69 FPS | 2.02× | 251.1 ms / 4,150.2 ms | 100% |
+| `mediabunny-pose-cpu` | 1,523.3 ms | 53.17 FPS | 6.06× | 89.8 ms / 1,113.0 ms | 100% |
+| `mediabunny-pose-gpu` | 1,292.4 ms | 62.67 FPS | 7.15× | 68.5 ms / 1,159.0 ms | 100% |
+| `mediabunny-export-10s` | 828.3 ms | 300 格 / 662,193 B | 12.07× vs 即時 | — | — |
+
+註：10 秒短片受暖機比例影響，不取代上方 60 秒長 GOP 基線，僅確認清理／逾時防護修補未破壞瀏覽器執行流程。
 
 ### 關鍵發現與 Go / Kill 判斷
 

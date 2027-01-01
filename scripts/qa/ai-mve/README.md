@@ -13,7 +13,7 @@
 ### 1. 先跑合成素材基準（不需你的影片）
 
 ```sh
-# MVE-1：合成雜訊、負偏移與 0.75x 慢速對照
+# MVE-1：合成雜訊、負偏移、0.75× / 0.5× 慢速與等距節拍器拒絕控制
 bun --no-env-file scripts/qa/ai-mve/run-audio-sync.ts --synthetic
 
 # MVE-2：60 秒長 GOP 合成片效能基準（首次會抓官方 5.5 MB pose_landmarker_lite.task 到 output/）

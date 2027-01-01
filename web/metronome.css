@@ -4,10 +4,28 @@
 .tempo-number label { text-align: center; color: #b9f2c8; font-size: .8rem; }
 .tempo-number input { width: 180px; font-size: 3rem; text-align: center; font-weight: 700; padding: 0; }
 .tempo-number button { font-size: 1.5rem; } #pulse { font-size: 4rem; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; color: #b9f2c8; }
-.beat-dots { display: flex; gap: 10px; justify-content: center; min-height: 28px; margin-bottom: 20px; }
-.beat-dots span { width: 16px; height: 16px; border: 1px solid #8c9ca2; border-radius: 50%; }
-.beat-dots span.current { background: #b9f2c8; box-shadow: 0 0 0 4px #b9f2c825; }
+.beat-dots { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; min-height: 44px; list-style: none; padding: 0; margin: 0 0 14px; }
+.beat-dots > li { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; padding: 0 4px; border: 1.5px solid #8c9ca2; border-radius: 999px; font-size: .85rem; font-weight: 600; font-variant-numeric: tabular-nums; color: #d8e2e6; }
+.beat-dots > li[data-role="break"], .beat-dots > li[data-role="accent"] { border-color: #b9f2c8; border-width: 2px; color: #b9f2c8; }
+/* 休止拍 (4)、(8) 同時以括號文字、虛線外框與降低亮度區分，避免只依賴顏色。 */
+.beat-dots > li.rest { border-style: dashed; border-color: #6f7f85; color: #9aa9af; opacity: .82; }
+.beat-dots > li.current { background: #b9f2c8; color: #11251b; border-color: #b9f2c8; box-shadow: 0 0 0 4px #b9f2c825; }
+.beat-dots > li.rest.current { background: #4f646b; color: #eef4f6; border-color: #9bb1b8; box-shadow: 0 0 0 3px #8c9ca225; opacity: 1; }
+.clave-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; list-style: none; padding: 0; margin: 0 auto 16px; max-width: 520px; }
+.clave-grid > li { display: flex; align-items: center; justify-content: center; min-height: 30px; border: 1px solid #3c484e; border-radius: 6px; font-size: .72rem; font-variant-numeric: tabular-nums; color: #8c9ca2; }
+.clave-grid > li.hit { border-color: #f3cf7a; color: #f3cf7a; background: #f3cf7a18; font-weight: 700; }
+.clave-grid > li.current { outline: 2px solid #b9f2c8; outline-offset: 1px; background: #b9f2c830; color: #f3fff7; }
+.clave-grid > li.hit.current { background: #f3cf7a; color: #1d1605; outline-color: #f3cf7a; }
+/* 內層燈號與按鈕群改用原生 fieldset 承載語意，覆蓋共用卡片邊框並避免直接套 flex/grid。 */
+.indicator-group, .control-group { border: 0; padding: 0; margin: 0; min-width: 0; }
+.rhythm-controls { display: grid; gap: 12px; margin-bottom: 10px; }
+.group-label { font-size: .85rem; color: #b9f2c8; font-weight: 600; padding: 0; margin-bottom: 6px; }
+.segmented { display: flex; flex-wrap: wrap; gap: 8px; }
+.segmented button { min-height: 44px; padding: 8px 12px; }
+.segmented button[aria-pressed="true"] { background: #b9f2c8; color: #11251b; border-color: #b9f2c8; font-weight: 700; }
+.clave-only-toggle { display: inline-flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.clave-only-toggle input { width: 22px; min-height: 22px; margin: 0; padding: 0; accent-color: #b9f2c8; }
 #toggle { width: 100%; } #source { max-height: 300px; margin: 12px 0; } #result-text { font-size: 1.2rem; color: #b9f2c8; }
 /* 隱藏標籤仍讓螢幕閱讀器知道滑桿用途；拍點動畫不依賴閃光或位移。 */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@media (max-width: 380px) { .tempo-number { gap: 8px; } .tempo-number input { width: 140px; } .beat-dots { gap: 8px; } }
+@media (max-width: 380px) { .tempo-number { gap: 8px; } .tempo-number input { width: 140px; } .beat-dots { gap: 5px; } .beat-dots > li { min-width: 30px; height: 30px; font-size: .78rem; } .clave-grid { gap: 4px; } }

@@ -11,8 +11,52 @@ const MAX_NOTE_LENGTH = 20_000;
 const HOTSPOT_WINDOW_TOLERANCE_MS = 1000;
 const MEASUREMENT_TOLERANCE = 1;
 const ALLOWED_LOCAL_AUDIO_ENGINES = new Set(['chrome-built-in-ai-audio', 'local-offline-opt-in']);
-const AUDIO_MIME_PATTERN = /^audio\/[a-z0-9.+-]+$/i;
+const DEFAULT_OUTPUT_LANGUAGES = Object.freeze(['zh-Hant']);
+// 音訊 MIME 主型別與參數分開驗證，避免拒絕 audio/webm;codecs=opus 等合法錄音格式。
+const AUDIO_BASE_MIME_PATTERN = /^audio\/[a-z0-9.+-]+$/i;
+const MIME_PARAM_PATTERN = /^[a-z0-9!#$&^_.+-]+=(?:[a-z0-9!#$&^_.+-]+|"[^"\r\n]*")$/i;
 const MEASURE_UNIT_PATTERN = /(\d+(?:\.\d+)?)\s*(ms|毫秒|°|度|%)/gi;
+/** @type {Record<NonNullable<DiffHotspot['bodyPart']>, string>} */
+const BODY_PART_LABELS = {
+  left_arm: '左臂',
+  right_arm: '右臂',
+  center: '重心',
+  full_body: '全身',
+};
+/** @type {Record<NonNullable<DiffHotspot['bodyPart']>, { positive: RegExp; opposite: RegExp | null; oppositeLabel?: string }>} */
+const BODY_PART_PATTERNS = {
+  left_arm: { positive: /左(?:手)?臂|左手|left[\s_-]*arm/i, opposite: /右(?:手)?臂|右手|right[\s_-]*arm/i, oppositeLabel: '右臂' },
+  right_arm: { positive: /右(?:手)?臂|右手|right[\s_-]*arm/i, opposite: /左(?:手)?臂|左手|left[\s_-]*arm/i, oppositeLabel: '左臂' },
+  center: { positive: /重心|質心|雙髖|髖部|center|hip[s]?/i, opposite: null },
+  full_body: { positive: /全身|起步|啟動|整體|full[\s_-]*body|whole[\s_-]*body|overall/i, opposite: null },
+};
+/** @type {Record<string, { positive: RegExp; opposite: RegExp }>} */
+const DIRECTION_PATTERNS = {
+  '低於老師': {
+    positive: /低於老師|比老師低|偏低|lower\s+than|below\s+(?:the\s+)?teacher/i,
+    opposite: /高於老師|比老師高|偏高|higher\s+than|above\s+(?:the\s+)?teacher/i,
+  },
+  '高於老師': {
+    positive: /高於老師|比老師高|偏高|higher\s+than|above\s+(?:the\s+)?teacher/i,
+    opposite: /低於老師|比老師低|偏低|lower\s+than|below\s+(?:the\s+)?teacher/i,
+  },
+  '偏高': {
+    positive: /偏高|高於老師|比老師高|higher\s+than|above/i,
+    opposite: /偏低|低於老師|比老師低|lower\s+than|below/i,
+  },
+  '偏低': {
+    positive: /偏低|低於老師|比老師低|lower\s+than|below/i,
+    opposite: /偏高|高於老師|比老師高|higher\s+than|above/i,
+  },
+  '晚於老師': {
+    positive: /晚於老師|比老師晚|慢於老師|比老師慢|偏晚|延遲|lag(?:s|ged|ging)?|later\s+than|behind\s+(?:the\s+)?teacher/i,
+    opposite: /早於老師|比老師早|快於老師|比老師快|偏早|搶拍|earlier\s+than|ahead\s+of\s+(?:the\s+)?teacher/i,
+  },
+  '早於老師': {
+    positive: /早於老師|比老師早|快於老師|比老師快|偏早|搶拍|earlier\s+than|ahead\s+of\s+(?:the\s+)?teacher/i,
+    opposite: /晚於老師|比老師晚|慢於老師|比老師慢|偏晚|延遲|lag(?:s|ged|ging)?|later\s+than|behind\s+(?:the\s+)?teacher/i,
+  },
+};
 // 嚴格攔截主觀評分、分數與等第；NFKC 正規化後排除「1分30.5秒」「4分音符」「2026/9/10」等正常時間與拍號詞。
 const FORBIDDEN_SCORING_PATTERN = /(?:評分|分數|得分|打分|給分|成績|滿分|\b\d{1,3}\s*\/\s*(?:10|100)(?:\s*pts?)?(?=\b|[^a-z0-9])|\b\d{1,3}\s*(?:pts?|points?)\b|\b(?:score[sd]?|scoring|grade[sd]?|rating[s]?)\b|(?:^|[\s:：,，。(（[【「『])[A-F][+-](?=$|[\s,，。.)）\]】」』])|(?:^|[^\d])\d{1,3}\s*分(?!(?:鐘|半|音符|\s*\d+(?:\.\d+)?\s*秒)))/i;
 
@@ -122,6 +166,79 @@ function resolveLanguageModel(candidate) {
   return typeof host.LanguageModel === 'function' ? host.LanguageModel : null;
 }
 
+/** @param {string} mime */
+function isValidAudioMimeType(mime) {
+  if (typeof mime !== 'string') return false;
+  const parts = mime.split(';');
+  if (!AUDIO_BASE_MIME_PATTERN.test(parts[0].trim())) return false;
+  for (let i = 1; i < parts.length; i++) {
+    const param = parts[i].trim();
+    if (!param || !MIME_PARAM_PATTERN.test(param)) return false;
+  }
+  return true;
+}
+
+/** @param {string[] | undefined} languages @returns {string[]} */
+function resolveOutputLanguages(languages) {
+  return Array.isArray(languages) && languages.length ? languages.slice() : [...DEFAULT_OUTPUT_LANGUAGES];
+}
+
+/** @param {string[]} languages */
+function describeOutputLanguage(languages) {
+  return languages.some(lang => /^zh(?:-(?:hant|tw|hk|mo))?$/i.test(lang))
+    ? `Traditional Chinese (${languages.join(', ')})`
+    : languages.join(', ');
+}
+
+/** @param {DiffHotspot} spot */
+function formatHotspotMeasurement(spot) {
+  const unitLabel = spot.unit === 'deg' ? '°' : spot.unit === 'ms' ? ' ms' : '%';
+  return `${spot.magnitude}${unitLabel}`;
+}
+
+/** @param {string} text @param {DiffHotspot} spot */
+function hasMatchingMeasureInText(text, spot) {
+  const normalized = text.normalize('NFKC');
+  for (const match of normalized.matchAll(MEASURE_UNIT_PATTERN)) {
+    const value = Number(match[1]);
+    const rawUnit = match[2].toLowerCase();
+    const unitGroup = rawUnit === 'ms' || rawUnit === '毫秒' ? 'ms' : rawUnit === '°' || rawUnit === '度' ? 'deg' : '%';
+    if (unitGroup === spot.unit && Math.abs(value - spot.magnitude) <= MEASUREMENT_TOLERANCE) return true;
+  }
+  return false;
+}
+
+/** @param {string} text @param {DiffHotspot['bodyPart']} bodyPart */
+function hasExpectedBodyPart(text, bodyPart) {
+  if (!bodyPart) return true;
+  const rule = BODY_PART_PATTERNS[bodyPart];
+  return rule ? rule.positive.test(text) : false;
+}
+
+/** @param {string} text @param {string | undefined} direction */
+function hasExpectedDirection(text, direction) {
+  if (typeof direction !== 'string' || !direction.trim()) return true;
+  const normalizedDir = direction.trim();
+  const rule = DIRECTION_PATTERNS[normalizedDir];
+  return rule ? rule.positive.test(text) : text.toLowerCase().includes(normalizedDir.toLowerCase());
+}
+
+/** @param {DiffHotspot} spot */
+function buildStructuredHotspotClause(spot) {
+  const measurement = formatHotspotMeasurement(spot);
+  const bodyLabel = spot.bodyPart ? (BODY_PART_LABELS[spot.bodyPart] ?? '') : '';
+  const direction = typeof spot.direction === 'string' ? spot.direction.trim() : '';
+  const summary = typeof spot.summary === 'string' ? spot.summary.trim() : '';
+  if (!summary) return [bodyLabel, direction, measurement].filter(Boolean).join(' ');
+  // 由結構化欄位補齊 summary 可能省略的部位、方向或實測值，避免 Tier 0 草稿違反自身守衛。
+  /** @type {string[]} */
+  const missing = [];
+  if (bodyLabel && !hasExpectedBodyPart(summary, spot.bodyPart)) missing.push(bodyLabel);
+  if (direction && !hasExpectedDirection(summary, direction)) missing.push(direction);
+  if (!hasMatchingMeasureInText(summary, spot)) missing.push(measurement);
+  return missing.length > 0 ? `${summary}（${missing.join('、')}）` : summary;
+}
+
 /** @param {number} ms */
 function formatMsShort(ms) {
   const sec = Math.max(0, ms) / 1000;
@@ -202,7 +319,7 @@ export function buildDeterministicNoteDrafts(ir) {
       startMs: spot.windowStartMs,
       endMs: spot.windowEndMs,
       title: `${formatMsShort(spot.timeMs)} ${labelMap[spot.kind]}`,
-      note: `${spot.summary}；${tipMap[spot.kind]}`,
+      note: `${buildStructuredHotspotClause(spot)}；${tipMap[spot.kind]}`,
       suggestedRate,
       source: 'tier0-deterministic',
     };
@@ -306,23 +423,35 @@ export function validateGroundedDrafts(drafts, ir, options = {}) {
       violations.push(`草稿 ${label} 缺少熱點 ${spot.id} 的對應單位實測數值（${spot.magnitude}${spot.unit}）`);
     }
 
-    if (spot.bodyPart === 'left_arm' && /右臂|right[\s_-]*arm/i.test(text)) {
-      violations.push(`草稿 ${label} 錯置部位為右臂（熱點為 left_arm）`);
-    } else if (spot.bodyPart === 'right_arm' && /左臂|left[\s_-]*arm/i.test(text)) {
-      violations.push(`草稿 ${label} 錯置部位為左臂（熱點為 right_arm）`);
+    // 部位與方向皆採「攔截相反詞＋強制確認正面詞」，避免「右手臂比老師高」這類換詞漏檢。
+    if (spot.bodyPart !== undefined) {
+      const partRule = BODY_PART_PATTERNS[spot.bodyPart];
+      if (!partRule) {
+        violations.push(`草稿 ${label} 無法驗證熱點部位（${String(spot.bodyPart)}）`);
+      } else {
+        if (partRule.opposite?.test(text)) {
+          violations.push(`草稿 ${label} 錯置部位為${partRule.oppositeLabel}（熱點為 ${spot.bodyPart}）`);
+        }
+        if (!partRule.positive.test(text)) {
+          violations.push(`草稿 ${label} 未確認熱點部位（${spot.bodyPart}）`);
+        }
+      }
     }
-    if (spot.direction === '低於老師' && /高於老師|higher\s+than/i.test(text)) {
-      violations.push(`草稿 ${label} 方向敘述與熱點（低於老師）相反`);
-    } else if (spot.direction === '高於老師' && /低於老師|lower\s+than/i.test(text)) {
-      violations.push(`草稿 ${label} 方向敘述與熱點（高於老師）相反`);
-    } else if (spot.direction === '偏高' && /偏低|lower\s+than/i.test(text)) {
-      violations.push(`草稿 ${label} 重心方向與熱點（偏高）相反`);
-    } else if (spot.direction === '偏低' && /偏高|higher\s+than/i.test(text)) {
-      violations.push(`草稿 ${label} 重心方向與熱點（偏低）相反`);
-    } else if (spot.direction === '晚於老師' && /早於老師|earlier\s+than/i.test(text)) {
-      violations.push(`草稿 ${label} 時間方向與熱點（晚於老師）相反`);
-    } else if (spot.direction === '早於老師' && /晚於老師|later\s+than/i.test(text)) {
-      violations.push(`草稿 ${label} 時間方向與熱點（早於老師）相反`);
+    if (typeof spot.direction === 'string' && spot.direction.trim()) {
+      const dir = spot.direction.trim();
+      const dirRule = DIRECTION_PATTERNS[dir];
+      if (!dirRule) {
+        if (!text.toLowerCase().includes(dir.toLowerCase())) {
+          violations.push(`草稿 ${label} 無法確認熱點方向（${dir}）`);
+        }
+      } else {
+        if (dirRule.opposite.test(text)) {
+          violations.push(`草稿 ${label} 方向敘述與熱點（${dir}）相反`);
+        }
+        if (!dirRule.positive.test(text)) {
+          violations.push(`草稿 ${label} 未確認熱點方向（${dir}）`);
+        }
+      }
     }
   }
 
@@ -358,13 +487,26 @@ export async function generateGroundedNoteDrafts(ir, options = {}) {
   /** @param {string} fallbackReason @param {boolean} apiPresent @param {string} availability */
   const fallback = (fallbackReason, apiPresent, availability) => {
     const drafts = buildDeterministicNoteDrafts(ir);
+    const validation = validateGroundedDrafts(drafts, ir, { requireAllHotspots: true });
+    // 退回模板仍未通過守衛時絕不回傳違規草稿，改以空陣列與失敗原因誠實回報。
+    if (!validation.ok) {
+      return {
+        source: /** @type {'tier0-deterministic'} */ ('tier0-deterministic'),
+        apiPresent,
+        availability,
+        fallbackReason: `${fallbackReason}|fallback-validation-failed:${validation.violations[0]}`,
+        drafts: /** @type {MarkerDraft[]} */ ([]),
+        validation,
+        elapsedMs: elapsedMsSince(startedAt),
+      };
+    }
     return {
       source: /** @type {'tier0-deterministic'} */ ('tier0-deterministic'),
       apiPresent,
       availability,
       fallbackReason,
       drafts,
-      validation: validateGroundedDrafts(drafts, ir, { requireAllHotspots: true }),
+      validation,
       elapsedMs: elapsedMsSince(startedAt),
     };
   };
@@ -375,7 +517,9 @@ export async function generateGroundedNoteDrafts(ir, options = {}) {
   const languageModel = resolveLanguageModel(options.languageModel);
   if (!languageModel) return fallback('api-absent', false, 'unavailable');
 
-  const languages = Array.isArray(options.languages) && options.languages.length ? options.languages : ['en'];
+  // 預設對齊產品繁體中文語系；模型不支援時維持既有 Tier 0 降級。
+  const languages = resolveOutputLanguages(options.languages);
+  const outputLanguageLabel = describeOutputLanguage(languages);
   const expectedInputs = options.image ? [{ type: 'text', languages }, { type: 'image' }] : [{ type: 'text', languages }];
   const expectedOutputs = [{ type: 'text', languages }];
 
@@ -398,7 +542,7 @@ export async function generateGroundedNoteDrafts(ir, options = {}) {
     /** @type {Array<{ type: string; value: unknown }>} */
     const content = [{
       type: 'text',
-      value: `Convert DanceSemanticIR hotspots JSON into a JSON array of practice notes grounded strictly to each hotspotId, windowStartMs/windowEndMs, exact measurement magnitude+unit, bodyPart, and direction. No scores, grades, or points: ${JSON.stringify(ir.hotspots)}`,
+      value: `Convert DanceSemanticIR hotspots JSON into a JSON array of practice notes written in ${outputLanguageLabel}, grounded strictly to each hotspotId, windowStartMs/windowEndMs, exact measurement magnitude+unit, bodyPart, and direction. No scores, grades, or points: ${JSON.stringify(ir.hotspots)}`,
     }];
     if (options.image) content.push({ type: 'image', value: options.image });
     const raw = await session.prompt([{ role: 'user', content }], {
@@ -464,14 +608,14 @@ export async function transcribeTeacherAudioToMarkers(audioInput, options) {
   /** @type {Blob} */
   let audioBlob;
   const fallbackMime = options.mimeType ?? 'audio/wav';
-  if (!AUDIO_MIME_PATTERN.test(fallbackMime)) {
+  if (!isValidAudioMimeType(fallbackMime)) {
     throw new Error('不支援的音訊 MIME 格式。');
   }
   if (typeof Blob !== 'undefined' && audioInput instanceof Blob) {
     if (audioInput.size <= 0 || audioInput.size > MAX_LOCAL_AUDIO_BYTES) {
       throw new Error(`本機音訊大小必須介於 1 byte 與 ${MAX_LOCAL_AUDIO_BYTES} bytes 之間。`);
     }
-    if (audioInput.type && !AUDIO_MIME_PATTERN.test(audioInput.type)) {
+    if (audioInput.type && !isValidAudioMimeType(audioInput.type)) {
       throw new Error(`拒絕非音訊檔案類型：${audioInput.type}`);
     }
     audioBlob = audioInput.type ? audioInput : new Blob([audioInput], { type: fallbackMime });
@@ -507,7 +651,9 @@ export async function transcribeTeacherAudioToMarkers(audioInput, options) {
   const languageModel = resolveLanguageModel(options.languageModel);
   if (!languageModel) return unavailable('api-absent', false, 'unavailable');
 
-  const languages = Array.isArray(options.languages) && options.languages.length ? options.languages : ['en'];
+  // 預設對齊產品繁體中文語系；模型不支援時誠實回退 manual-marker。
+  const languages = resolveOutputLanguages(options.languages);
+  const outputLanguageLabel = describeOutputLanguage(languages);
   const expectedInputs = [{ type: 'text', languages }, { type: 'audio' }];
   const expectedOutputs = [{ type: 'text', languages }];
 
@@ -530,7 +676,7 @@ export async function transcribeTeacherAudioToMarkers(audioInput, options) {
     const raw = await session.prompt([{
       role: 'user',
       content: [
-        { type: 'text', value: `Extract dance teacher cue timestamps and concise practice marker notes strictly within 0..${options.durationMs} ms as JSON. No scores or grades.` },
+        { type: 'text', value: `Extract dance teacher cue timestamps and concise practice marker notes written in ${outputLanguageLabel}, strictly within 0..${options.durationMs} ms as JSON. No scores or grades.` },
         { type: 'audio', value: audioBlob },
       ],
     }], {
@@ -641,6 +787,14 @@ export function createDanceToolRegistry(initialState) {
       execute: (args) => {
         if (!isPlainObject(args) || !Number.isSafeInteger(args.offsetMs) || Math.abs(args.offsetMs) > MAX_COMPARISON_MS || !isAllowedRate(args.rate)) {
           return { ok: false, tool: 'auto_align', error: '無效的對齊偏移或速度參數，已保留原狀態。', state: cloneState(state) };
+        }
+        // 在修改任何欄位前先檢查既有循環區間套用新速度後是否超過 5 分鐘上限。
+        if (
+          state.loopStartMs !== null
+          && state.loopEndMs !== null
+          && (state.loopEndMs - state.loopStartMs) / args.rate > MAX_COMPARISON_MS
+        ) {
+          return { ok: false, tool: 'auto_align', error: '新速度會使既有循環區間超過 5 分鐘上限，已保留原狀態。', state: cloneState(state) };
         }
         state.offsetMs = args.offsetMs;
         state.rate = args.rate;
@@ -832,6 +986,10 @@ export async function registerWebMcpTools(registry, options = {}) {
       });
       if (typeof handle === 'function') disposers.push(handle);
       else if (handle && typeof handle.unregister === 'function') disposers.push(() => handle.unregister());
+      // 部分實作不回傳 handle，須改透過 unregisterTool(name) 確保卸載與取消不殘留工具。
+      else if (typeof doc.modelContext.unregisterTool === 'function') {
+        disposers.push(() => doc.modelContext.unregisterTool(tool.name));
+      }
       registered.push({ tool: tool.name, ok: true });
     } catch (error) {
       registered.push({ tool: tool.name, ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -866,16 +1024,77 @@ function parseTimeTokenToMs(token) {
   return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
 }
 
+const NEGATION_PATTERN = /(?:不要|別|不用|無需|無須|不必|取消|關閉|停止|關掉|移除|不開啟|不開|不顯示|不看|不進行|不執行|不做|不設|\b(?:do\s+not|don['’]?t|never|no|not|without|stop|cancel|disable|remove|turn\s+off|avoid)\b)/i;
+const SUBCLAUSE_BREAK_PATTERN = /(?:但是|但|不過|可是|並且|然後|而且|並|而|\b(?:but|however|then|and)\b)/gi;
+const OTHER_ACTION_KEYWORD_PATTERN = /(?:對齊|對時|sync|疊影|等高|overlay|差異|哪裡差|熱點|diff)/i;
+const LOOP_WORD_PATTERN = /(?:循環|重播|重複|放慢|慢放|倍|x|×|loop|repeat|slow)/i;
+const ANY_RATE_PATTERN = /(?<![\d.])(-?\d+(?:\.\d+)?)\s*(?:倍|x|×)/gi;
+
+/** @param {string} clause @param {number} index @param {number} length */
+function getSubclauseBounds(clause, index, length) {
+  let start = 0;
+  let end = clause.length;
+  for (const br of clause.matchAll(SUBCLAUSE_BREAK_PATTERN)) {
+    const brStart = br.index ?? 0;
+    const brEnd = brStart + br[0].length;
+    if (brEnd <= index) start = brEnd;
+    else if (brStart >= index + length) {
+      end = brStart;
+      break;
+    }
+  }
+  return { start, end };
+}
+
+/** @param {string} clause @param {number} index @param {number} length */
+function hasNegationPrefix(clause, index, length) {
+  const { start } = getSubclauseBounds(clause, index, length);
+  const prefix = clause.slice(Math.max(start, index - 24), index);
+  return NEGATION_PATTERN.test(prefix);
+}
+
 /** @param {string} clause @param {RegExp} keyword */
 function hasNegationBefore(clause, keyword) {
   const match = keyword.exec(clause);
   if (!match) return false;
-  const prefix = clause.slice(Math.max(0, match.index - 8), match.index);
-  return /(?:不要|別|不用|取消|關閉|停止|關掉|移除)/.test(prefix);
+  return hasNegationPrefix(clause, match.index, match[0].length);
 }
 
 /**
- * 純本機規則意圖解析器：無內建 LLM 時將常見繁中／英文練舞指令轉為確定性工具呼叫，並過濾日期與否定子句。
+ * 檢查時間區間前後的否定詞；後方否定若只修飾另一個動作（如「不要開疊影」）則不誤擋循環。
+ * @param {string} clause
+ * @param {RegExpMatchArray} rangeMatch
+ */
+function isRangeNegated(clause, rangeMatch) {
+  const matchIndex = rangeMatch.index ?? 0;
+  if (hasNegationPrefix(clause, matchIndex, rangeMatch[0].length)) return true;
+  const { end } = getSubclauseBounds(clause, matchIndex, rangeMatch[0].length);
+  const suffix = clause.slice(matchIndex + rangeMatch[0].length, Math.min(end, matchIndex + rangeMatch[0].length + 24));
+  const negMatch = NEGATION_PATTERN.exec(suffix);
+  if (!negMatch) return false;
+  const tail = suffix.slice(negMatch.index + negMatch[0].length);
+  if (OTHER_ACTION_KEYWORD_PATTERN.test(tail) && !LOOP_WORD_PATTERN.test(tail)) return false;
+  return true;
+}
+
+/** @typedef {{ status: 'omitted' | 'valid' | 'unsupported'; rate?: 0.5 | 0.75 | 1 }} ClauseRate */
+
+/** @param {string} clause @returns {ClauseRate} */
+function extractClauseRate(clause) {
+  /** @type {Array<0.5 | 0.75 | 1>} */
+  const validRates = [];
+  for (const match of clause.matchAll(ANY_RATE_PATTERN)) {
+    const idx = match.index ?? 0;
+    if (hasNegationPrefix(clause, idx, match[0].length)) continue;
+    const value = Number(match[1]);
+    if (!isAllowedRate(value)) return { status: 'unsupported' };
+    validRates.push(value);
+  }
+  return validRates.length > 0 ? { status: 'valid', rate: validRates[0] } : { status: 'omitted' };
+}
+
+/**
+ * 純本機規則意圖解析器：無內建 LLM 時將常見繁中／英文練舞指令轉為確定性工具呼叫，並過濾日期、否定子句與不支援倍速。
  * @param {string} text
  * @param {{ overlay?: { scale: number; x: number; y: number }; offsetMs?: number; durationMs?: number }} [defaults]
  * @returns {ParsedIntentAction[]}
@@ -886,24 +1105,34 @@ export function parseDanceIntent(text, defaults = {}) {
   const actions = [];
   const clauses = text.split(/[，,。；;\n]+/).map(part => part.trim()).filter(Boolean);
 
-  const ratePattern = /(?<![\d.])(0\.5|0\.75|1(?:\.0)?)\s*(?:倍|x|×)/i;
-  /** @type {RegExpMatchArray | null} */
-  let rateMatch = null;
-  for (const clause of clauses) {
-    const candidate = clause.match(ratePattern);
-    if (candidate && !hasNegationBefore(clause, ratePattern)) { rateMatch = candidate; break; }
-  }
-  const parsedRate = rateMatch ? Number(rateMatch[1]) : 0.75;
-  /** @type {0.5 | 0.75 | 1} */
-  const rate = parsedRate === 0.5 || parsedRate === 1 ? parsedRate : 0.75;
-
   // 時間區間必須含 ':' 或 '秒' 單位，防止把 '2026-12' 等日期誤判成循環區間。
   const timeToken = '(?:\\d+:\\d{1,2}(?:\\.\\d+)?|\\d+(?:\\.\\d+)?\\s*秒)';
-  const rangeRegex = new RegExp(`(${timeToken})\\s*(?:到|至|~|-|–)\\s*(${timeToken})`);
+  const rangeRegex = new RegExp(`(${timeToken})\\s*(?:到|至|~|-|–|\\bto\\b)\\s*(${timeToken})`, 'i');
+  const alignRegex = /對齊|對時|sync/i;
+  const overlayRegex = /疊影|等高|overlay/i;
+  const diffRegex = /差異|哪裡差|熱點|diff/i;
+
+  /** @type {ClauseRate} */
+  let sharedRate = { status: 'omitted' };
+  for (const clause of clauses) {
+    // 僅採獨立速度子句作為跨子句共用速度，避免把其他動作（例如疊影縮放倍數）或被拒絕片段的倍速污染到別的指令。
+    const hasActionKeyword = rangeRegex.test(clause) || alignRegex.test(clause) || overlayRegex.test(clause) || diffRegex.test(clause);
+    if (!hasActionKeyword) {
+      const candidate = extractClauseRate(clause);
+      if (candidate.status !== 'omitted') {
+        sharedRate = candidate;
+        break;
+      }
+    }
+  }
 
   for (const clause of clauses) {
+    const clauseRate = extractClauseRate(clause);
+    const effectiveRate = clauseRate.status !== 'omitted' ? clauseRate : sharedRate;
+
     const rangeMatch = clause.match(rangeRegex);
-    if (rangeMatch && !hasNegationBefore(clause, rangeRegex)) {
+    if (rangeMatch && !isRangeNegated(clause, rangeMatch) && effectiveRate.status !== 'unsupported') {
+      const rate = effectiveRate.status === 'valid' && effectiveRate.rate !== undefined ? effectiveRate.rate : 0.75;
       const startMs = parseTimeTokenToMs(rangeMatch[1].replace(/秒/g, '').trim());
       const endMs = parseTimeTokenToMs(rangeMatch[2].replace(/秒/g, '').trim());
       const withinDuration = defaults.durationMs === undefined || (endMs !== null && endMs <= defaults.durationMs);
@@ -912,13 +1141,14 @@ export function parseDanceIntent(text, defaults = {}) {
         actions.push({ tool: 'set_loop', args: { startMs, endMs, rate } });
       }
     }
-    if (/對齊|對時|sync/i.test(clause) && !hasNegationBefore(clause, /對齊|對時|sync/i) && defaults.offsetMs !== undefined) {
+    if (alignRegex.test(clause) && !hasNegationBefore(clause, alignRegex) && defaults.offsetMs !== undefined && effectiveRate.status !== 'unsupported') {
+      const rate = effectiveRate.status === 'valid' && effectiveRate.rate !== undefined ? effectiveRate.rate : 0.75;
       actions.push({ tool: 'auto_align', args: { offsetMs: defaults.offsetMs, rate } });
     }
-    if (/疊影|等高|overlay/i.test(clause) && !hasNegationBefore(clause, /疊影|等高|overlay/i)) {
+    if (overlayRegex.test(clause) && !hasNegationBefore(clause, overlayRegex)) {
       actions.push({ tool: 'auto_overlay_fit', args: defaults.overlay ? { ...defaults.overlay } : { scale: 1, x: 0, y: 0 } });
     }
-    if (/差異|哪裡差|熱點|diff/i.test(clause) && !hasNegationBefore(clause, /差異|哪裡差|熱點|diff/i)) {
+    if (diffRegex.test(clause) && !hasNegationBefore(clause, diffRegex)) {
       actions.push({ tool: 'inspect_diffs', args: { maxHotspots: 3 } });
     }
   }
@@ -933,7 +1163,7 @@ export async function probeWave2Capabilities(options = {}) {
   const languageModel = resolveLanguageModel(options.languageModel);
   const host = /** @type {Record<string, any>} */ (globalThis);
   const legacyAiPresent = !!host.ai?.languageModel;
-  const languages = Array.isArray(options.languages) && options.languages.length ? options.languages : ['en'];
+  const languages = resolveOutputLanguages(options.languages);
   /** @type {Record<string, string>} */
   const availability = {};
 
