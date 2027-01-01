@@ -41,6 +41,8 @@ catalog.push('cloud-probe-reconnect')
 // 分享失敗只能待確認；新頁恢復與停止失敗保全追加第83案，不取代原成功分享。
 catalog.push('cloud-share-recovery')
 catalog.push('explicit-pts-owner')
+// 自動對拍沿用預設簡化介面與真實雙片音軌解碼，追加於清單末尾以保留前84案前置順序。
+catalog.push('audio-sync')
 
 export const fullCatalog = Object.freeze(catalog)
 export const macPtsCatalog = Object.freeze(['webkit-audio-branch', 'explicit-pts-owner', 'webkit-capture-branch'])

@@ -1,20 +1,21 @@
 /* 用途：依原共同時間線逐格合成完整合法片段。所在層：專用 Worker 匯出。關聯：comparison-renderer.js、pts-audio.js、pts-plan.js、Mediabunny1.65.0。 */
 import { Input, BlobSource, MP4, QTFF, WEBM, MATROSKA, VideoSampleSink, AudioSampleSink, AudioSample, AudioSampleSource, CanvasSource, Output, Mp4OutputFormat, BufferTarget, AppendOnlyStreamTarget, Quality, canEncodeVideo, canEncodeAudio } from './mediabunny.js';
 import { drawSideBySide, drawOverlay } from './comparison-renderer.js';
-import { exportPlan, outputFrames, validateFrame, validateSourceRange, validateTrack, FPS, AUDIO_RATE } from './pts-plan.js';
+import { LOUPE_PRESETS, MIN_LOUPE_ZOOM, MAX_LOUPE_ZOOM } from './zoom-loupe.js';
+import { exportPlan, outputFrames, validateFrame, validateSourceRange, validateTrack, chooseExportTargetMode, FPS, AUDIO_RATE } from './pts-plan.js';
 import { pcmCursor, copyPcm } from './pts-audio.js';
 import { auditEdits } from './pts-input.js';
 import { useSamples, runProducer, closeSource } from './pts-lifecycle.js';
 
 /** @param {import('./pts-types').Request} request @param {AbortSignal} signal @param {(value: import('./pts-types').Progress) => void} [progress] */
 export async function exportPts(request, signal, progress = () => {}) {
-  const { reference, self, recipe, presentation, tracks = {}, targetMode = 'buffer' } = request;
-  const plan = exportPlan(recipe), inputs = [], iterators = [];
+  const { reference, self, recipe, presentation, loupe = null, tracks = {} } = request;
+  const plan = exportPlan(recipe), targetMode = request.targetMode ?? chooseExportTargetMode(plan.durationMs), inputs = [], iterators = [];
   /** @type {import('./pts-types').Diagnostics} */
   const diagnostics = { backend: 'explicit-pts', recipe: { ...recipe }, plannedDurationMs: plan.durationMs,
     submittedFrames: 0, sourceVideoFrameCloseCalls: 0, audio: null, sources: [], cleanupErrors: [],
     selectedPresentationLagMs: { reference: 0, self: 0 }, maxFragmentGapMs: { reference: 0, self: 0 }, checkpoints: [],
-    memoryPolicy: { targetMode, retainedEncodedWholeFile: true, pcmCopyChunkBytes: 4 * 1024 * 1024, libraryResamplerSeconds: 5, fullPcmNotRetained: true, peakMemoryVerified: false },
+    memoryPolicy: { targetMode, contiguousBufferAvoided: targetMode === 'fragmented', retainedEncodedWholeFile: true, pcmCopyChunkBytes: 4 * 1024 * 1024, libraryResamplerSeconds: 5, fullPcmNotRetained: true, peakMemoryVerified: false },
     measurements: 'source-PTS scheduling only; encoded pixel/AV quality independently unverified' };
   let output, videoSource, audioSource, firstError, failed = false, candidate, cancelPromise, heldAudio;
   const remember = error => { if (!failed) { failed = true; firstError = error; } };
@@ -42,6 +43,8 @@ export async function exportPts(request, signal, progress = () => {}) {
     for (const side of ['reference', 'self']) validateTrack(tracks[side], plan.first[`${side}Ms`] / 1000, plan.last[`${side}Ms`] / 1000);
     if (presentation && (presentation.layout !== 'overlay' || !Number.isFinite(presentation.opacity) || presentation.opacity < 0 || presentation.opacity > 1)) throw Error('疊影設定無效。');
     if (presentation) for (const layer of [presentation.reference, presentation.self]) if (!layer || ![layer.x, layer.y, layer.scale].every(Number.isFinite) || layer.scale < .25 || layer.scale > 4 || Math.abs(layer.x) > 2 || Math.abs(layer.y) > 2) throw Error('疊影位置無效。');
+    // 獨立 Worker 邊界同樣驗證放大鏡參數，避免非預期訊息在繪圖階段才失敗或靜默退回全畫面。
+    if (loupe && (!Object.hasOwn(LOUPE_PRESETS, loupe.preset) || ![loupe.zoom, loupe.panX, loupe.panY].every(Number.isFinite) || loupe.zoom < MIN_LOUPE_ZOOM || loupe.zoom > MAX_LOUPE_ZOOM || Math.abs(loupe.panX) > 1 || Math.abs(loupe.panY) > 1)) throw Error('放大鏡設定無效。');
     const videos = [];
     for (const [index, blob] of [reference, self].entries()) {
       // 本機容器才可解碼；不接受 HLS manifest 觸發額外網路來源。
@@ -127,8 +130,8 @@ export async function exportPts(request, signal, progress = () => {}) {
             sources[role] = { frame: { width: sample.displayWidth, height: sample.displayHeight, time: targetTime,
               draw(ctx, ...rect) { sample.draw(ctx, ...rect); } }, track: tracks[role] ?? null };
           }
-          if (presentation) drawOverlay(context, 1280, 720, sources, recipe, presentation);
-          else drawSideBySide(context, sources, recipe);
+          if (presentation) drawOverlay(context, 1280, 720, sources, recipe, presentation, loupe);
+          else drawSideBySide(context, sources, recipe, loupe);
           await checked(() => videoSource.add(frame.timestamp, frame.duration)); diagnostics.submittedFrames++;
           if ([0, Math.floor(plan.frames / 2), plan.frames - 1].includes(frame.index)) diagnostics.checkpoints.push({ output: frame.timestamp, referencePts: samples[0].timestamp, selfPts: samples[1].timestamp });
           if (frame.index % 10 === 0) progress({ stage: 'encoding', fraction: (frame.index + 1) / plan.frames });
@@ -180,7 +183,7 @@ export async function exportPts(request, signal, progress = () => {}) {
     if (target instanceof BufferTarget && !(target.buffer instanceof ArrayBuffer)) throw Error('成檔 buffer 尚未完成。');
     candidate = new Blob(target instanceof BufferTarget && target.buffer ? [target.buffer] : parts, { type: mime });
     if (!candidate.size) throw Error('成檔大小無效。');
-    diagnostics.output = { mime, bytes: candidate.size, targetMode, fmp4CompatibilityVerified: false };
+    diagnostics.output = { mime, bytes: candidate.size, targetMode, encodedChunks: targetMode === 'fragmented' ? parts.length : 1, fmp4CompatibilityVerified: false };
     diagnostics.maximumPcmChunkFrames = maximumPcmChunkFrames; diagnostics.maximumTargetEndBytes = encodedBytes;
   } catch (error) { remember(error); }
   finally {
