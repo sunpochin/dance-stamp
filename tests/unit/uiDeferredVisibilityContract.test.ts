@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 interface AncestorSnapshot {
+  order: number
   tag: string
   id: string
   hasDataDeferred: boolean
@@ -11,6 +12,8 @@ interface AncestorSnapshot {
 }
 
 interface ParsedElement {
+  order: number
+  parentOrder: number
   tag: string
   id: string
   attrs: Map<string, string>
@@ -134,8 +137,12 @@ export function parseHtmlElements(html: string): ParsedElement[] {
     const hasDataDeferred = attrs.has('data-deferred')
     const dataDeferredValue = hasDataDeferred ? (attrs.get('data-deferred') ?? '') : null
     const inForeign = stack.some(entry => entry.tag === 'svg' || entry.tag === 'math')
+    const order = elements.length
+    const parentOrder = stack.length > 0 ? stack[stack.length - 1].order : -1
 
     elements.push({
+      order,
+      parentOrder,
       tag,
       id,
       attrs,
@@ -151,7 +158,7 @@ export function parseHtmlElements(html: string): ParsedElement[] {
         pos = closeInRaw ? nextPos + closeInRaw.index + closeInRaw[0].length : len
         continue
       }
-      stack.push({ tag, id, hasDataDeferred, dataDeferredValue })
+      stack.push({ order, tag, id, hasDataDeferred, dataDeferredValue })
     }
     pos = nextPos
   }
@@ -204,9 +211,10 @@ export function parseCssRules(css: string): CssRule[] {
   const rules: CssRule[] = []
   let pos = 0
 
-  // 以括號平衡跳過 @media/@supports 等條件區塊，確保後續頂層規則與條件規則不會互相污染。
+  // 以括號平衡跳過 @media/@supports 區塊，並在頂層 ';' 重設起點以處理 @import/@layer 等語句型 at-rule。
   while (pos < clean.length) {
     let openBrace = -1
+    let statementEnd = -1
     let scan = pos
     while (scan < clean.length) {
       const ch = clean[scan]
@@ -217,11 +225,18 @@ export function parseCssRules(css: string): CssRule[] {
           if (clean[scan] === '\\') scan++
           scan++
         }
+      } else if (ch === ';') {
+        statementEnd = scan
+        break
       } else if (ch === '{') {
         openBrace = scan
         break
       }
       scan++
+    }
+    if (statementEnd !== -1) {
+      pos = statementEnd + 1
+      continue
     }
     if (openBrace === -1) break
     const selector = normalizeCssText(clean.slice(pos, openBrace))
@@ -242,7 +257,8 @@ export function parseCssRules(css: string): CssRule[] {
       }
       cursor++
     }
-    const declarations = normalizeCssText(clean.slice(openBrace + 1, cursor - 1))
+    const end = depth === 0 ? cursor - 1 : cursor
+    const declarations = normalizeCssText(clean.slice(openBrace + 1, end))
     if (selector && !selector.startsWith('@')) rules.push({ selector, declarations })
     pos = cursor
   }
@@ -250,12 +266,15 @@ export function parseCssRules(css: string): CssRule[] {
   return rules
 }
 
-function getLastDisplayDeclaration(declarations: string): string | null {
-  let last: string | null = null
+function getEffectiveDisplayDeclaration(declarations: string): string | null {
+  let normal: string | null = null
+  let important: string | null = null
   for (const match of declarations.matchAll(/(?:^|;)\s*display\s*:\s*([^;]+)/gi)) {
-    last = match[1].trim().toLowerCase()
+    const val = match[1].trim().toLowerCase()
+    if (/!important\s*$/i.test(val)) important = val
+    else normal = val
   }
-  return last
+  return important ?? normal
 }
 
 // 這些控制項必須始終可操作或在兩片載入後立即可用，不可被 [data-deferred] 隱藏或塞進會整組停用的 #compare。
@@ -388,7 +407,19 @@ export function findUiVisibilityContractViolations(html: string, css: string): s
     }
   }
 
-  // 原片下載在一般比較預覽暫藏，但在保存未確認救援模式下必須透過 ~ #save-result 顯示，因此需留在 #save-result 內且不可落入 #compare。
+  // 原片下載在一般比較預覽暫藏，但在保存未確認救援模式下必須透過 ~ #save-result 顯示，因此需留在 #save-result 內、與 #storage-recovery 同層且在後，且不可落入 #compare。
+  const recoveryEls = byId.get('storage-recovery') ?? []
+  const saveResultEls = byId.get('save-result') ?? []
+  if (recoveryEls.length > 0 && saveResultEls.length > 0) {
+    const recovery = recoveryEls[0]
+    const saveResult = saveResultEls[0]
+    if (recovery.parentOrder !== saveResult.parentOrder || recovery.order >= saveResult.order) {
+      violations.push(
+        '#save-result 必須與 #storage-recovery 同層且位於其後方，否則 CSS #storage-recovery:not([hidden]) ~ #save-result 救援規則不會生效。',
+      )
+    }
+  }
+
   for (const id of RESCUE_ORIGINAL_DOWNLOAD_IDS) {
     const matches = byId.get(id)
     if (!matches?.length) {
@@ -422,7 +453,7 @@ export function findUiVisibilityContractViolations(html: string, css: string): s
   const rules = parseCssRules(css)
   const hasDeferredHideRule = rules.some(rule => {
     const selectors = rule.selector.split(',').map(part => normalizeCssText(part))
-    const display = getLastDisplayDeclaration(rule.declarations)
+    const display = getEffectiveDisplayDeclaration(rule.declarations)
     return selectors.includes('body[data-comparison-only] [data-deferred]')
       && !!display && /^none\s*!important$/i.test(display)
   })
@@ -432,7 +463,7 @@ export function findUiVisibilityContractViolations(html: string, css: string): s
 
   const hasStopGateRule = rules.some(rule => {
     const selectors = rule.selector.split(',').map(part => normalizeCssText(part))
-    const display = getLastDisplayDeclaration(rule.declarations)
+    const display = getEffectiveDisplayDeclaration(rule.declarations)
     return selectors.includes('body[data-comparison-only] #stop:not([data-stoppable])')
       && !!display && /^none\s*!important$/i.test(display)
   })
@@ -442,7 +473,7 @@ export function findUiVisibilityContractViolations(html: string, css: string): s
 
   const hasRescueRule = rules.some(rule => {
     const selectors = rule.selector.split(',').map(part => normalizeCssText(part).replaceAll("'", '"'))
-    const display = getLastDisplayDeclaration(rule.declarations)
+    const display = getEffectiveDisplayDeclaration(rule.declarations)
     return selectors.includes('body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden])')
       && !!display && /^(?!none\b)[a-z-]+\s*!important$/i.test(display)
   })
@@ -452,6 +483,62 @@ export function findUiVisibilityContractViolations(html: string, css: string): s
 
   return violations
 }
+
+const STRUCTURAL_IDS = new Set([
+  'stop',
+  'storage-recovery',
+  'storage-backup',
+  'storage-reopen',
+  'audio-monitor-section',
+  'audio-monitor-controls',
+  'monitor-mode',
+  'monitor-ref-gain',
+  'monitor-self-gain',
+  'save-result',
+  'export-controls',
+  'export-layout',
+  'export',
+])
+
+function createBaselineHtml(): string {
+  // 以契約常數組裝最小可通過基準 HTML，讓反向與容錯測試不依賴真實 index.html 的文案或註解格式。
+  const extraIds = CRITICAL_VISIBLE_AND_INDEPENDENT_IDS.filter(id => !STRUCTURAL_IDS.has(id))
+  return `<!doctype html>
+<html>
+<body data-comparison-only>
+<main>
+  <button id="stop" type="button">stop</button>
+  <section id="storage-recovery" hidden>
+    <button id="storage-backup" type="button">backup</button>
+    <button id="storage-reopen" type="button">reopen</button>
+  </section>
+  ${extraIds.map(id => `<div id="${id}"></div>`).join('\n  ')}
+  <fieldset id="compare" disabled></fieldset>
+  <section id="audio-monitor-section">
+    <fieldset id="audio-monitor-controls">
+      <select id="monitor-mode"></select>
+      <input id="monitor-ref-gain">
+      <input id="monitor-self-gain">
+    </fieldset>
+  </section>
+  <section id="save-result">
+    <fieldset id="export-controls">
+      <select id="export-layout"></select>
+      <button id="export" type="button">export</button>
+    </fieldset>
+    <a id="reference-download" data-deferred="original" href="#canvas">ref</a>
+    <a id="take-download" data-deferred="original" href="#canvas">take</a>
+  </section>
+  ${EXPECTED_DEFERRED_CONTAINER_IDS.map(id => `<div id="${id}" data-deferred></div>`).join('\n  ')}
+</main>
+</body>
+</html>`
+}
+
+const BASELINE_CSS = `
+body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not([data-stoppable]) { display: none !important; }
+body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden]) { display: inline-flex !important; }
+`
 
 describe('UI data-deferred 與 #compare fieldset 可見性／禁用邊界合約', () => {
   const root = resolve(import.meta.dir, '../..')
@@ -463,64 +550,90 @@ describe('UI data-deferred 與 #compare fieldset 可見性／禁用邊界合約'
   })
 
   test('能偵測出關鍵控制被 [data-deferred] 誤包或本身標記 data-deferred（含屬性換行、任意順序與無效 />）', () => {
-    const wrappedStop = html.replace(
-      '<button type="button" id="stop" class="stop">停止／取消</button>',
-      '<div\n  class="oops"\n  data-deferred=""\n><button type="button" id="stop" class="stop">停止／取消</button></div>',
+    const baseHtml = createBaselineHtml()
+    expect(findUiVisibilityContractViolations(baseHtml, BASELINE_CSS)).toEqual([])
+
+    const wrappedStop = baseHtml.replace(
+      '<button id="stop" type="button">stop</button>',
+      '<div\n  class="oops"\n  data-deferred=""\n><button id="stop" type="button">stop</button></div>',
     )
-    const wrappedViolations = findUiVisibilityContractViolations(wrappedStop, css)
+    expect(wrappedStop).not.toBe(baseHtml)
+    const wrappedViolations = findUiVisibilityContractViolations(wrappedStop, BASELINE_CSS)
     expect(wrappedViolations.some(msg => msg.includes('#stop') && msg.includes('[data-deferred]'))).toBe(true)
 
-    const selfClosingWrapperStop = html.replace(
-      '<button type="button" id="stop" class="stop">停止／取消</button>',
-      '<div data-deferred /><button type="button" id="stop" class="stop">停止／取消</button></div>',
+    const selfClosingWrapperStop = baseHtml.replace(
+      '<button id="stop" type="button">stop</button>',
+      '<div data-deferred /><button id="stop" type="button">stop</button></div>',
     )
-    const selfClosingViolations = findUiVisibilityContractViolations(selfClosingWrapperStop, css)
+    expect(selfClosingWrapperStop).not.toBe(baseHtml)
+    const selfClosingViolations = findUiVisibilityContractViolations(selfClosingWrapperStop, BASELINE_CSS)
     expect(selfClosingViolations.some(msg => msg.includes('#stop') && msg.includes('[data-deferred]'))).toBe(true)
 
-    const directExportDeferred = html.replace(
-      '<button type="button" id="export" class="primary">輸出單一 VS 影片</button>',
-      '<button\n  class="primary"\n  data-deferred\n  id="export"\n  type="button"\n>輸出單一 VS 影片</button>',
+    const directExportDeferred = baseHtml.replace(
+      '<button id="export" type="button">export</button>',
+      '<button\n  class="primary"\n  data-deferred\n  id="export"\n  type="button"\n>export</button>',
     )
-    const directViolations = findUiVisibilityContractViolations(directExportDeferred, css)
+    expect(directExportDeferred).not.toBe(baseHtml)
+    const directViolations = findUiVisibilityContractViolations(directExportDeferred, BASELINE_CSS)
     expect(directViolations.some(msg => msg.includes('#export') && msg.includes('不可標記 data-deferred'))).toBe(true)
   })
 
-  test('能偵測出獨立控制誤置入會整組停用的 #compare fieldset 內', () => {
-    const monitorInsideCompare = html
-      .replace(/<section id="audio-monitor-section"[\s\S]*?<\/section>/, '<!-- moved -->')
-      .replace(
-        '</fieldset>\n  <!-- 監聽切換獨立於 #compare 外',
-        '<section id="audio-monitor-section" aria-labelledby="audio-monitor-title"><fieldset id="audio-monitor-controls"><select id="monitor-mode"></select><input id="monitor-ref-gain"><input id="monitor-self-gain"></fieldset></section>\n</fieldset>\n  <!-- 監聽切換獨立於 #compare 外',
-      )
-    const violations = findUiVisibilityContractViolations(monitorInsideCompare, css)
-    expect(violations.some(msg => msg.includes('#audio-monitor-section') && msg.includes('id="compare"'))).toBe(true)
-    expect(violations.some(msg => msg.includes('#monitor-mode') && msg.includes('id="compare"'))).toBe(true)
+  test('能偵測出獨立控制誤置入 #compare fieldset 內與 #storage-recovery ~ #save-result 兄弟關係破壞', () => {
+    const baseHtml = createBaselineHtml()
+    const monitorBlock = /<section id="audio-monitor-section">[\s\S]*?<\/section>/
+    const extracted = baseHtml.match(monitorBlock)?.[0] ?? ''
+    expect(extracted.length).toBeGreaterThan(0)
+
+    const monitorInsideCompare = baseHtml
+      .replace(monitorBlock, '')
+      .replace('<fieldset id="compare" disabled></fieldset>', `<fieldset id="compare" disabled>${extracted}</fieldset>`)
+    expect(monitorInsideCompare).not.toBe(baseHtml)
+    const compareViolations = findUiVisibilityContractViolations(monitorInsideCompare, BASELINE_CSS)
+    expect(compareViolations.some(msg => msg.includes('#audio-monitor-section') && msg.includes('id="compare"'))).toBe(true)
+    expect(compareViolations.some(msg => msg.includes('#monitor-mode') && msg.includes('id="compare"'))).toBe(true)
+
+    // 將 #save-result 包進額外 <div> 或移到 #storage-recovery 之前，都會破壞 CSS ~ 兄弟選擇器。
+    const wrappedSaveResult = baseHtml.replace(
+      /(<section id="save-result">[\s\S]*?<\/section>)/,
+      '<div>$1</div>',
+    )
+    expect(wrappedSaveResult).not.toBe(baseHtml)
+    expect(findUiVisibilityContractViolations(wrappedSaveResult, BASELINE_CSS).some(msg => msg.includes('#storage-recovery'))).toBe(true)
+
+    const saveResultBlock = baseHtml.match(/<section id="save-result">[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(saveResultBlock.length).toBeGreaterThan(0)
+    const reorderedSaveBeforeRecovery = baseHtml
+      .replace(saveResultBlock, '')
+      .replace('<section id="storage-recovery" hidden>', `${saveResultBlock}\n  <section id="storage-recovery" hidden>`)
+    expect(reorderedSaveBeforeRecovery).not.toBe(baseHtml)
+    expect(findUiVisibilityContractViolations(reorderedSaveBeforeRecovery, BASELINE_CSS).some(msg => msg.includes('#storage-recovery'))).toBe(true)
   })
 
-  test('能正確處理 @media 區塊前後的 CSS 規則、捕捉條件規則誤縮，並對屬性順序與換行具容錯性', () => {
-    const cssWithoutRescue = css.replace(
-      'body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden]) { display: inline-flex !important; }',
+  test('能正確處理 @media 與語句型 at-rule 前後的 CSS 規則、捕捉條件規則誤縮，並對屬性順序與換行具容錯性', () => {
+    const baseHtml = createBaselineHtml()
+    const cssWithoutRescue = BASELINE_CSS.replace(
+      /body\[data-comparison-only\]\s+#storage-recovery:not\(\[hidden\]\)\s*~\s*#save-result\s+\[data-deferred="original"\]:not\(\[hidden\]\)\s*\{[^}]*\}/,
       '',
     )
-    expect(findUiVisibilityContractViolations(html, cssWithoutRescue).some(msg => msg.includes('救援原片下載'))).toBe(true)
+    expect(cssWithoutRescue).not.toBe(BASELINE_CSS)
+    expect(findUiVisibilityContractViolations(baseHtml, cssWithoutRescue).some(msg => msg.includes('救援原片下載'))).toBe(true)
 
-    const cssWithMediaBeforeRule = css.replace(
-      'body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not([data-stoppable]) { display: none !important; }',
-      '@media (max-width: 600px) { .dummy { color: #fff; } }\nbody[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not([data-stoppable]) { display: none !important; }',
-    )
-    expect(findUiVisibilityContractViolations(html, cssWithMediaBeforeRule)).toEqual([])
+    const cssWithAtRulesBefore = `@import "tokens.css";\n@layer base;\n@media (max-width: 600px) { .dummy { color: #fff; } }\n${BASELINE_CSS}`
+    expect(findUiVisibilityContractViolations(baseHtml, cssWithAtRulesBefore)).toEqual([])
 
-    const cssWrappedInMediaPrint = css.replace(
-      'body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not([data-stoppable]) { display: none !important; }',
-      '@media print { body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not([data-stoppable]) { display: none !important; } }',
+    const cssWrappedInMediaPrint = BASELINE_CSS.replace(
+      /body\[data-comparison-only\]\s+\[data-deferred\][^}]*\}/,
+      match => `@media print { ${match} }`,
     )
-    const wrappedMediaViolations = findUiVisibilityContractViolations(html, cssWrappedInMediaPrint)
+    expect(cssWrappedInMediaPrint).not.toBe(BASELINE_CSS)
+    const wrappedMediaViolations = findUiVisibilityContractViolations(baseHtml, cssWrappedInMediaPrint)
     expect(wrappedMediaViolations.some(msg => msg.includes('[data-deferred]'))).toBe(true)
     expect(wrappedMediaViolations.some(msg => msg.includes('救援原片下載'))).toBe(false)
 
-    const reorderedHtml = html
+    const reorderedHtml = baseHtml
       .replace('<fieldset id="compare" disabled>', '<fieldset\n  disabled\n  class="compare-panel"\n  id="compare"\n>')
       .replace('id="reference-download" data-deferred="original"', 'data-deferred="original"\n  class="dl"\n  id="reference-download"')
-    expect(findUiVisibilityContractViolations(reorderedHtml, css)).toEqual([])
+    expect(reorderedHtml).not.toBe(baseHtml)
+    expect(findUiVisibilityContractViolations(reorderedHtml, BASELINE_CSS)).toEqual([])
   })
 })
