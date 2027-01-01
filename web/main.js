@@ -133,7 +133,7 @@ let beatEditorVideoId, beatDirty = false;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
 let recallState = createRecallState(), lastRecallStatus = '', lastRecallReason = '', lastRecallCue = '';
-let internalReferenceMute = false;
+let internalReferenceMute = false, mutedBeforeInternalMute = false;
 /** @param {import('./voice-cue').VoiceCueState} snapshot */
 function syncVoiceCueUI(snapshot) {
   const toggle = $('voice-cue-toggle'), note = $('voice-cue-status');
@@ -147,10 +147,10 @@ function syncVoiceCueUI(snapshot) {
   toggle.checked = snapshot.enabled;
   if (!snapshot.enabled) note.textContent = '預設關閉；需要時再開啟本機語音報速提示。';
   else if (snapshot.muted) note.textContent = '已開啟，但目前示範影片靜音中，已暫停語音提示。';
-  else if (snapshot.preferredVoiceLang) note.textContent = `已開啟本機離線語音提示（優先語音：${snapshot.preferredVoiceLang}）；暫停、關閉或切到背景會立即停止。`;
-  else note.textContent = '已開啟本機離線語音提示（未偵測到中文語音包，將交由瀏覽器預設語音處理）。';
+  else if (snapshot.hasLocalVoice && snapshot.preferredVoiceLang) note.textContent = `已開啟本機離線語音提示（已驗證本機語音：${snapshot.preferredVoiceLang}）；暫停、關閉或切到背景會立即停止。`;
+  else note.textContent = '已開啟，但尚未偵測到瀏覽器驗證的本機離線中文語音（localService），暫停播報以避免誤用遠端語音服務；待系統載入本機語音包後會自動啟用。';
 }
-// 嚴格預設關閉（opt-in），僅使用瀏覽器原生 speechSynthesis，絕不連線外部語音服務。
+// 嚴格預設關閉（opt-in），僅使用瀏覽器原生 speechSynthesis 且只允許 localService === true 本機語音。
 const voiceCue = createVoiceCueController({ windowLike: window, enabled: false, onStateChange: syncVoiceCueUI });
 voiceCue.setMuted(reference.muted || reference.volume === 0);
 syncVoiceCueUI(voiceCue.getState());
@@ -158,8 +158,9 @@ $('voice-cue-toggle').addEventListener('change', () => {
   voiceCue.setEnabled($('voice-cue-toggle').checked);
 });
 reference.addEventListener('volumechange', () => {
-  // 錄影或匯出改走有界音訊時會暫時將 video 靜音，不應覆蓋使用者原本的靜音偏好。
-  if (!internalReferenceMute) voiceCue.setMuted(reference.muted || reference.volume === 0);
+  // 錄影或匯出改走有界音訊時只暫時修改 reference.muted，仍須即時反應使用者將音量調到 0。
+  const userMuted = internalReferenceMute ? mutedBeforeInternalMute : reference.muted;
+  voiceCue.setMuted(userMuted || reference.volume === 0);
 });
 
 function clearAutoSyncUndo(resetStatus = false) {
@@ -599,7 +600,7 @@ async function prepareAudio() {
 async function countIn(grid, rate, signal) {
   const plan = countInPlan(grid, rate), start = audio.currentTime + 0.05;
   const cancel = scheduleCountIn(audio, plan, start), deadline = performance.now() + plan.durationMs + 2050;
-  let lastCueBeat = -1;
+  let lastCueBeat = -1, completed = false;
   try {
     while (audio.currentTime < start + plan.durationMs / 1000) {
       abortIfNeeded(signal);
@@ -611,7 +612,8 @@ async function countIn(grid, rate, signal) {
       if (beat !== lastCueBeat) { lastCueBeat = beat; voiceCue.announceCountIn(beat); }
       await wait(30, signal);
     }
-  } finally { cancel(); if (signal.aborted) voiceCue.cancel(); }
+    completed = true;
+  } finally { cancel(); if (!completed) voiceCue.cancel(); }
 }
 function resetOverlayLayout(repaint = true) {
   for (const [input, output] of overlayLayoutFields) {
@@ -946,6 +948,7 @@ $('capture').addEventListener('click', () => operation(async signal => {
         await prepareAudio();
         if (localAudio) {
           // Safari 切回音高保持會回跳；示範維持音高設定並靜音，只從同一原片準備本輪有界聲音。
+          mutedBeforeInternalMute = muted;
           internalReferenceMute = true;
           reference.muted = true;
           if ('preservesPitch' in reference && !reference.preservesPitch) reference.preservesPitch = true;
@@ -1213,6 +1216,7 @@ $('capture').addEventListener('click', () => operation(async signal => {
     throw error;
   } finally {
     internalReferenceMute = false;
+    mutedBeforeInternalMute = false;
     reference.muted = muted;
     voiceCue.setMuted(reference.muted || reference.volume === 0);
     releaseCamera();
@@ -1452,6 +1456,7 @@ $('export').addEventListener('click', () => operation(async signal => {
   const muted = reference.muted;
   /** @type {'ready' | 'failed' | null} */
   let exportCueOutcome = null;
+  let exportAbortError = false;
   await saveCurrentRecipe(value, signal);
   try {
     exportingVs = true;
@@ -1484,6 +1489,7 @@ $('export').addEventListener('click', () => operation(async signal => {
         status('正在準備 Safari 相容音訊，可隨時取消；原片保留。');
         const first = positions(value, 0);
         buffer = await decodeLocalAudio(currentReferenceFile, audio, first.referenceMs / 1000, comparison(value).durationMs * value.rate / 1000, signal);
+        mutedBeforeInternalMute = muted;
         internalReferenceMute = true;
         reference.muted = true;
       }
@@ -1551,15 +1557,18 @@ $('export').addEventListener('click', () => operation(async signal => {
       status(storageUnconfirmed() ? `VS 已成檔可下載。${storageUnconfirmedMessage}` : `VS 已成檔但無法保存到此瀏覽器：${error.message} 請立即下載；原片仍保留。`);
     }
   } catch (caught) {
-    exportCueOutcome = caught instanceof Error && caught.name === 'AbortError' ? null : 'failed';
+    exportAbortError = caught instanceof Error && caught.name === 'AbortError';
+    exportCueOutcome = exportAbortError ? null : 'failed';
     throw caught;
   } finally {
     exportingVs = false;
     reference.pause(); self.pause();
     internalReferenceMute = false;
+    mutedBeforeInternalMute = false;
     reference.muted = muted;
     voiceCue.setMuted(reference.muted || reference.volume === 0);
-    if (signal.aborted) voiceCue.cancel();
+    // recording.done 失敗也會呼叫 active.abort(error)，只有真正 AbortError 才壓掉失敗播報。
+    if (exportAbortError || (signal.aborted && exportCueOutcome !== 'failed')) voiceCue.cancel();
     else if (exportCueOutcome) voiceCue.announceExport(exportCueOutcome);
     // 取消、背景或原生錯誤立即停聲並放開 PCM，不能等編碼收尾才釋放來源。
     if (bufferSource) { try { bufferSource.stop(); } catch { /* 尚未排程也需斷線。 */ } bufferSource.disconnect(); bufferSource.buffer = null; }

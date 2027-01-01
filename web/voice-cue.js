@@ -11,7 +11,7 @@
 /** @typedef {'ready' | 'failed' | 'cancelled' | 'contact-sheet-ready'} ExportCueOutcome */
 /** @typedef {{ category?: VoiceCueCategory, key?: string, priority?: 'normal' | 'high', force?: boolean, bypassThrottle?: boolean }} AnnounceOptions */
 /** @typedef {{ spoken: boolean, reason: string, text?: string, deferred?: boolean, voiceLang?: string }} AnnounceResult */
-/** @typedef {{ supported: boolean, unsupportedReason: string, enabled: boolean, muted: boolean, lastSpokenText: string, preferredVoiceLang: string | null }} VoiceCueState */
+/** @typedef {{ supported: boolean, unsupportedReason: string, enabled: boolean, muted: boolean, hasLocalVoice: boolean, lastSpokenText: string, preferredVoiceLang: string | null }} VoiceCueState */
 
 export const DEFAULT_VOICE_CUE_THROTTLE_MS = 350;
 export const MAX_VOICE_CUE_TEXT_LENGTH = 60;
@@ -54,8 +54,10 @@ function normalizeLangTag(lang) {
 }
 
 /**
- * 依語言與離線服務優先選出最適合的系統語音：zh-TW > zh-Hant > zh；
- * 找不到時回傳 null 交給瀏覽器預設語音，避免缺包時直接阻斷提示。
+ * 僅選擇經瀏覽器標記為本機離線服務（localService === true）的中文語音：
+ * 優先順序為 zh-TW > zh-TW-* > zh-Hant > zh；
+ * 刻意排除遠端語音（localService !== true），若無本機中文語音則回傳 null 並停播，
+ * 避免靜默退回遠端語音服務而違反本機離線隱私承諾。
  * @param {ArrayLike<VoiceLike> | null | undefined} voices
  * @returns {VoiceLike | null}
  */
@@ -67,6 +69,8 @@ export function pickPreferredVoice(voices) {
   for (let i = 0; i < voices.length; i++) {
     const voice = voices[i];
     if (!voice || typeof voice !== 'object') continue;
+    // 嚴格只採用 localService === true 的本機離線語音，不把短句文字送到遠端合成服務。
+    if (voice.localService !== true) continue;
     const tag = normalizeLangTag(voice.lang);
     if (!tag) continue;
     let tier = 0;
@@ -75,8 +79,7 @@ export function pickPreferredVoice(voices) {
     else if (tag === 'zh-hant' || tag.startsWith('zh-hant-')) tier = 30;
     else if (tag === 'zh' || tag.startsWith('zh-')) tier = 20;
     if (tier === 0) continue;
-    // 同一語言優先度下偏好本機離線語音（localService === true），降低網路延遲與外傳風險。
-    const score = tier + (voice.localService === true ? 2 : 0) + (voice.default === true ? 1 : 0);
+    const score = tier + (voice.default === true ? 1 : 0);
     if (score > bestScore) {
       bestScore = score;
       best = voice;
@@ -177,6 +180,7 @@ export function createVoiceCueController(options = {}) {
   const cancelTimeout = handle => {
     if (rawWindow && typeof rawWindow.clearTimeout === 'function') {
       if (typeof handle === 'number') rawWindow.clearTimeout(handle);
+      else if (handle && typeof handle === 'object') rawWindow.clearTimeout(/** @type {number} */ (/** @type {unknown} */ (handle)));
       return;
     }
     if (typeof handle === 'number') globalThis.clearTimeout(handle);
@@ -213,6 +217,7 @@ export function createVoiceCueController(options = {}) {
       unsupportedReason,
       enabled,
       muted,
+      hasLocalVoice: Boolean(preferred),
       lastSpokenText,
       preferredVoiceLang: preferred && typeof preferred.lang === 'string' ? preferred.lang : null,
     };
@@ -237,6 +242,7 @@ export function createVoiceCueController(options = {}) {
     if (!supported) return;
     // 未曾啟用、未排隊且未播報時不碰系統語音佇列，避免誤打斷讀屏或其他功能的朗讀。
     if (!enabled && !hasSpoken && !hadPending) return;
+    hasSpoken = false;
     const synth = synthOrNull();
     if (!synth) return;
     try {
@@ -249,8 +255,10 @@ export function createVoiceCueController(options = {}) {
   /** @param {string} cleanText @param {string} key @returns {AnnounceResult} */
   function speakNow(cleanText, key) {
     const synth = synthOrNull();
-    const Utterance = rawWindow?.SpeechSynthesisUtterance;
-    if (!synth || typeof Utterance !== 'function') return { spoken: false, reason: 'unsupported' };
+    if (!synth) return { spoken: false, reason: 'unsupported' };
+    // 嚴格只允許經瀏覽器驗證的本機離線中文語音（localService === true），缺包時停播不退回遠端預設。
+    const voice = pickPreferredVoice(readVoicesSafely(synth));
+    if (!voice) return { spoken: false, reason: 'no-local-voice', text: cleanText };
     try {
       // 播報前先取消舊語音，避免連續變速或重播時堆積過時佇列。
       synth.cancel();
@@ -258,20 +266,23 @@ export function createVoiceCueController(options = {}) {
       /* 某些引擎在空佇列呼叫 cancel() 可能拋錯，不阻斷當次播報。 */
     }
     try {
+      const Utterance = rawWindow?.SpeechSynthesisUtterance;
+      if (typeof Utterance !== 'function') return { spoken: false, reason: 'unsupported' };
       const utterance = new Utterance(cleanText);
-      const voice = pickPreferredVoice(readVoicesSafely(synth));
-      utterance.lang = voice && typeof voice.lang === 'string' && voice.lang.trim() ? voice.lang.trim() : 'zh-TW';
-      if (voice) utterance.voice = /** @type {SpeechSynthesisVoice} */ (voice);
+      const voiceLang = typeof voice.lang === 'string' && voice.lang.trim() ? voice.lang.trim() : 'zh-TW';
+      utterance.lang = voiceLang;
+      utterance.voice = /** @type {SpeechSynthesisVoice} */ (voice);
       utterance.rate = 1;
       utterance.pitch = 1;
       utterance.volume = 1;
+      // 同時相容原生 SpeechSynthesis 與單元測試注入的精簡介面。
+      /** @type {(u: UtteranceLike) => void} */ (synth.speak).call(synth, utterance);
+      // 僅在 speak() 成功返回後更新狀態，避免拋錯時污染 lastSpokenText 或誤觸節流去重。
       lastSpokenText = cleanText;
       lastSpokenKey = key;
       lastSpokenAt = now();
       hasSpoken = true;
-      // 同時相容原生 SpeechSynthesis 與單元測試注入的精簡介面。
-      /** @type {(u: UtteranceLike) => void} */ (synth.speak).call(synth, utterance);
-      return { spoken: true, reason: 'spoken', text: cleanText, voiceLang: utterance.lang };
+      return { spoken: true, reason: 'spoken', text: cleanText, voiceLang };
     } catch {
       return { spoken: false, reason: 'error', text: cleanText };
     }
@@ -349,6 +360,7 @@ export function createVoiceCueController(options = {}) {
 
   /** @param {boolean} next */
   function setMuted(next) {
+    if (disposed) return;
     const desired = Boolean(next);
     if (desired === muted) return;
     muted = desired;

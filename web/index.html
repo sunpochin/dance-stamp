@@ -310,7 +310,7 @@
       <input id="voice-cue-toggle" type="checkbox" switch aria-describedby="voice-cue-privacy voice-cue-status">
       啟用本機語音報速與喊拍提示
     </label>
-    <p id="voice-cue-privacy" class="hint">預設關閉。僅使用瀏覽器內建離線語音合成（Web Speech API），免費、不接外部雲端語音服務、不上傳影片或資料，也不干擾示範音軌與節拍器。</p>
+    <p id="voice-cue-privacy" class="hint">預設關閉。僅使用瀏覽器內建且經標記為本機離線服務（localService）的中文語音，免費、不退回遠端語音服務、不上傳影片或資料，也不干擾示範音軌與節拍器。</p>
     <p id="voice-cue-status" class="hint" role="status" aria-live="polite" aria-atomic="true">預設關閉；需要時再開啟本機語音報速提示。</p>
   </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>

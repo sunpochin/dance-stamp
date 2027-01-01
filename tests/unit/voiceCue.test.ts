@@ -173,23 +173,25 @@ describe('語音能力偵測與語言選取', () => {
     controller.dispose()
   })
 
-  test('優先選擇 zh-TW（同級偏好本機離線），其次 zh-Hant、zh，找不到交由瀏覽器預設', () => {
+  test('嚴格只選 localService === true 的本機中文語音（zh-TW > zh-Hant > zh），排除遠端語音', () => {
     expect(pickPreferredVoice(null)).toBeNull()
-    expect(pickPreferredVoice([{ lang: 'en-US', name: 'EN' }])).toBeNull()
+    expect(pickPreferredVoice([{ lang: 'en-US', name: 'EN Local', localService: true }])).toBeNull()
+    expect(pickPreferredVoice([{ lang: 'zh-TW', name: 'TW Remote', localService: false }])).toBeNull()
+    expect(pickPreferredVoice([{ lang: 'zh-TW', name: 'TW Unknown' }])).toBeNull()
     expect(pickPreferredVoice([
-      { lang: 'zh-CN', name: 'CN', localService: true },
-      { lang: 'zh-Hant', name: 'Hant', localService: true },
+      { lang: 'zh-CN', name: 'CN Local', localService: true },
+      { lang: 'zh-Hant', name: 'Hant Local', localService: true },
       { lang: 'zh_TW', name: 'TW Cloud', localService: false },
       { lang: 'zh-TW', name: 'TW Local', localService: true },
     ])?.name).toBe('TW Local')
     expect(pickPreferredVoice([
-      { lang: 'zh-CN', name: 'CN', localService: true },
-      { lang: 'zh-Hant-HK', name: 'Hant HK', localService: true },
-    ])?.name).toBe('Hant HK')
+      { lang: 'zh-TW', name: 'TW Remote', localService: false },
+      { lang: 'zh-Hant-HK', name: 'Hant Local', localService: true },
+    ])?.name).toBe('Hant Local')
     expect(pickPreferredVoice([
-      { lang: 'en-US', name: 'EN', default: true },
-      { lang: 'zh', name: 'Generic ZH', localService: false },
-    ])?.name).toBe('Generic ZH')
+      { lang: 'zh-TW', name: 'TW Remote', localService: false },
+      { lang: 'zh', name: 'Generic Local', localService: true },
+    ])?.name).toBe('Generic Local')
   })
 
   test('短句文案產生器涵蓋倍速、循環、倒數與匯出結果，並擋掉無效值', () => {
@@ -224,27 +226,25 @@ describe('語音控制器狀態機、節流與立即取消', () => {
     expect(env.cancelCount).toBe(0)
   })
 
-  test('啟用後延遲載入的 zh-TW 語音可即時生效，無中文語音包仍以 zh-TW 退回播報', () => {
-    const env = createFakeEnv([])
-    const states: string[] = []
+  test('缺本機中文語音或僅有遠端 zh-TW 時暫停播報；載入本機語音後才啟用', () => {
+    const env = createFakeEnv([{ lang: 'zh-TW', name: 'TW Remote', localService: false }])
+    const states: { hasLocalVoice: boolean; lang: string }[] = []
     const controller = createVoiceCueController({
       windowLike: env.windowLike,
       now: env.now,
-      onStateChange: state => states.push(state.preferredVoiceLang ?? 'default'),
+      onStateChange: state => states.push({ hasLocalVoice: state.hasLocalVoice, lang: state.preferredVoiceLang ?? 'none' }),
     })
     controller.setEnabled(true)
-    const fallbackRes = controller.announceRate(1)
-    expect(fallbackRes.spoken).toBe(true)
-    expect(env.spoken[0].lang).toBe('zh-TW')
-    expect(env.spoken[0].voice).toBeNull()
+    expect(controller.getState().hasLocalVoice).toBe(false)
+    expect(controller.announceRate(1)).toEqual({ spoken: false, reason: 'no-local-voice', text: '原速 1 倍' })
+    expect(env.spoken).toHaveLength(0)
 
     env.emitVoicesChanged([{ lang: 'zh-TW', name: 'TW Local', localService: true }])
-    expect(states.at(-1)).toBe('zh-TW')
-    env.advance(400)
+    expect(states.at(-1)).toEqual({ hasLocalVoice: true, lang: 'zh-TW' })
     const twRes = controller.announceRate(0.75)
     expect(twRes.spoken).toBe(true)
-    expect(env.spoken[1].voice?.name).toBe('TW Local')
-    expect(env.spoken[1].text).toBe('0.75 倍')
+    expect(env.spoken[0].voice?.name).toBe('TW Local')
+    expect(env.spoken[0].text).toBe('0.75 倍')
   })
 
   test('連續快速變速採單一尾隨節流且先 cancel 舊語音，不堆積佇列', () => {
@@ -318,23 +318,72 @@ describe('語音控制器狀態機、節流與立即取消', () => {
     controller.setEnabled(false)
     expect(env.pendingTimers).toBe(0)
     expect(controller.isEnabled()).toBe(false)
+    const cancelsAfterDisable = env.cancelCount
+    // 關閉且已清空一次佇列後，後續 cancel() 不再碰觸系統朗讀佇列。
+    controller.cancel()
+    expect(env.cancelCount).toBe(cancelsAfterDisable)
     env.advance(400)
     expect(env.spoken.map(item => item.text)).toEqual(['0.75 倍', '1.5 倍'])
 
     controller.dispose()
     expect(env.listenerCount).toBe(0)
+    const stateChanges = { count: 0 }
+    const disposedEnv = createFakeEnv()
+    const disposedController = createVoiceCueController({
+      windowLike: disposedEnv.windowLike,
+      enabled: true,
+      onStateChange: () => { stateChanges.count++ },
+    })
+    disposedController.dispose()
+    disposedController.setMuted(true)
+    expect(stateChanges.count).toBe(0)
     expect(controller.setEnabled(true)).toBe(false)
     expect(controller.announceRate(1)).toEqual({ spoken: false, reason: 'disposed' })
   })
 
-  test('瀏覽器 cancel/speak 拋出例外時安全吞掉，不中斷練舞主流程', () => {
+  test('瀏覽器 cancel/speak 拋錯不污染狀態且可立即重試；非數值計時器 handle 亦可正確清除', () => {
     const env = createFakeEnv()
     env.setThrowOnCancel(true)
     env.setThrowOnSpeak(true)
     const controller = createVoiceCueController({ windowLike: env.windowLike, enabled: true, now: env.now })
     expect(controller.announceRate(0.75)).toMatchObject({ spoken: false, reason: 'error' })
+    expect(controller.getState().lastSpokenText).toBe('')
+    env.setThrowOnCancel(false)
+    env.setThrowOnSpeak(false)
+    expect(controller.announceRate(0.75).spoken).toBe(true)
+    expect(controller.getState().lastSpokenText).toBe('0.75 倍')
     expect(() => controller.cancel()).not.toThrow()
     expect(() => controller.dispose()).not.toThrow()
+
+    // 驗證非數值計時器物件 handle 會正確傳交給 windowLike.clearTimeout。
+    const cleared: unknown[] = []
+    const objectTimerEnv = createFakeEnv()
+    const customWindow = {
+      ...objectTimerEnv.windowLike,
+      setTimeout() { return { token: 'timer-1' } },
+      clearTimeout(handle: unknown) { cleared.push(handle) },
+    }
+    const timerController = createVoiceCueController({ windowLike: customWindow, enabled: true, throttleMs: 350, now: objectTimerEnv.now })
+    timerController.announceRate(0.75)
+    timerController.announceRate(0.5)
+    timerController.cancel()
+    expect(cleared).toHaveLength(1)
+  })
+
+  test('SpeechSynthesisUtterance getter 事後拋錯仍安全回傳 error 不中斷主流程', () => {
+    const env = createFakeEnv()
+    let throwGetter = false
+    const dynamicWindow = {
+      speechSynthesis: env.windowLike.speechSynthesis,
+      document: env.windowLike.document,
+      get SpeechSynthesisUtterance() {
+        if (throwGetter) throw new Error('SecurityError')
+        return env.windowLike.SpeechSynthesisUtterance
+      },
+    }
+    const controller = createVoiceCueController({ windowLike: dynamicWindow, enabled: true, now: env.now })
+    throwGetter = true
+    expect(controller.announceRate(1)).toMatchObject({ spoken: false, reason: 'error' })
   })
 })
 
