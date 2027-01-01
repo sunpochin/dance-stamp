@@ -3089,6 +3089,24 @@ ready = (async () => {
 ready.catch(() => {}); report();
 
 /**
+ * 從操作生命週期狀態機與媒體旗標推導即時階段，避免匯出或錄影中開啟小卡仍誤報 idle。
+ * @returns {string}
+ */
+function feedbackStage() {
+  if (storageUnconfirmed()) return 'storage-unconfirmed';
+  if (exportingVs) return 'exporting';
+  if (camera) return 'camera-capture';
+  if (comparisonPlayback) return 'comparison-preview';
+  if (looping) return 'practice-loop';
+  if (operationMachine.state !== 'idle') return operationMachine.state;
+  return diagnostics.stage;
+}
+
+function isMediaStoppable() {
+  return Boolean(active || camera || looping || practiceStarting || !reference.paused || !self.paused || following.playing());
+}
+
+/**
  * 僅收集匿名視窗級距、能力布林、模式旗標與淨化錯誤代碼；嚴禁讀入影片檔名、網址或任何筆記正文。
  * @returns {import('./feedback-card').FeedbackSnapshot}
  */
@@ -3119,7 +3137,7 @@ function collectFeedbackSnapshot() {
       camera: Boolean(camera),
     },
     diagnostics: {
-      stage: diagnostics.stage,
+      stage: feedbackStage(),
       audioPath: diagnostics.audioPath,
       lastError: diagnostics.lastError,
       autoSyncReason: diagnostics.autoSync?.reason ?? null,
@@ -3129,6 +3147,7 @@ function collectFeedbackSnapshot() {
 }
 function refreshFeedbackPreview() {
   $('feedback-preview').value = buildFeedbackCardMarkdown(collectFeedbackSnapshot());
+  $('feedback-stop').hidden = !isMediaStoppable();
 }
 function closeFeedbackDialog() {
   if (!$('feedback-dialog').open) return;
@@ -3142,11 +3161,25 @@ $('open-feedback').addEventListener('click', () => {
   $('feedback-note').focus();
 });
 $('feedback-note').addEventListener('input', refreshFeedbackPreview);
+$('feedback-stop').addEventListener('click', () => {
+  // 診斷 modal 開啟時外層 #stop 為 inert，提供同等停止鍵避免無法中止錄影或操作。
+  stop();
+  refreshFeedbackPreview();
+  $('feedback-status').textContent = '已要求停止目前媒體操作並保留已取得資料。';
+});
 $('feedback-copy').addEventListener('click', async () => {
   refreshFeedbackPreview();
+  /** @type {Navigator['clipboard'] | null} */
+  let clipboard = null;
+  // 在嚴格沙盒 iframe 或受限 WebView 下，讀取 navigator.clipboard 本身就可能拋錯。
+  try {
+    clipboard = navigator.clipboard ?? null;
+  } catch {
+    clipboard = null;
+  }
   const result = await copyFeedbackText({
     text: $('feedback-preview').value,
-    clipboard: navigator.clipboard,
+    clipboard,
     previewElement: $('feedback-preview'),
   });
   if (result.copied) {

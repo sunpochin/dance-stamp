@@ -77,6 +77,18 @@ describe('sanitizeErrorToken 隱私與錯誤代碼淨化', () => {
     expect(sanitizeErrorToken(`${over48}: detail`)).toBe('redacted')
     expect(sanitizeErrorToken('file:///Users/' + 'alice/secret.mp4\nSafeCode')).toBe('redacted')
     expect(sanitizeErrorToken({ name: 'QuotaExceededError', message: '/Users/' + 'alice/secret.mp4' })).toBe('QuotaExceededError')
+    expect(sanitizeErrorToken({ name: 'Error', message: 'secret' })).toBe('Error')
+    expect(sanitizeErrorToken('Error: /Users/' + 'alice/secret.mp4')).toBe('Error')
+    expect(
+      sanitizeErrorToken({
+        get code() {
+          throw new Error('boom')
+        },
+      }),
+    ).toBe('unknown-error')
+    expect(sanitizeErrorToken('sk-proj-a1B2c3D4e5F6g7H8i9J0')).toBe('redacted')
+    expect(sanitizeErrorToken('sk-ant-api03-a1B2c3D4e5F6g7H8i9J0')).toBe('redacted')
+    expect(sanitizeErrorToken('ghu_' + 'a'.repeat(24))).toBe('redacted')
     expect(sanitizeErrorToken(123)).toBe('unknown-error')
     expect(sanitizeErrorToken(true)).toBe('unknown-error')
   })
@@ -177,7 +189,7 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
     expect(md).not.toContain('https://leak.example.org')
   })
 
-  test('限制使用者卡點描述長度、攔截 Unicode 檔名與特殊路徑並阻斷圍欄跳脫', () => {
+  test('限制使用者卡點描述長度、攔截 Unicode 與含空白檔名／特殊路徑並阻斷圍欄跳脫', () => {
     const raw = '```html\n<img src=x onerror=alert(1)>\n```\n~~~\nalert(2)\n~~~\n' + '練'.repeat(600)
     const clean = sanitizeUserDescription(raw)
     expect(clean.length).toBeLessThanOrEqual(MAX_USER_DESCRIPTION_LENGTH)
@@ -185,18 +197,72 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
     expect(clean).not.toContain('~~~')
     expect(clean).not.toContain('<img')
 
+    // 表情符號落在截斷邊界時不可切出孤立 UTF-16 高代理字元。
+    const emojiEdge = 'a'.repeat(MAX_USER_DESCRIPTION_LENGTH - 2) + '💃練習'
+    const truncatedEmoji = sanitizeUserDescription(emojiEdge)
+    expect(truncatedEmoji.length).toBeLessThanOrEqual(MAX_USER_DESCRIPTION_LENGTH)
+    const beforeEllipsis = truncatedEmoji.charCodeAt(truncatedEmoji.length - 2)
+    expect(beforeEllipsis < 0xd800 || beforeEllipsis > 0xdbff).toBe(true)
+
     const tricky = sanitizeUserDescription(
-      '第一堂課.mp4 path=/Users/' +
-        'alice/private-dance error:~/Movies/clip.mov content://media/1234 ph://CC95F08C-88C3-4012-9D6D-64A413D254B3/L0/001 /Volumes/My Drive/private-song token=supersecret123 IMG_999.HEIC 在 Chrome / Safari 0.75× 卡住',
+      [
+        '合成測試影片.mp4',
+        'sample dance clip.mp4',
+        '選了第一堂課.mp4時卡住',
+        '選了「第一堂課.mp4」就當掉',
+        '（第一堂課.mp4）',
+        '檔案：第一堂課.mp4：失敗',
+        '是第一堂課.mp4？',
+        '選了clip.mp4、secret.mov！',
+        'path=/Users/' + 'alice/private-dance',
+        'error:~/Movies/clip.mov',
+        '~/My Movies/secret clip.mov',
+        'C:\\Users\\' + 'My Name\\file.mp4',
+        'D:\\Secret Folder\\noext',
+        '\\\\server\\My Share\\private file.mp4',
+        '//server/share/private-folder',
+        '"/Users/' + 'alice/Movies/Secret Lesson"',
+        'content://media/1234',
+        'ph://CC95F08C-88C3-4012-9D6D-64A413D254B3/L0/001',
+        '/Volumes/My Drive/private-song',
+        'token=supersecret123',
+        'password: mySecretValue123',
+        'api_key: supersecret123',
+        'Bearer abc123def456==',
+        'sk-proj-a1B2c3D4e5F6g7H8i9J0',
+        'gho_' + 'b'.repeat(24),
+        'IMG_999.HEIC',
+        '在 Chrome / Safari 0.75× 卡住',
+      ].join(' '),
     )
-    expect(tricky).not.toContain('第一堂課')
-    expect(tricky).not.toContain('private-dance')
-    expect(tricky).not.toContain('clip.mov')
-    expect(tricky).not.toContain('content://')
-    expect(tricky).not.toContain('ph://')
-    expect(tricky).not.toContain('private-song')
-    expect(tricky).not.toContain('supersecret123')
-    expect(tricky).not.toContain('IMG_999')
+    for (const forbidden of [
+      '合成測試影片',
+      'sample dance clip',
+      '第一堂課',
+      'clip.mp4',
+      'secret.mov',
+      'private-dance',
+      'clip.mov',
+      'My Movies',
+      'My Name',
+      'Secret Folder',
+      'noext',
+      'My Share',
+      'private-folder',
+      'Secret Lesson',
+      'content://',
+      'ph://',
+      'private-song',
+      'supersecret123',
+      'mySecretValue123',
+      'abc123def456',
+      '==',
+      'sk-proj-',
+      'gho_',
+      'IMG_999',
+    ]) {
+      expect(tricky).not.toContain(forbidden)
+    }
     // 保留無關的瀏覽器並排斜線文字。
     expect(tricky).toContain('Chrome / Safari')
 
@@ -296,6 +362,13 @@ describe('copyFeedbackText 剪貼簿與降級選取', () => {
       },
     })
     expect(broken).toEqual({ copied: false, fallbackSelected: false, reason: 'clipboard-unavailable' })
+
+    const noSelect = await copyFeedbackText({
+      text: 'hello',
+      clipboard: null,
+      previewElement: { focus() {} },
+    })
+    expect(noSelect).toEqual({ copied: false, fallbackSelected: false, reason: 'clipboard-unavailable' })
   })
 })
 
@@ -327,6 +400,7 @@ describe('Web 資產登記與 DOM 隔離邊界', () => {
     expect(openBtnLine).not.toContain('data-deferred')
 
     expect(html).toContain('id="feedback-dialog"')
+    expect(html).toContain('id="feedback-stop"')
     expect(html).toContain('<textarea id="feedback-preview" rows="12" readonly></textarea>')
     expect(html).toContain('完全本機產生，不會自動上傳')
   })

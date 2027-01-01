@@ -282,6 +282,7 @@ export interface Elements {
   "feedback-status": HTMLParagraphElement;
   "feedback-copy": HTMLButtonElement;
   "feedback-select": HTMLButtonElement;
+  "feedback-stop": HTMLButtonElement;
   "feedback-close": HTMLButtonElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
