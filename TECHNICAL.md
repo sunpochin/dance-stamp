@@ -1860,3 +1860,28 @@ stateDiagram-v2
 - **架構深層要點**：
   1. **短交易原則**：分離二進位大型 Chunk 寫入與 JSON 中繼資料更新，杜絕長交易因事件延遲而遭瀏覽器強制 abort。
   2. **未完成狀態容錯（Crash Recovery State Machine）**：Chunk 寫入期間標記為 `staging`；遭遇非預期中斷時轉為 `failed` / `recoverable` 狀態，重開機時主動提示救援下載或安全清理，維持資料庫的 ACID 與冪等性。
+
+---
+
+## 57. 無頭瀏覽器舞者真實動線巡檢（#356）
+
+### 小朋友解說（ELI5）
+
+每次做好新功能，就像做好一座新遊樂場，我們先請一個機器人小朋友從大門走進去試玩一次：看看標題和按鈕有沒有乖乖出現、把兩支「假裝的測試影片」放進去、調慢速度、按一下左右鏡像、點一下播放和暫停，再換成小手機的螢幕寬度檢查按鈕有沒有跑到畫面外面。玩完後它會交出一張「遊樂場健檢單」，只記錄哪些地方正常、哪些壞掉或略過，**絕對不會替舞者打分數**，也**不會用到任何真實影片、相機或連上外網**。
+
+### 技術原理與取捨
+
+1. **重用既有工具與本機隔離**：
+   - `scripts/playtest-journey.ts`（指令 `bun run playtest:web`）直接重用 repo 既有的 `playwright-core`、`scripts/web-assets.ts`（`webPaths` 與 `webHeaders`）及 `Bun.serve` 的符號連結防護，只綁定 `127.0.0.1` 隨機空埠，不新增重量級依賴或付費服務。
+   - 瀏覽器 context 明確停用 Service Worker（`serviceWorkers: 'block'`）、清空權限並移除 `navigator.mediaDevices`，且透過 `context.route('**/*', ...)` 與 `context.routeWebSocket('**/*', ...)` 攔截非本機 HTTP／WebSocket 請求（僅放行同源 `http://127.0.0.1:<port>`、同源 `ws://127.0.0.1:<port>`、同源 `blob:`、`data:` 與 `about:`，網址解析失敗採 fail-closed 阻斷），確保巡檢全程零外傳、零觸碰真實相機。
+2. **兩階段視窗與合成媒體檢查**：
+   - 啟動前先以 `lstatSync` 拒絕符號連結的建置目錄或 `index.html`，於初始首頁與雙片就緒兩個階段分別檢查桌面（`1280x800`）與手機（`390x844`）兩個 viewport 的水平溢位（`scrollWidth <= clientWidth + 1`，容許 1px 子像素誤差）與關鍵控制項非零 `boundingBox`。
+   - 透過本機 `ffmpeg`（附 15 秒逾時保護）即時在記憶體產生 5 秒非對稱 `testsrc` 合成 MP4（不將影片寫入 Git）；先以設定 `preload = 'auto'` 的獨立 `<video>` 實測解碼（區分 `supported`、`unsupported` 與 `timeout`），缺 Chrome／Chromium、`ffmpeg`、確認不支援編解碼或獨立探測逾時時誠實標記 `skip` 並說明確切原因，應用內的載入回滾、逾時或播放失敗一律標記 `fail`。
+   - 互動驗證不只讀回表單值：切換速度須反映於 `#intersection` 摘要且狀態列無錯誤、逐一開啟雙側鏡像須各自讓並排 `#canvas` 左右半部像素實際翻轉、播放須確認 `#pause-comparison` 顯示與雙片時間皆前進，並於 5 秒片尾前主動點擊暫停恢復 idle。
+   - 同時收集 `pageerror`、`console.error` 與被阻斷的外部請求次數，三者任一非零皆判定為 `fail`；若瀏覽器啟動或頁面操作中途擲錯，仍輸出結構化 `fail` 報告至 stdout／指定輸出檔（寫檔前檢查 repo 內父目錄非符號連結，並以 `O_NOFOLLOW` 與 `fstatSync` 拒絕符號連結與硬連結覆寫）。
+3. **匿名性與純函式設計**：
+   - 判定與報告邏輯抽離為 `evaluatePlaytestChecks`、`formatPlaytestMarkdown`、`sanitizePlaytestDetail`、`isAllowedLocalRequest` 與 `isAllowedLocalWebSocket` 等純函式，由 `tests/unit/playtestJourney.test.ts` 快速驗證 `pass`／`fail`／`skip` 與匿名性保證（輸出前遮蔽路徑、網址、信箱、電話與舞者評分字眼，且固定 `dancerScoring: false`）。
+4. **維持預設檢查快速、退出碼與誠實邊界**：
+   - **取捨**：不將無頭瀏覽器完整巡檢塞進預設 `bun run check`，保留 `bun run check` 的快速回饋；只有需要驗證瀏覽器互動時按需執行 `bun run playtest:web`（或先 `bun run build`）。
+   - **退出碼約定**：`overallStatus === 'fail'` 回傳 exit code `1`；`pass` 與 `skip` 皆回傳 `0`，自動化呼叫端須檢查 JSON 的 `overallStatus` 欄位，不可只憑退出碼區分通過與略過。
+   - **邊界聲明**：自動化無頭巡檢能抓到版面溢位、零寬高控制項與執行期例外，但**不等同真機觸控手感、聽感同步或實機相機錄影／匯出驗收**（見 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）。
