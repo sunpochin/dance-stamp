@@ -18,6 +18,7 @@ import {
   stepFrameTime,
   triggerPngDownload,
 } from '../../web/frame-snapshot.js'
+import { loupeLabel, presetLoupe } from '../../web/zoom-loupe.js'
 
 const sampleRecipe = {
   startMs: 12000,
@@ -376,4 +377,71 @@ test('PNG 下載延遲釋放 Blob URL、即時釋放離屏畫布且不覆寫原�
   const baseShortcut = { dialogOpen: false, comparisonEnabled: true, referenceEnabled: true, selfEnabled: true }
   expect(resolveFrameShortcut({ key: '.' }, { ...baseShortcut, targetTag: 'VIDEO' })).toBeNull()
   expect(resolveFrameShortcut({ key: ',', keyCode: 229 }, baseShortcut)).toBeNull()
+})
+
+test('PNG 定格合成轉送非預設局部放大鏡狀態，涵蓋並排、可調並排與疊影模式', () => {
+  const footwork = presetLoupe('footwork')
+  const expectedLabel = loupeLabel(footwork)
+
+  // 並排模式須裁切至下半部腳步區域，並印出局部放大鏡標籤。
+  const sideDrawn: unknown[][] = []
+  const sideFactory = createMockCanvasFactory()
+  renderSnapshotCanvas({
+    sources: makeSources(sideDrawn),
+    value: sampleRecipe,
+    mode: 'side-by-side',
+    loupe: footwork,
+    elapsedMs: 1000,
+    referenceMs: 13000,
+    selfMs: 5000,
+    createCanvas: sideFactory.factory,
+  })
+  expect(sideDrawn.length).toBe(2)
+  // footwork 預設 zoom=2、anchorY=0.75，240px 高來源應裁切到 y=120、高度 120。
+  expect(sideDrawn[0]?.[3]).toBeCloseTo(120, 6)
+  expect(sideDrawn[0]?.[5]).toBeCloseTo(120, 6)
+  expect(sideDrawn[1]?.[3]).toBeCloseTo(120, 6)
+  expect(sideDrawn[1]?.[5]).toBeCloseTo(120, 6)
+  expect(sideFactory.created[0]?.calls.some(row => row[0] === 'fillText' && row[1] === expectedLabel)).toBe(true)
+
+  // 可調並排模式須同步將放大鏡傳入底圖與調整側，避免兩側視角不一致。
+  const adjustedDrawn: unknown[][] = []
+  const adjustedFactory = createMockCanvasFactory()
+  renderSnapshotCanvas({
+    sources: makeSources(adjustedDrawn),
+    value: sampleRecipe,
+    mode: 'side-by-side',
+    adjustedSideValues: [1.5, 0.1, -0.05, 1, 0, 0],
+    loupe: footwork,
+    elapsedMs: 1000,
+    referenceMs: 13000,
+    selfMs: 5000,
+    createCanvas: adjustedFactory.factory,
+  })
+  // 底圖畫兩側 + 調整側重畫老師側，三次 draw 都應維持 120px 高度的腳步裁切。
+  expect(adjustedDrawn.length).toBe(3)
+  for (const row of adjustedDrawn) {
+    expect(row[3]).toBeCloseTo(120, 6)
+    expect(row[5]).toBeCloseTo(120, 6)
+  }
+
+  // 疊影模式亦須把放大鏡裁切轉送給兩層圖層。
+  const overlayDrawn: unknown[][] = []
+  const overlayFactory = createMockCanvasFactory()
+  renderSnapshotCanvas({
+    sources: makeSources(overlayDrawn),
+    value: sampleRecipe,
+    mode: 'overlay',
+    presentation: sampleOverlay,
+    loupe: footwork,
+    elapsedMs: 1000,
+    referenceMs: 13000,
+    selfMs: 5000,
+    createCanvas: overlayFactory.factory,
+  })
+  expect(overlayDrawn.length).toBe(2)
+  expect(overlayDrawn[0]?.[3]).toBeCloseTo(120, 6)
+  expect(overlayDrawn[0]?.[5]).toBeCloseTo(120, 6)
+  expect(overlayDrawn[1]?.[3]).toBeCloseTo(120, 6)
+  expect(overlayDrawn[1]?.[5]).toBeCloseTo(120, 6)
 })

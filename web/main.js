@@ -1451,6 +1451,8 @@ async function performSnapshotExport(mode, signal) {
     mode,
     presentation,
     adjustedSideValues,
+    // 定格圖須與預覽畫面所見即所得，同步帶入目前啟用的局部放大鏡視角。
+    loupe: currentLoupe(),
     elapsedMs,
     referenceMs,
     selfMs,

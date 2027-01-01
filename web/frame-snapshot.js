@@ -185,6 +185,7 @@ function getOpaque2dContext(canvas) {
  *   mode: 'side-by-side' | 'overlay',
  *   presentation?: import('./types').OverlayPresentation,
  *   adjustedSideValues?: number[],
+ *   loupe?: Partial<import('./types').LoupeState> | null,
  *   elapsedMs: number,
  *   referenceMs: number,
  *   selfMs: number,
@@ -194,7 +195,7 @@ function getOpaque2dContext(canvas) {
  * }} options
  */
 export function renderSnapshotCanvas(options) {
-  const { sources, value, mode, presentation, adjustedSideValues, elapsedMs, referenceMs, selfMs } = options;
+  const { sources, value, mode, presentation, adjustedSideValues, loupe = null, elapsedMs, referenceMs, selfMs } = options;
   if (!sources.reference.frame || !sources.self.frame) {
     throw new Error('影片影格尚未就緒，請先定位後再匯出定格圖。');
   }
@@ -218,19 +219,19 @@ export function renderSnapshotCanvas(options) {
         reference: { scale: 1, x: 0, y: 0 },
         self: { scale: 1, x: 0, y: 0 },
       };
-      drawOverlay(ctx, width, height, sources, value, overlayState);
+      drawOverlay(ctx, width, height, sources, value, overlayState, loupe);
     } else if (adjusted && adjustedSideValues) {
-      // 可調並排沿用既有 drawAdjustedSide 的像素快取策略，完成後立刻釋放暫存畫布。
+      // 可調並排沿用既有 drawAdjustedSide 的像素快取策略，底圖與調整側皆須帶入放大鏡狀態以維持未調整側一致。
       const baseCanvas = createCanvas(width, height);
       try {
-        drawSideBySide(getOpaque2dContext(baseCanvas), sources, value);
-        drawAdjustedSide(ctx, /** @type {HTMLCanvasElement} */ (baseCanvas), sources, value, adjustedSideValues);
+        drawSideBySide(getOpaque2dContext(baseCanvas), sources, value, loupe);
+        drawAdjustedSide(ctx, /** @type {HTMLCanvasElement} */ (baseCanvas), sources, value, adjustedSideValues, loupe);
       } finally {
         baseCanvas.width = 0;
         baseCanvas.height = 0;
       }
     } else {
-      drawSideBySide(ctx, sources, value);
+      drawSideBySide(ctx, sources, value, loupe);
     }
     const label = formatSnapshotLabel({
       mode,
