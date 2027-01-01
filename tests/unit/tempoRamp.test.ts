@@ -8,7 +8,9 @@ import {
   describeTempoRampState,
   formatRate,
   formatTempoRampPlan,
+  planRestBeatCues,
   transitionTempoRamp,
+  unlockAudioForRest,
   validateTempoRampConfig,
 } from '../../web/tempo-ramp.js'
 
@@ -39,7 +41,28 @@ test('固定增量與指定輪數模式產生精確、無浮點漂移的速度�
     mode: 'rounds',
     rounds: 4,
   })
-  expect(buildTempoRampSchedule(byRounds)).toEqual([0.6, 0.73, 0.87, 1])
+  expect(buildTempoRampSchedule(byRounds)).toEqual([0.6, 0.733, 0.867, 1])
+
+  // 細微區間與相同端點必須維持三位小數精度、單調不遞減且落在 [start, target] 內。
+  const narrow = validateTempoRampConfig({
+    ...DEFAULT_TEMPO_RAMP_CONFIG,
+    startRate: 0.251,
+    targetRate: 0.252,
+    mode: 'rounds',
+    rounds: 3,
+  })
+  const narrowSchedule = buildTempoRampSchedule(narrow)
+  expect(narrowSchedule).toEqual([0.251, 0.252, 0.252])
+  expect(narrowSchedule.every((rate, idx) => rate >= 0.251 && rate <= 0.252 && (idx === 0 || rate >= narrowSchedule[idx - 1]))).toBe(true)
+
+  const equalThree = validateTempoRampConfig({
+    ...DEFAULT_TEMPO_RAMP_CONFIG,
+    startRate: 0.255,
+    targetRate: 0.255,
+    mode: 'rounds',
+    rounds: 3,
+  })
+  expect(buildTempoRampSchedule(equalThree)).toEqual([0.255, 0.255, 0.255])
 
   const equal = validateTempoRampConfig({
     ...DEFAULT_TEMPO_RAMP_CONFIG,
@@ -197,4 +220,45 @@ test('零秒緩衝直接跳入下一輪，不進入休息倒數階段', () => {
   expect(state.currentRate).toBe(1)
   state = transitionTempoRamp(state, { type: 'ROUND_ENDED' })
   expect(state.phase).toBe('completed')
+})
+
+test('拍間暫停續數時保留原拍格相位與最後一拍完整間隔', () => {
+  // 120 BPM * 0.8x = 625ms；剩 1562.5ms 應於延遲 312.5ms 後播 2 拍（1250、625ms）。
+  expect(planRestBeatCues(1562.5, 625, 4)).toEqual({ beats: 2, firstCueDelayMs: 312.5 })
+  // 剛好落在拍點上（1875ms = 3 拍）直接立即播 3 拍。
+  expect(planRestBeatCues(1875, 625, 4)).toEqual({ beats: 3, firstCueDelayMs: 0 })
+  // 剩不到 1 拍時不再重複補響，僅交給倒數時鐘走完尾端。
+  expect(planRestBeatCues(312.5, 625, 4)).toEqual({ beats: 0, firstCueDelayMs: 0 })
+})
+
+test('audio.resume() 永久掛起時逾時退回視覺倒數，晚到完成會通知清理且支援中止', async () => {
+  const controller = new AbortController()
+  let lateUnlocked = 0
+  let resolveResume: (() => void) | undefined
+  const pendingResume = new Promise<void>(resolve => { resolveResume = resolve })
+  const result = await unlockAudioForRest(() => pendingResume, {
+    signal: controller.signal,
+    timeoutMs: 25,
+    onLateUnlock: () => { lateUnlocked += 1 },
+  })
+  expect(result).toBe('fallback')
+  expect(lateUnlocked).toBe(0)
+
+  // 模擬逾時後瀏覽器才解鎖 audio.resume()，必須觸發 onLateUnlock 讓呼叫端掛起閒置音訊。
+  resolveResume?.()
+  await pendingResume
+  await Promise.resolve()
+  expect(lateUnlocked).toBe(1)
+
+  const readyResult = await unlockAudioForRest(() => Promise.resolve(), {
+    signal: controller.signal,
+    timeoutMs: 100,
+    onLateUnlock: () => { lateUnlocked += 1 },
+  })
+  expect(readyResult).toBe('ready')
+  expect(lateUnlocked).toBe(1)
+
+  const aborted = new AbortController()
+  aborted.abort(new DOMException('Cancelled', 'AbortError'))
+  await expect(unlockAudioForRest(() => new Promise(() => {}), { signal: aborted.signal, timeoutMs: 100 })).rejects.toThrow('Cancelled')
 })

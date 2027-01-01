@@ -6,7 +6,7 @@ import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
 import { createAudioMonitor, formatMonitorControlStatus, formatReferenceAudioStatus, normalizeMonitorMode } from './audio-monitor.js';
 import { validateBeatGrid, beatPosition, countInPlan, scheduleCountIn } from './beats.js';
-import { createTempoRampState, transitionTempoRamp, validateTempoRampConfig, buildTempoRampSchedule, formatTempoRampPlan, describeTempoRampState, formatRate } from './tempo-ramp.js';
+import { createTempoRampState, transitionTempoRamp, validateTempoRampConfig, buildTempoRampSchedule, formatTempoRampPlan, describeTempoRampState, formatRate, planRestBeatCues, unlockAudioForRest } from './tempo-ramp.js';
 import { readLibrary, writeLibrary, readMedia, readMediaKeys, saveChunk, recoverChunks, clearChunks, withTakeLock, storageUnconfirmed, storageUnconfirmedMessage } from './storage.js';
 import { videoFrame, drawSideBySide, drawOverlay as renderOverlay, drawAdjustedSide as renderAdjustedSide } from './comparison-renderer.js';
 import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
@@ -88,6 +88,8 @@ let metadataVideoId;
 let beatEditorVideoId, beatDirty = false;
 
 let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
+/** @type {number | null} */
+let practiceSeekTarget = null;
 /** @type {import('./types').TempoRampState | null} */
 let rampState = null;
 /** @type {(() => void) | null} */
@@ -2187,6 +2189,11 @@ function renderRampPlan() {
   } catch (caught) {
     const error = caught instanceof Error ? caught : new Error(String(caught));
     $('ramp-plan').textContent = error.message;
+    // 設定驗證失敗且尚未鎖定播放時，同步清掉舊狀態並重繪，避免殘留已完成／已停止進度。
+    if (!rampOwnsPlayback()) {
+      rampState = null;
+      renderRampUI();
+    }
   }
 }
 function renderRampUI() {
@@ -2273,7 +2280,18 @@ async function rewindPractice(seconds, signal) {
   // 取消等待不會取消原生 seek；新 owner 先等舊跳轉結束，避免重啟時重疊。
   const pending = (async () => {
     if (reference.seeking) await mediaAction(reference, 'seeked', () => {}, signal);
-    await seek(reference, seconds, signal);
+    const shouldSeek = !(Math.abs(reference.currentTime - seconds) < 0.001 && reference.readyState >= 2)
+      && Number.isFinite(seconds) && seconds >= 0 && reference.readyState >= 1;
+    signal?.throwIfAborted();
+    // 獨立記錄程式發起的跳轉目標，避免暫停先清掉 practiceSeek 後，晚到的 seeking 事件被誤判為手動跳轉。
+    if (shouldSeek) practiceSeekTarget = seconds;
+    try {
+      await seek(reference, seconds, signal);
+    } catch (error) {
+      // 尚未實際觸發原生 seeking 就失敗時清掉標記；若已開始 seeking 卻被取消等待，則留給 seeking 事件消費。
+      if (!reference.seeking && practiceSeekTarget === seconds) practiceSeekTarget = null;
+      throw error;
+    }
   })(); practiceSeek = pending;
   try { await pending; } finally { if (practiceSeek === pending) practiceSeek = null; }
 }
@@ -2325,22 +2343,38 @@ async function runRampRest(controller) {
   /** @type {{ mode: 'audio' | 'clock', startSec: number, deadlineMs: number, totalMs: number }} */
   let clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
   if (rampState.restBeatTotal > 0) {
-    try {
-      await prepareAudio();
+    const { beats, firstCueDelayMs } = planRestBeatCues(totalMs, rampState.restBeatIntervalMs, rampState.restBeatTotal);
+    if (beats > 0) {
+      const suspendIfIdle = () => {
+        if (!active && reference.paused && !looping && !practiceStarting && rampState?.phase !== 'playing' && rampRestClock?.mode !== 'audio' && audio?.state === 'running') {
+          audio.suspend().catch(() => {});
+        }
+      };
+      const readiness = await unlockAudioForRest(() => prepareAudio(), {
+        signal: controller.signal,
+        timeoutMs: 300,
+        onLateUnlock: suspendIfIdle,
+      });
       controller.signal.throwIfAborted();
-      const beats = Math.max(1, Math.min(rampState.restBeatTotal, Math.ceil(totalMs / rampState.restBeatIntervalMs - 1e-6)));
-      const audioStart = audio.currentTime + 0.05;
-      // 重用 beats.js 既有監聽端提示音排程，確保倒數聲不進影片輸出音軌。
-      rampRestCancel = scheduleCountIn(audio, { beats, intervalMs: rampState.restBeatIntervalMs, durationMs: totalMs }, audioStart);
-      // 等完音訊解鎖再重算備援截止時間，避免慢速解鎖吞掉原本的休息倒數秒數。
-      clock = { mode: 'audio', startSec: audioStart, deadlineMs: performance.now() + totalMs + 50, totalMs };
-    } catch {
-      // 等待 audio.resume() 期間若已暫停或停止，補掛起剛恢復的音訊環境以免背景空轉。
-      if (controller.signal.aborted && !active && reference.paused && audio?.state === 'running') audio.suspend().catch(() => {});
-      controller.signal.throwIfAborted();
-      // 音訊未解鎖或被拒時退回純計時倒數，並重算截止時間避免休息階段直接跳過。
-      clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
-      status('無法播放拍點提示音，改以畫面倒數緩衝。');
+      if (readiness === 'ready') {
+        try {
+          const audioStart = audio.currentTime + 0.05;
+          // 重用 beats.js 既有監聽端提示音排程並對齊原拍格，確保倒數聲不進影片輸出音軌且拍間續數不失拍。
+          rampRestCancel = scheduleCountIn(audio, { beats, intervalMs: rampState.restBeatIntervalMs, durationMs: beats * rampState.restBeatIntervalMs }, audioStart + firstCueDelayMs / 1000);
+          // 等完音訊解鎖再重算備援截止時間，避免慢速解鎖吞掉原本的休息倒數秒數。
+          clock = { mode: 'audio', startSec: audioStart, deadlineMs: performance.now() + totalMs + 50, totalMs };
+        } catch {
+          suspendIfIdle();
+          controller.signal.throwIfAborted();
+          // 音訊未解鎖或被拒時退回純計時倒數，並重算截止時間避免休息階段直接跳過。
+          clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
+          status('無法播放拍點提示音，改以畫面倒數緩衝。');
+        }
+      } else {
+        // 音訊解鎖逾時或被拒時直接切回視覺倒數，避免休息階段永遠卡住。
+        clock = { mode: 'clock', startSec: 0, deadlineMs: performance.now() + totalMs, totalMs };
+        status('無法播放拍點提示音，改以畫面倒數緩衝。');
+      }
     }
   }
   rampRestClock = clock;
@@ -2438,6 +2472,14 @@ async function startRamp() {
   const controller = new AbortController();
   practiceController = controller;
   rampState = transitionTempoRamp(nextState, { type: 'START' });
+  // 拍數倒數模式在 Start 點擊同步堆疊內預先建立並解鎖音訊環境，避免首輪結束後失去使用者互動授權；不阻塞第一輪啟動。
+  if (nextState.config.restMode === 'beats' && nextState.schedule.length > 1) {
+    void prepareAudio().then(() => {
+      if (!active && reference.paused && !looping && !practiceStarting && rampState?.phase !== 'playing' && rampRestClock?.mode !== 'audio' && audio?.state === 'running') {
+        audio.suspend().catch(() => {});
+      }
+    }).catch(() => {});
+  }
   renderRampUI();
   updateStopControl();
   try {
@@ -2570,9 +2612,17 @@ $('ramp-start-btn').addEventListener('click', () => { void startRamp(); });
 $('ramp-pause-btn').addEventListener('click', () => { if (isRampPaused()) void resumeRamp(); else pauseRamp(); });
 $('ramp-stop-btn').addEventListener('click', () => { stopPractice(); status('已停止爬坡練習；可按「重新開始」重跑或改回手動速度。'); });
 $('ramp-reset-btn').addEventListener('click', () => { resetRamp(); status('已重設爬坡練習設定。'); });
-reference.addEventListener('seeked', () => { if (!active) drawPractice(); });
+reference.addEventListener('seeked', () => {
+  if (!reference.seeking) practiceSeekTarget = null;
+  if (!active) drawPractice();
+});
 reference.addEventListener('timeupdate', renderBeatPosition);
 reference.addEventListener('seeking', () => {
+  // 消費 rewindPractice() 發起的程式跳轉，防止暫停後才派發的 seeking 誤停爬坡。
+  if (practiceSeekTarget !== null && Math.abs(reference.currentTime - practiceSeekTarget) < 0.05) {
+    practiceSeekTarget = null;
+    return;
+  }
   if (!active && !practiceSeek && (looping || isRampRunning() || isRampPaused())) {
     const wasRamp = rampOwnsPlayback();
     stopPractice();

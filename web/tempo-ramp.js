@@ -134,8 +134,8 @@ export function buildTempoRampSchedule(config) {
     for (let i = 0; i < config.rounds; i++) {
       if (i === 0) schedule.push(start);
       else if (i === config.rounds - 1) schedule.push(target);
-      // 總輪數模式下內插取兩位小數，讓 0.6→1.0 四輪維持乾淨易讀的 0.73×、0.87×。
-      else schedule.push(roundRate(start + ((target - start) * i) / (config.rounds - 1), 100));
+      // 內插與端點統一取三位小數，確保單調不遞減且不會超出 [start, target]。
+      else schedule.push(roundRate(start + ((target - start) * i) / (config.rounds - 1)));
     }
     return schedule;
   }
@@ -215,6 +215,78 @@ export function createTempoRampState(input, options = {}) {
 function remainingBeats(remainingMs, intervalMs, totalBeats) {
   if (totalBeats <= 0 || intervalMs <= 0 || remainingMs <= 0) return 0;
   return Math.min(totalBeats, Math.max(1, Math.ceil(remainingMs / intervalMs - RATE_EPSILON)));
+}
+
+/**
+ * 計算拍數倒數（含暫停後於拍間續數）對齊原拍格的提示音數量與首音延遲，確保最後一拍到開跳仍是完整一拍。
+ * @param {number} remainingMs
+ * @param {number} intervalMs
+ * @param {number} totalBeats
+ */
+export function planRestBeatCues(remainingMs, intervalMs, totalBeats) {
+  if (totalBeats <= 0 || intervalMs <= 0 || remainingMs <= 0) {
+    return { beats: 0, firstCueDelayMs: 0 };
+  }
+  const beats = Math.min(totalBeats, Math.floor(remainingMs / intervalMs + RATE_EPSILON));
+  if (beats <= 0) return { beats: 0, firstCueDelayMs: 0 };
+  const firstCueDelayMs = Math.max(0, remainingMs - beats * intervalMs);
+  return { beats, firstCueDelayMs };
+}
+
+/**
+ * 在逾時與中止訊號保護下嘗試解鎖音訊，避免 browser 掛起 audio.resume() 卡死休息倒數。
+ * 若逾時或中止後才完成解鎖，會呼叫 onLateUnlock 交由呼叫端視閒置狀態釋放音訊環境。
+ * @param {() => Promise<unknown>} prepare
+ * @param {{ signal: AbortSignal, timeoutMs?: number, onLateUnlock?: () => void }} options
+ * @returns {Promise<'ready' | 'fallback'>}
+ */
+export async function unlockAudioForRest(prepare, { signal, timeoutMs = 300, onLateUnlock }) {
+  signal.throwIfAborted();
+  let settled = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {() => void} */
+  let onAbort = () => {};
+  /** @type {Promise<unknown>} */
+  let rawPrepare;
+  try {
+    // 同步觸發 prepare() 以保留任何剩餘的使用者互動授權視窗。
+    rawPrepare = Promise.resolve(prepare());
+  } catch {
+    return 'fallback';
+  }
+  /** @type {Promise<'ready' | 'fallback'>} */
+  const preparePromise = rawPrepare.then(
+    () => {
+      if (settled || signal.aborted) {
+        onLateUnlock?.();
+        return 'fallback';
+      }
+      return 'ready';
+    },
+    () => 'fallback',
+  );
+  const guardPromise = new Promise((resolve, reject) => {
+    onAbort = () => {
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    timer = setTimeout(() => {
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      resolve('fallback');
+    }, timeoutMs);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try {
+    return /** @type {'ready' | 'fallback'} */ (await Promise.race([preparePromise, guardPromise]));
+  } finally {
+    settled = true;
+    if (timer !== undefined) clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
