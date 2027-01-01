@@ -23,6 +23,8 @@ import { exportExplicitPts } from './export-pts.js';
 import { chooseExportTargetMode } from './pts-plan.js';
 import { autoSyncAudio, refusalMessage } from './audio-sync.js';
 import { createCloudUI } from './cloud-ui.js';
+import { nextSlowPracticeRate } from './gesture-remote.js';
+import { createGestureRemoteController, stopMediaStream } from './gesture-remote-ui.js';
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
 
@@ -138,7 +140,7 @@ let demoActive = false;
 /** @type {import('./types').LibraryState | null} */
 let savedUserState = null;
 
-let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0;
+let looping = false, practiceStarting = false, practiceController, practiceSeek, practiceFrame, practiceFrameUsesVideo, practiceToken = 0, practicePlaybackSession = 0;
 /** @type {number | null} */
 let practiceSeekTarget = null;
 /** @type {import('./types').TempoRampState | null} */
@@ -156,6 +158,63 @@ function isRampPaused() { return rampState?.phase === 'paused'; }
 function rampOwnsPlayback() { return isRampRunning() || isRampPaused(); }
 let recallState = createRecallState(), lastRecallStatus = '', lastRecallReason = '', lastRecallCue = '';
 
+let lastGestureRunning = false;
+const gestureRemote = createGestureRemoteController({
+  previewVideo: $('gesture-remote-preview'),
+  canEnable: () => !active && !storageUnconfirmed() && !!currentVideoId,
+  beforeOpen: () => {
+    const hadCamera = !!camera;
+    releaseRecordingCamera();
+    if (hadCamera) status('已關閉錄影相機。');
+  },
+  onAction: (action, _event, source) => {
+    if (active || storageUnconfirmed()) {
+      return { ok: false, message: '目前正在處理其他操作或保存未確認，無法執行手勢指令。' };
+    }
+    if (action === 'replay_loop') {
+      return startPracticeLoop(source === 'gesture' ? '已透過手勢遙控重播目前 A–B 循環。' : '已重播目前 A–B 循環。');
+    }
+    if (action === 'toggle_playback') {
+      return togglePracticePlayback(source);
+    }
+    if (action === 'cycle_rate') {
+      // 自動爬坡擁有並停用 #practice-rate；進行或暫停中不得由手勢遙控搶改速度。
+      if (rampOwnsPlayback()) {
+        return { ok: false, message: '自動爬坡練習進行中，請先停止爬坡再切換練習速度。' };
+      }
+      const next = nextSlowPracticeRate(Number($('practice-rate').value));
+      $('practice-rate').value = String(next);
+      applyPracticeSettings();
+      status(source === 'gesture' ? `已透過手勢遙控切換練習速度為 ${next}×。` : `已切換練習速度為 ${next}×。`);
+      return { ok: true };
+    }
+    return { ok: false };
+  },
+  onStateChange: ui => {
+    const toggle = $('gesture-remote-toggle');
+    const running = ui.active || ui.starting;
+    toggle.setAttribute('aria-pressed', String(running));
+    toggle.textContent = running ? '關閉手勢遙控並釋放相機' : '開啟手勢遙控';
+    const statusEl = $('gesture-remote-status');
+    // 文字相同時不重複寫入 aria-live="polite"，避免部分螢幕閱讀器反覆朗讀。
+    if (statusEl.textContent !== ui.message) statusEl.textContent = ui.message;
+    const progress = $('gesture-remote-progress');
+    progress.value = ui.machine.holdProgress;
+    progress.textContent = `${Math.round(ui.machine.holdProgress * 100)}%`;
+    const cooldown = $('gesture-remote-cooldown');
+    cooldown.textContent = ui.machine.cooldownRemainingMs > 0
+      ? `冷卻中：剩餘 ${(ui.machine.cooldownRemainingMs / 1000).toFixed(1)} 秒`
+      : ui.machine.awaitingRelease
+        ? '請先放下手，再進行下一次手勢。'
+        : ui.lastActionLabel
+          ? `最近執行：${ui.lastActionLabel}`
+          : '';
+    if (running !== lastGestureRunning) {
+      lastGestureRunning = running;
+      updateStopControl();
+    }
+  },
+});
 function clearAutoSyncUndo(resetStatus = false) {
   lastAutoSyncUndo = null;
   $('auto-sync-undo').hidden = true;
@@ -164,7 +223,7 @@ function clearAutoSyncUndo(resetStatus = false) {
 }
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
-  const stoppable = !!active || !!camera || looping || practiceStarting || isRampRunning() || !reference.paused || !self.paused || following.playing();
+  const stoppable = !!active || !!camera || gestureRemote.isActive() || looping || practiceStarting || isRampRunning() || !reference.paused || !self.paused || following.playing();
   $('stop').toggleAttribute('data-stoppable', stoppable);
   // 閒置會收起停止鍵，先交回可見控制，避免鍵盤焦點落在已隱藏的按鈕。
   if (comparisonOnly && !stoppable && document.activeElement === $('stop')) focusControl(operationTrigger || (referenceDurationMs ? reference : $('select-video')));
@@ -231,15 +290,20 @@ function syncShareControl() {
   button.hidden = !visible;
   button.disabled = comparisonOnly ? !visible : !hasOutput;
 }
-function releaseCamera() {
+// 獨立釋放錄影相機而不觸發 gestureRemote.disable()，讓開啟手勢遙控前切換鏡頭時不產生多餘狀態閃爍。
+function releaseRecordingCamera() {
   cameraWatch?.abort(); cameraWatch = null;
-  camera?.getTracks().forEach(track => { track.stop(); });
+  stopMediaStream(camera);
   camera = null;
   preview.srcObject = null;
   preview.hidden = true;
   $('preview-frame').hidden = true;
   self.hidden = false;
   $('capture').disabled = true;
+}
+function releaseCamera() {
+  releaseRecordingCamera();
+  gestureRemote.disable();
   updateStopControl();
 }
 function stop() {
@@ -529,7 +593,7 @@ async function operation(task) {
   };
   controller.signal.addEventListener('abort', onAbort, { once: true });
   operationTrigger = trigger; operationFocus = null;
-  active = controller; updateStopControl();
+  active = controller; gestureRemote.disable(); updateStopControl();
   for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'library-panel', 'contact-sheet-section'])) $(id).setAttribute('aria-busy', 'true');
   for (const id of /** @type {const} */ (['inventory-controls', 'import-controls', 'relink-controls', 'delete-controls'])) $(id).disabled = true;
   $('share-controls').disabled = true;
@@ -1754,6 +1818,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stop(
 window.addEventListener('orientationchange', stop);
 document.addEventListener('freeze', () => { stop(); audio?.suspend().catch(() => {}); stopRampCueAudio({ close: false }); });
 window.addEventListener('pagehide', e => {
+  gestureRemote.disable('離頁已停止手勢遙控並釋放相機。');
   stop();
   stopBeatGuide({ close: !e.persisted });
   stopRampCueAudio({ close: !e.persisted });
@@ -3018,6 +3083,8 @@ async function startBeatGuide(preparedCtx, preparedResume) {
   }
 }
 function stopPractice() {
+  // 停止練習時獨立遞增播放會話，與 watchPractice 內部更新的 practiceToken 分開，避免正常 resume 被誤判為取消。
+  practicePlaybackSession++;
   looping = false; practiceStarting = false; clearPracticeWatch(); practiceController?.abort(); practiceController = null; practiceSeek = null;
   const hadRamp = rampOwnsPlayback();
   stopRampInternal(false);
@@ -3048,9 +3115,13 @@ function drawPractice() {
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, c.width, c.height); ctx.save(); ctx.translate(c.width, 0); ctx.scale(-1, 1); ctx.drawImage(reference, rect.x, rect.y, rect.width, rect.height); ctx.restore();
 }
 async function rewindPractice(seconds, signal, advanceLoop = false) {
-  // tick 與 ended 可能同時抵達尾端；共用進行中的 seek，不排入第二次回捲。
-  if (practiceSeek) return practiceSeek;
-  // 取消等待不會取消原生 seek；新 owner 先等舊跳轉結束，避免重啟時重疊。
+  // 同一 owner 的 tick 與 ended 可能同時抵達尾端，直接共用進行中的 seek；
+  // 若是新的重播請求接管，須先等舊 seek 收尾再依新 signal 執行，不能直接回傳會被取消的舊 promise。
+  if (practiceSeek?.signal === signal) return practiceSeek.promise;
+  if (practiceSeek) {
+    await practiceSeek.promise.catch(() => {});
+    signal.throwIfAborted();
+  }
   const pending = (async () => {
     if (reference.seeking) await mediaAction(reference, 'seeked', () => {}, signal);
     const shouldSeek = !(Math.abs(reference.currentTime - seconds) < 0.001 && reference.readyState >= 2)
@@ -3070,8 +3141,10 @@ async function rewindPractice(seconds, signal, advanceLoop = false) {
       recallState = advanceRecallLoop(recallState);
       renderRecallMask();
     }
-  })(); practiceSeek = pending;
-  try { await pending; } finally { if (practiceSeek === pending) practiceSeek = null; }
+  })();
+  const entry = { signal, promise: pending };
+  practiceSeek = entry;
+  try { await pending; } finally { if (practiceSeek === entry) practiceSeek = null; }
 }
 async function playLoopFromA(controller, advanceLoop = false) {
   practiceStarting = true; updateStopControl();
@@ -3256,7 +3329,7 @@ async function startRamp() {
   looping = false; practiceStarting = false; clearPracticeWatch();
   cancelRampRestAudio(); rampRestClock = null; rampAdvancing = false; rampNeedsRewind = false;
   practiceController?.abort(); practiceSeek = null;
-  $('loop').textContent = '開始 A–B 循環';
+  $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍';
   const controller = new AbortController();
   practiceController = controller;
   rampState = transitionTempoRamp(nextState, { type: 'START' });
@@ -3337,7 +3410,7 @@ function resetRamp() {
   if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
   rampRestClock = null; rampAdvancing = false; rampNeedsRewind = false;
   practiceController?.abort(); practiceController = null; practiceSeek = null;
-  reference.pause(); $('loop').textContent = '開始 A–B 循環';
+  reference.pause(); $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍';
   try {
     const { input, bpm } = readRampInput();
     rampState = createTempoRampState(input, { bpm });
@@ -3484,23 +3557,87 @@ reference.addEventListener('playing', () => {
 });
 $('set-a').addEventListener('click', () => { if (!active && !selfDurationMs) $('start').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 A。'); });
 $('set-b').addEventListener('click', () => { if (!active && !selfDurationMs) $('end').value = reference.currentTime.toFixed(3); else status('錄後來源片段固定，請先重新選片再改 B。'); });
-async function toggleLoop() {
-  if (active) return;
-  if (looping) { stopPractice(); return; }
+async function startPracticeLoop(restartMessage = 'A–B 循環練習中。') {
+  if (active || storageUnconfirmed()) {
+    return { ok: false, message: '目前正在處理其他操作或保存未確認，無法重播 A–B。' };
+  }
   // 單純 A–B 循環與自動爬坡互斥，先釋放舊爬坡狀態以免互相改速。
   if (rampOwnsPlayback()) stopRampInternal(false);
+  practicePlaybackSession++;
   // 同步清掉舊回捲 Promise，避免從爬坡切回 A–B 時共用已取消的 seek 而靜默失敗。
   clearPracticeWatch(); practiceController?.abort(); practiceSeek = null;
   const controller = new AbortController(); practiceController = controller;
   recallState = resetRecallLoop(recallState);
+  // 同時更新主循環鈕與內建範例導覽列鈕，避免由不同入口觸發時兩處文字不同步。
   looping = true; $('loop').textContent = '停止 A–B 循環'; $('demo-loop').textContent = '停止 A–B 循環'; renderRecallMask();
-  try { await playLoopFromA(controller); if (controller === practiceController) status('A–B 循環練習中。'); }
-  catch (caught) {
-    if (controller !== practiceController) return;
-    const error = caught instanceof Error ? caught : new Error(String(caught)); stopPractice(); if (error.name !== 'AbortError') status(error.message);
+  try {
+    await playLoopFromA(controller);
+    if (controller === practiceController) {
+      status(restartMessage);
+      return { ok: true };
+    }
+    return { ok: false, aborted: true };
+  } catch (caught) {
+    if (controller !== practiceController) return { ok: false, aborted: true };
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    stopPractice();
+    if (error.name !== 'AbortError') {
+      status(error.message);
+      return { ok: false, message: error.message };
+    }
+    return { ok: false, aborted: true };
   }
 }
+/** @param {'gesture' | 'manual'} source */
+function togglePracticePlayback(source) {
+  if (active || storageUnconfirmed()) {
+    return { ok: false, message: '目前正在處理其他操作或保存未確認，無法切換播放。' };
+  }
+  if (!reference.paused || practiceStarting || isRampRunning()) {
+    stopPractice();
+    status(source === 'gesture' ? '已透過手勢遙控暫停播放。' : '已暫停播放。');
+    return { ok: true };
+  }
+  if (!referenceDurationMs) {
+    const message = '請先載入示範影片，再開始播放。';
+    status(message);
+    return { ok: false, message };
+  }
+  // watchPractice 會在 play 事件內呼叫 clearPracticeWatch() 遞增 practiceToken，不可拿來當取消旗標。
+  const session = ++practicePlaybackSession;
+  // 爬坡暫停續播時交由 play 事件依 rampState 決定速度，避免先被手動下拉覆寫閃跳。
+  if (!isRampPaused()) applyPracticeSettings();
+  return reference.play().then(() => {
+    // 播放啟動可能晚於停止、切背景、再次重播或 prepareAudio 失敗；狀態已換輪時不得覆蓋既有提示。
+    if (session !== practicePlaybackSession || active || storageUnconfirmed() || reference.paused) {
+      return { ok: false, aborted: true };
+    }
+    status(source === 'gesture' ? '已透過手勢遙控繼續播放。' : '已繼續播放。');
+    return { ok: true };
+  }).catch(caught => {
+    if (session !== practicePlaybackSession || active || storageUnconfirmed()) return { ok: false, aborted: true };
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    if (error.name !== 'AbortError') {
+      status(error.message);
+      return { ok: false, message: error.message };
+    }
+    return { ok: false, aborted: true };
+  });
+}
+async function toggleLoop() {
+  if (active) return;
+  if (looping) { stopPractice(); return; }
+  await startPracticeLoop('A–B 循環練習中。');
+}
 $('loop').addEventListener('click', toggleLoop);
+// 只有使用者明確點擊開啟手勢遙控才會請求相機權限，避免頁面載入或切換設定時自動開鏡頭。
+$('gesture-remote-toggle').addEventListener('click', () => {
+  if (gestureRemote.isActive()) gestureRemote.disable('已關閉手勢遙控並釋放相機。');
+  else gestureRemote.enable();
+});
+$('gesture-action-replay').addEventListener('click', () => gestureRemote.triggerManualAction('replay_loop'));
+$('gesture-action-toggle').addEventListener('click', () => gestureRemote.triggerManualAction('toggle_playback'));
+$('gesture-action-rate').addEventListener('click', () => gestureRemote.triggerManualAction('cycle_rate'));
 for (const video of [reference, self, output]) video.addEventListener('error', () => {
   if (active) return;
   stop(); status('播放中斷，這個影片內容或格式無法繼續解碼。筆記與原片保留，可重新選片。');
@@ -4085,8 +4222,8 @@ ready = (async () => {
   applyPracticeSettings(); updateControls(); syncShareControl();
   // 能力檢查獨立於筆記開啟；離線服務或 persist 失敗不能讓既有資料無法使用。
   startOffline({ offline: $('offline-status'), capacity: $('capacity-status'), persistence: $('persistence-status'), updates: $('update-status'), updateNotice: $('update-notice'), applyUpdate: $('apply-update'),
-    // 保存佇列、播放與相機也要結束；已選 File 則由提示明說重載後須重新選取。
-    canUpdate: () => !hasUnsavedWork() && !camera && reference.paused && self.paused && !looping && !practiceStarting && !rampOwnsPlayback() && !practiceSeek && !document.querySelector('[aria-busy="true"]'),
+    // 保存佇列、播放、相機（含手勢遙控前鏡頭）與自動爬坡也要結束；已選 File 則由提示明說重載後須重新選取。
+    canUpdate: () => !hasUnsavedWork() && !camera && !gestureRemote.isActive() && reference.paused && self.paused && !looping && !practiceStarting && !rampOwnsPlayback() && !practiceSeek && !document.querySelector('[aria-busy="true"]'),
     refresh: $('check-offline'), persist: $('request-persist'), checkUpdate: $('check-update') }).catch(() => { $('offline-status').textContent = '離線能力暫時無法確認；本機資料保留。'; });
 })().catch(error => { $('storage-status').textContent = `本機儲存無法開啟：${error.message} 沒有重置或刪除舊資料。`; status($('storage-status').textContent); throw error; });
 ready.catch(() => {}); report();

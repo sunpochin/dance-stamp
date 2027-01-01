@@ -351,7 +351,7 @@ test('產品操作在未知保存後退出忙碌：保留原片／VS URL，可�
   node('media-dialog').open = true; node('relink-file').value = 'synthetic candidate'
   const document = { body: {}, documentElement: {}, activeElement: null as any, createElement: () => node('new-download') }; document.activeElement = document.body
   const context: any = { ...storage, writeLibrary: storage.writeLibrary, validateBackup, structuredClone, crypto, Blob, Error, AbortController, document, reference, self,
-    $: node, status: (text: string) => { node('status').textContent = text }, releaseCamera() {}, stopPractice() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateSourceTimelines() {}, renderLibrary() {}, report() {}, focusControl() {},
+    $: node, status: (text: string) => { node('status').textContent = text }, releaseCamera() {}, gestureRemote: { disable() {} }, stopPractice() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateSourceTimelines() {}, renderLibrary() {}, report() {}, focusControl() {},
     ready: Promise.resolve(), comparisonSave: Promise.resolve(), state: structuredClone(db.record), active: null, operationFocus: null, operationTrigger: null, comparisonPlayback: null, operationMachine: createOperationMachine(), transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
     // 載入狀態也讀取待重連 ID 與範例沙盒旗標；補足真實頁面初值，保留既有未確認保存斷言。
     pendingLinkId: null, demoActive: false, shareSending: false, shareDraft: null, relinkDraft: null, camera: null, referenceDurationMs: 15000, selfDurationMs: 15000, currentVideoId: data.videos[0].id, activeTakeId: takeId, pendingTakeId: null, existingMode: true,
@@ -412,7 +412,7 @@ test('佇列等待期間轉為未確認，真正「準備下一段」控制器�
       ready: gate === 'ready' ? saving : Promise.resolve(), comparisonSave: gate === 'comparisonSave' ? saving : Promise.resolve(),
       AbortController, Error, operationTrigger: null, operationFocus: null, comparisonPlayback: null, operationMachine: createOperationMachine(), transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
       reference: { pause() {}, controls: true }, self: { pause() {}, removeAttribute() { sourceChanges++ }, load() { sourceChanges++ }, controls: true },
-      stopPractice() {}, releaseCamera() {}, status() {}, showStorageRecovery() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateControls() {}, report() {}, focusControl() {},
+      stopPractice() {}, releaseCamera() {}, gestureRemote: { disable() {} }, status() {}, showStorageRecovery() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateControls() {}, report() {}, focusControl() {},
       takeBlob: original, selfDurationMs: 15000, activeTakeId: 'synthetic take', pendingTakeId: null, urls,
       URL: { revokeObjectURL(url: string) { revoked.push(url) } }, confirm() { confirmations++; return true },
     }

@@ -184,6 +184,15 @@ export interface Elements {
   "loop": HTMLButtonElement;
   "mark": HTMLButtonElement;
   "loop-status": HTMLParagraphElement;
+  "gesture-remote-panel": HTMLElement;
+  "gesture-remote-toggle": HTMLButtonElement;
+  "gesture-remote-status": HTMLParagraphElement;
+  "gesture-remote-progress": HTMLProgressElement;
+  "gesture-remote-cooldown": HTMLParagraphElement;
+  "gesture-remote-preview": HTMLVideoElement;
+  "gesture-action-replay": HTMLButtonElement;
+  "gesture-action-toggle": HTMLButtonElement;
+  "gesture-action-rate": HTMLButtonElement;
   "ramp-panel": HTMLElement;
   "ramp-controls": HTMLFieldSetElement;
   "ramp-enabled": HTMLInputElement;
