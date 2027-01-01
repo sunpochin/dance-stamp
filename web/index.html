@@ -303,6 +303,40 @@
     <p id="contact-sheet-status" class="hint" role="status">先選好示範影片，即可產生「僅老師示範」小抄卡；載入練習影片後開放並排與疊影模式。</p>
     <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
   </section>
+  <!-- 自動爬坡加速預設收合且置於 #practice 之外，避免被精簡介面暫藏；尚未載入老師影片前由 CSS 收起。 -->
+  <section id="ramp-panel" class="ramp-panel" aria-labelledby="ramp-title">
+    <fieldset id="ramp-controls" class="ramp-controls" disabled>
+      <div class="ramp-header">
+        <h3 id="ramp-title">自動爬坡加速練習</h3>
+        <label class="check-label" for="ramp-enabled"><input id="ramp-enabled" type="checkbox">啟用自動爬坡</label>
+      </div>
+      <p id="ramp-intro" class="hint">每跳完一次 A–B 片段自動加速，輪間提供倒數喘氣緩衝；不改變原本的單純 A–B 循環與手動變速。</p>
+      <div id="ramp-config" hidden>
+        <div class="settings">
+          <label for="ramp-start">起始速度（×）<input id="ramp-start" type="number" min="0.25" max="2" step="0.05" value="0.6" aria-describedby="ramp-intro"></label>
+          <label for="ramp-target">目標速度（×）<input id="ramp-target" type="number" min="0.25" max="2" step="0.05" value="1.0" aria-describedby="ramp-intro"></label>
+          <label for="ramp-mode">爬坡方式<select id="ramp-mode"><option value="step" selected>每輪固定增量</option><option value="rounds">指定總輪數</option></select></label>
+          <label id="ramp-step-label" for="ramp-step">每輪增量（+×）<input id="ramp-step" type="number" min="0.05" max="1.5" step="0.05" value="0.1"></label>
+          <label id="ramp-rounds-label" for="ramp-rounds" hidden>總輪數<input id="ramp-rounds" type="number" min="1" max="32" step="1" value="4"></label>
+          <label for="ramp-rest-mode">輪間倒數緩衝<select id="ramp-rest-mode"><option value="seconds" selected>秒數倒數（免 BPM）</option><option value="beats">拍數倒數（預設 4 拍，依已保存 BPM）</option></select></label>
+          <label id="ramp-rest-beats-label" for="ramp-rest-beats" hidden>倒數拍數<input id="ramp-rest-beats" type="number" min="1" max="16" step="1" value="4"></label>
+          <label id="ramp-rest-seconds-label" for="ramp-rest-seconds">倒數秒數（0–10 秒）<input id="ramp-rest-seconds" type="number" min="0" max="10" step="0.5" value="3"></label>
+        </div>
+        <p id="ramp-plan" class="hint"></p>
+        <div class="ramp-progress-box">
+          <p id="ramp-status" class="ramp-status" role="status" aria-live="polite">尚未開始爬坡練習。</p>
+          <p id="ramp-countdown" class="ramp-countdown" aria-live="off" hidden></p>
+          <progress id="ramp-progress" max="1" value="0" aria-label="爬坡練習輪次進度"></progress>
+        </div>
+        <div class="actions">
+          <button type="button" id="ramp-start-btn" class="primary">開始爬坡</button>
+          <button type="button" id="ramp-pause-btn" hidden>暫停</button>
+          <button type="button" id="ramp-stop-btn" hidden>停止爬坡</button>
+          <button type="button" id="ramp-reset-btn">重設</button>
+        </div>
+      </div>
+    </fieldset>
+  </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
   <div class="beat-guide-bar" data-deferred>
     <label class="beat-guide-toggle"><input id="beat-guide" type="checkbox" switch aria-describedby="beat-guide-status">疊加微弱拍點引導</label>
@@ -345,38 +379,6 @@
     </div>
     <div class="actions"><button type="button" id="set-a">當下設為 A</button><button type="button" id="set-b">當下設為 B</button><button type="button" id="loop">開始 A–B 循環</button><button type="button" id="mark">標記當下時間</button></div>
     <p id="loop-status" class="hint">A–B 使用上方片段起訖；練習不限制影片長度，錄影最多 60 秒。</p>
-    <!-- 自動爬坡加速預設收合，避免打擾只需要單純 A–B 循環與手動變速的舞者。 -->
-    <section id="ramp-panel" class="ramp-panel" aria-labelledby="ramp-title">
-      <div class="ramp-header">
-        <h3 id="ramp-title">自動爬坡加速練習</h3>
-        <label class="check-label" for="ramp-enabled"><input id="ramp-enabled" type="checkbox">啟用自動爬坡</label>
-      </div>
-      <p id="ramp-intro" class="hint">每跳完一次 A–B 片段自動加速，輪間提供倒數喘氣緩衝；不改變原本的單純 A–B 循環與手動變速。</p>
-      <div id="ramp-config" hidden>
-        <div class="settings">
-          <label for="ramp-start">起始速度（×）<input id="ramp-start" type="number" min="0.25" max="2" step="0.05" value="0.6" aria-describedby="ramp-intro"></label>
-          <label for="ramp-target">目標速度（×）<input id="ramp-target" type="number" min="0.25" max="2" step="0.05" value="1.0" aria-describedby="ramp-intro"></label>
-          <label for="ramp-mode">爬坡方式<select id="ramp-mode"><option value="step" selected>每輪固定增量</option><option value="rounds">指定總輪數</option></select></label>
-          <label id="ramp-step-label" for="ramp-step">每輪增量（+×）<input id="ramp-step" type="number" min="0.05" max="1.5" step="0.05" value="0.1"></label>
-          <label id="ramp-rounds-label" for="ramp-rounds" hidden>總輪數<input id="ramp-rounds" type="number" min="1" max="32" step="1" value="4"></label>
-          <label for="ramp-rest-mode">輪間倒數緩衝<select id="ramp-rest-mode"><option value="seconds" selected>秒數倒數（免 BPM）</option><option value="beats">拍數倒數（預設 4 拍，依已保存 BPM）</option></select></label>
-          <label id="ramp-rest-beats-label" for="ramp-rest-beats" hidden>倒數拍數<input id="ramp-rest-beats" type="number" min="1" max="16" step="1" value="4"></label>
-          <label id="ramp-rest-seconds-label" for="ramp-rest-seconds">倒數秒數（0–10 秒）<input id="ramp-rest-seconds" type="number" min="0" max="10" step="0.5" value="3"></label>
-        </div>
-        <p id="ramp-plan" class="hint"></p>
-        <div class="ramp-progress-box">
-          <p id="ramp-status" class="ramp-status" role="status" aria-live="polite">尚未開始爬坡練習。</p>
-          <p id="ramp-countdown" class="ramp-countdown" aria-live="off" hidden></p>
-          <progress id="ramp-progress" max="1" value="0" aria-label="爬坡練習輪次進度"></progress>
-        </div>
-        <div class="actions">
-          <button type="button" id="ramp-start-btn" class="primary">開始爬坡</button>
-          <button type="button" id="ramp-pause-btn" hidden>暫停</button>
-          <button type="button" id="ramp-stop-btn" hidden>停止爬坡</button>
-          <button type="button" id="ramp-reset-btn">重設</button>
-        </div>
-      </div>
-    </section>
     <form id="marker-form" hidden><label>標記標題<input id="marker-title" maxlength="500" required></label><div class="settings"><label>起點（秒）<input id="marker-start" type="number" min="0" step="0.001" required></label><label>終點（可留空）<input id="marker-end" type="number" min="0" step="0.001"></label></div><label>所屬動作<select id="marker-move"><option value="">不連結動作</option></select></label><label>筆記<textarea id="marker-note" maxlength="20000" rows="3"></textarea></label><button type="submit">儲存標記</button><button id="cancel-marker" type="button">取消編輯</button></form>
     <ul id="markers"></ul>
     <div class="actions"><button type="button" id="copy-reference">保存示範副本到此瀏覽器</button><button type="button" id="remove-copy">移除本機示範副本</button></div>

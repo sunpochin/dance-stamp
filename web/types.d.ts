@@ -177,6 +177,7 @@ export interface Elements {
   "mark": HTMLButtonElement;
   "loop-status": HTMLParagraphElement;
   "ramp-panel": HTMLElement;
+  "ramp-controls": HTMLFieldSetElement;
   "ramp-enabled": HTMLInputElement;
   "ramp-config": HTMLDivElement;
   "ramp-start": HTMLInputElement;

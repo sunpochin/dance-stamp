@@ -84,6 +84,9 @@ test('邊界驗證拒絕非法速度、反向區間、超上限輪數與缺少 B
   expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, startRate: 0.2 })).toThrow('起始速度')
   expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, targetRate: 2.5 })).toThrow('目標速度')
   expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, startRate: 1.0, targetRate: 0.6 })).toThrow('不會自動交換')
+  // 端點捨入至三位小數後才驗證排序與最少輪數，擋下 0.601→0.600 與 0.600→0.601 單輪邊界。
+  expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, startRate: 0.6005001, targetRate: 0.6004999, mode: 'rounds', rounds: 3 })).toThrow('不會自動交換')
+  expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, startRate: 0.6004999, targetRate: 0.6005001, mode: 'rounds', rounds: 1 })).toThrow('至少須為 2 輪')
   expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, mode: 'step', step: 0 })).toThrow('增量')
   expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, mode: 'step', step: 0.001 })).toThrow('上限 32 輪')
   expect(() => validateTempoRampConfig({ ...DEFAULT_TEMPO_RAMP_CONFIG, mode: 'rounds', rounds: 1 })).toThrow('至少須為 2 輪')

@@ -65,7 +65,10 @@ export function validateTempoRampConfig(input, options = {}) {
   if (!Number.isFinite(targetRate) || targetRate < MIN_RAMP_RATE || targetRate > MAX_RAMP_RATE) {
     throw new Error(`目標速度須介於 ${MIN_RAMP_RATE}× 到 ${MAX_RAMP_RATE}× 之間。`);
   }
-  if (targetRate + RATE_EPSILON < startRate) {
+  // 先正規化至三位小數再比較順序與最少輪數，避免未捨入端點通過檢查卻產出倒序或單輪跳躍序列。
+  const normalizedStartRate = roundRate(startRate);
+  const normalizedTargetRate = roundRate(targetRate);
+  if (normalizedTargetRate < normalizedStartRate) {
     throw new Error('目標速度不可低於起始速度；不會自動交換兩者。');
   }
   if (mode !== 'step' && mode !== 'rounds') {
@@ -79,7 +82,7 @@ export function validateTempoRampConfig(input, options = {}) {
     if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_RAMP_ROUNDS) {
       throw new Error(`總輪數須為 1–${MAX_RAMP_ROUNDS} 的整數。`);
     }
-    if (targetRate - startRate > RATE_EPSILON && rounds < 2) {
+    if (normalizedTargetRate > normalizedStartRate && rounds < 2) {
       throw new Error('目標速度高於起始速度時，總輪數至少須為 2 輪。');
     }
   }
@@ -105,8 +108,8 @@ export function validateTempoRampConfig(input, options = {}) {
 
   /** @type {import('./types').TempoRampConfig} */
   const config = {
-    startRate: roundRate(startRate),
-    targetRate: roundRate(targetRate),
+    startRate: normalizedStartRate,
+    targetRate: normalizedTargetRate,
     mode,
     step: roundRate(step),
     rounds: Math.round(rounds),
