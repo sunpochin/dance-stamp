@@ -16,3 +16,4 @@ export { Output } from '../node_modules/mediabunny/dist/modules/src/output.js';
 export { Mp4OutputFormat } from '../node_modules/mediabunny/dist/modules/src/output-format.js';
 export { BufferTarget, AppendOnlyStreamTarget } from '../node_modules/mediabunny/dist/modules/src/target.js';
 export { Quality, canEncodeVideo, canEncodeAudio } from '../node_modules/mediabunny/dist/modules/src/encode.js';
+export { Conversion, ConversionCanceledError } from '../node_modules/mediabunny/dist/modules/src/conversion.js';

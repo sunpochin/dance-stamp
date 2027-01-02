@@ -1,6 +1,8 @@
 /* 檔案用途：選定練習的不可覆寫雲端快照與 ID 映射。所在層：Web 純資料／傳輸。主要關聯：library.js、google-drive.js、DATA_FORMAT.md。 */
-import { validateBackup, parseBackup, tables } from './library.js';
+import { validateBackup, parseBackup, rejectDangerous, tables } from './library.js';
 import { chunkHashes, driveId, cloudChunkSize, cloudMediaLimit } from './google-drive.js';
+const snapshotUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const videoMime = /^video\/[a-z0-9.+-]+(?:;\s*.*)?$/i;
 const relations = { videos: {}, assets: { videoId: 'videos' }, markers: { videoId: 'videos', moveId: 'moves' }, takes: { referenceVideoId: 'videos', cameraAssetId: 'assets' }, recipes: { takeId: 'takes' }, exports: { recipeId: 'recipes', assetId: 'assets' }, moves: {}, preparations: { videoId: 'videos' } };
 function rewrite(data, mapping, reverse = false) {
   const maps = Object.fromEntries(tables.map(t => [t, new Map(Object.entries(mapping[t] || {}).map(([a, b]) => reverse ? [b, a] : [a, b]))]));
@@ -29,8 +31,11 @@ export function selectedPractice(library, videoId, takeId, notes, binding) {
 }
 export function validateSnapshot(text) {
   if (typeof text !== 'string' || new Blob([text]).size > 10 * 1024 * 1024) throw new Error('雲端快照超過 10 MiB。');
-  const input = JSON.parse(text);
-  if (input?.format !== 'dance-stamp-cloud' || input.version !== 1 || input.provider !== 'google-drive' || !/^[a-f0-9-]{36}$/.test(input.dataset) || !/^[a-f0-9-]{36}$/.test(input.snapshot) || input.parent !== null && !/^[a-f0-9-]{36}$/.test(input.parent) || input.parent === input.snapshot) throw new Error('雲端快照版本或識別無效。');
+  let input;
+  try { input = JSON.parse(text); } catch { throw new Error('雲端快照不是有效 JSON。'); }
+  // 外層封套也須攔截原型污染鍵與深層巢狀解析炸彈，不因僅驗證內層 data 而放寬邊界。
+  rejectDangerous(input);
+  if (input?.format !== 'dance-stamp-cloud' || input.version !== 1 || input.provider !== 'google-drive' || !snapshotUuid.test(input.dataset) || !snapshotUuid.test(input.snapshot) || input.parent !== null && !snapshotUuid.test(input.parent) || input.parent === input.snapshot) throw new Error('雲端快照版本或識別無效。');
   const data = parseBackup(JSON.stringify(input.data));
   if (data.kind !== 'backup' || data.videos.length !== 1 || data.takes.length !== 1 || data.takes[0].state !== 'ready' || !Array.isArray(input.media) || input.media.length !== data.assets.length) throw new Error('快照必須是一份完整的選定練習。');
   const subset = selectedPractice(data, data.videos[0].id, data.takes[0].id, true);
@@ -40,7 +45,7 @@ export function validateSnapshot(text) {
     const asset = data.assets.find(a => a.id === item.assetId);
     if (!asset || seen.has(item.assetId) || asset.kind !== item.role || asset.byteLength !== item.byteLength || asset.mimeType !== item.mimeType) throw new Error('快照媒體關聯不符。');
     seen.add(item.assetId);
-    if (item.fileId !== null && (!Array.isArray(item.hashes) || item.hashes.length !== Math.ceil(item.byteLength / cloudChunkSize) || item.hashes.some(h => typeof h !== 'string' || !/^[a-f0-9]{64}$/.test(h)) || item.byteLength < 1 || item.byteLength > cloudMediaLimit) || item.fileId === null && item.hashes !== null) throw new Error('快照媒體校驗資訊無效。');
+    if (item.fileId !== null && (!videoMime.test(item.mimeType) || !Array.isArray(item.hashes) || item.hashes.length !== Math.ceil(item.byteLength / cloudChunkSize) || item.hashes.some(h => typeof h !== 'string' || !/^[a-f0-9]{64}$/.test(h)) || item.byteLength < 1 || item.byteLength > cloudMediaLimit) || item.fileId === null && item.hashes !== null) throw new Error('快照媒體校驗資訊無效。');
     media.push({ assetId: asset.id, role: asset.kind, byteLength: asset.byteLength, mimeType: asset.mimeType, fileId: item.fileId === null ? null : driveId(item.fileId), hashes: item.hashes });
   }
   const remoteIds = media.filter(m => m.fileId !== null).map(m => m.fileId);

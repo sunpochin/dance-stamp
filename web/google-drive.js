@@ -46,6 +46,8 @@ export class GoogleDrive {
     this.#session = session;
     try {
       const response = await this.request('about?fields=user(permissionId,displayName,emailAddress)', {}, signal);
+      // request() 會保留 308/404/409 供上傳流程判斷；授權端點必須明確拒絕非 2xx 回應，避免漏出 JSON SyntaxError。
+      if (!response.ok) throw new Error('無法確認雲端帳號，未啟用傳輸。');
       const { user } = await response.json(); this.assert(session);
       if (!user?.permissionId) throw new Error('無法確認雲端帳號，未啟用傳輸。');
       session.account = { id: driveId(user.permissionId), name: String(user.emailAddress || user.displayName || 'Google Drive') };
@@ -61,8 +63,8 @@ export class GoogleDrive {
   checkAccount(account) { if (this.binding() !== account) throw new Error('帳號已切換，舊帳號的工作已暫停。'); }
   async request(path, init = {}, signal) {
     const session = this.assert(), url = new URL(path, api), fetcher = this.fetcher;
-    // 絕不把 Bearer token 送到回應提供的任意網址；session URL 也只在記憶體使用。
-    if (url.origin !== 'https://www.googleapis.com' || !/^\/(?:upload\/)?drive\/v3\//.test(url.pathname)) throw new Error('拒絕不明雲端端點。');
+    // 絕不把 Bearer token 送到回應提供的任意網址或含內嵌 userinfo 的 URL；session URL 也只在記憶體使用。
+    if (url.origin !== 'https://www.googleapis.com' || url.username || url.password || !/^\/(?:upload\/)?drive\/v3\//.test(url.pathname)) throw new Error('拒絕不明雲端端點。');
     signal?.throwIfAborted();
     let response;
     try {
@@ -164,6 +166,10 @@ export class GoogleDrive {
     if (!response.ok) throw new Error('傳輸狀態待確認，請重試同一工作。');
     const location = response.headers.get('Location');
     if (!location) throw new Error('沒有取得可恢復傳輸位置。');
+    let uploadUrl;
+    try { uploadUrl = new URL(location); } catch { throw new Error('拒絕不明雲端端點。'); }
+    // resumable upload 的 session URL 僅限 /upload/drive/v3/，不讓異常回應將影片區塊送往其他 API 端點。
+    if (uploadUrl.origin !== 'https://www.googleapis.com' || uploadUrl.username || uploadUrl.password || !uploadUrl.pathname.startsWith('/upload/drive/v3/')) throw new Error('拒絕不明雲端端點。');
     let offset = 0, failures = 0;
     while (offset < blob.size) {
       this.checkAccount(job.account); signal?.throwIfAborted();
