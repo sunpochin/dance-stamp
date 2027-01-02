@@ -233,6 +233,42 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   }
 
   expect(auditExternalUrls('main.js', 'fetch("HTTPS://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const svg = `<svg xmlns="http://www.w3.org/2000/svg"></svg>`;', ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('main.js', 'const svg = \'<svg xmlns="http://www.w3.org/2000/svg"></svg>\';', ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('main.js', 'const svg = "<svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>";', ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('main.js', 'doc.createElementNS("http://www.w3.org/2000/svg", "svg");', ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('main.js', "doc.createElementNS('http://www.w3.org/2000/svg', 'svg');", ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('main.js', "doc.createElementNS(\n  /* comment */ 'http://www.w3.org/2000/svg' /* tag */,\n  'svg'\n);", ["'self'"]).errors).toEqual([])
+  // 三種預刪字元導致的外部 URL 稽核繞過皆須攔截（引號失同步、刪換行延長註解、註解橋接偽造 createElementNS）。
+  const quoteDesyncErrors = auditExternalUrls(
+    'main.js',
+    String.raw`const a = 'xmlns="http://www.w3.org/2000/svg'; fetch('\x68\x74\x74\x70\x73://evil.example/x"');`,
+    ["'self'"],
+  ).errors
+  expect(quoteDesyncErrors.some(err => err.includes('http://www.w3.org/2000/svg'))).toBe(true)
+  expect(quoteDesyncErrors.some(err => err.includes('evil.example'))).toBe(true)
+  const newlineCommentErrors = auditExternalUrls(
+    'main.js',
+    '// .createElementNS(\n"http://www.w3.org/2000/svg"; fetch("\\x68\\x74\\x74\\x70\\x73://evil.example/x");',
+    ["'self'"],
+  ).errors
+  expect(newlineCommentErrors.some(err => err.includes('http://www.w3.org/2000/svg'))).toBe(true)
+  expect(newlineCommentErrors.some(err => err.includes('evil.example'))).toBe(true)
+  const commentBridgeErrors = auditExternalUrls(
+    'main.js',
+    'fetch( // .createElementNS(\n  "http://www.w3.org/2000/svg"\n);',
+    ["'self'"],
+  ).errors
+  expect(commentBridgeErrors.some(err => err.includes('http://www.w3.org/2000/svg'))).toBe(true)
+  expect(auditExternalUrls('main.js', "doc.createElementNS('http://www.w3.org/2000/svg');", ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', String.raw`const bad = 'xmlns=\\"http://www.w3.org/2000/svg\\"';`, ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const bad = \'xmlns="http://www.w3.org/2000/svg\\\'\';', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'fetch("http://www.w3.org/2000/svg")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const u = "http://www.w3.org/2000/svg"; fetch(u);', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'new WebSocket("http://www.w3.org/2000/svg")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'location.href = "http://www.w3.org/2000/svg"', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'import("http://www.w3.org/2000/svg")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const other = "http://www.w3.org/1999/xhtml";', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('main.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-wasm.js', 'new WebSocket("ws://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   expect(auditExternalUrls('mediabunny.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)

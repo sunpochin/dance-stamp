@@ -216,3 +216,9 @@ UI 只有交易成功才套用；錯誤、取消及另一分頁 revision 衝突�
 v2 的 `exports[].presentation` 是可選欄位；缺少時沿用左右並排。疊影值為 `{ layout: "overlay", opacity, reference: { scale, x, y }, self: { scale, x, y } }`。可見度是有限數 0–1，縮放 0.25–4，X／Y 是畫框寬／高的比例 −2–2；鏡像仍取該成品的 recipe revision。驗證器逐欄重建物件，非法值整份拒絕；不接受路徑、HTML 或執行內容。完整備份與明確選定的成品分享都保留這些數字；不含影像。舊版讀取器會略過不認識的外觀欄位，不能用舊版還原宣稱保留疊影描述，需另存完成影片。
 
 沒有改 IndexedDB schema 或重寫舊輸出。外觀是成品快照；重新開啟比較不會自動復原滑桿。成品重連／下載仍取真正媒體 bytes，不因欄位而轉碼。
+
+## 離線「練舞小卡 QR Code」輕量格式（#350）
+
+白話說，這張小卡就像寫給舞伴的小紙條，只寫舞名、BPM、第 1 拍和幾句關鍵拍點，塞得進一張手機拍得到的 QR Code 裡；它自己有獨立的小格式編號，完全不會去改原本完整備份的儲存格式（`schemaVersion` 依然維持 `2`），收到小卡後再安全轉成新筆記，連上舞伴自己的影片就能開跳。
+
+技術規範：離線練舞小卡採獨立封套 `format: "dance-stamp-qr-card"`、`schemaVersion: 1`（故意不更動完整備份 `Library.schemaVersion: 2`），嚴格白名單僅允許 `title`、選填成對 `bpm`／`firstBeatMs`／`countInBeats` 與 `markers`（`startMs`、`endMs`、`title`、`note`），並以 UTF-8 `1,800` bytes 為明確拒絕上限。匯入時經 `qrCardToShareLibrary` 透過 SHA-256 UUIDv8 轉為標準 `kind: "share"`、`schemaVersion: 2` 封套交由 `planBackupImport` 重建本機 ID 與冪等檢查；在尚未連結影片前，暫以 `max(1000, maxMarkerMs, firstBeatMs + 1000)` 作為最小片長，待首次確認連結較長示範影片時同步更新為實際片長。詳見 `TECHNICAL.md` 與 `web/qr-note-card.js`。
