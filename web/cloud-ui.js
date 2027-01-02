@@ -42,7 +42,7 @@ export function createCloudUI(hooks) {
   $('open-cloud').addEventListener('click', () => {
     if (hooks.busy()) return;
     $('cloud-origin').value = location.origin;
-    try { const saved = JSON.parse(localStorage.getItem(configKey) || 'null'); if (saved?.origin === location.origin) $('cloud-client').value = saved.clientId; } catch { /* 設定不可用不影響本機資料。 */ }
+    try { const saved = JSON.parse(localStorage.getItem(configKey) || 'null'); if (saved?.origin === location.origin && typeof saved.clientId === 'string') $('cloud-client').value = saved.clientId; } catch { /* 設定不可用不影響本機資料。 */ }
     $('cloud-dialog').showModal(); update(); $('cloud-close').focus();
   });
   function close() { authController?.abort(); authController = undefined; hooks.cancel?.(); practiceUI.pause(); shareUI.pause(); $('cloud-dialog').close(); $('open-cloud').focus(); }
@@ -89,7 +89,7 @@ export function createCloudUI(hooks) {
     const rows = await drive.list(`trashed = false and '${selected}' in parents and appProperties has { key='dsKind' and value='probe-v1' }`, signal);
     if (!rows.length) throw new Error('這個資料夾尚未有合成測試檔。');
     for (const row of rows) {
-      if (!/^[a-f0-9-]{36}$/.test(row.appProperties?.dsOperation)) throw new Error('合成檔識別無效。');
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(row.appProperties?.dsOperation)) throw new Error('合成檔識別無效。');
       const expected = new Blob([`Dance Stamp synthetic transfer v1\n${row.appProperties.dsOperation}\n`]);
       if (Number(row.size) !== expected.size) throw new Error('合成檔大小不符。');
       await drive.download(row.id, expected.size, await chunkHashes(expected, signal), signal);
