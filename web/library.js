@@ -25,12 +25,30 @@ export function matchesRoleAndAngle(video, filters = {}) {
   if (angleFilter && !foldText(video.angleLabel).includes(foldText(angleFilter))) return false;
   return true;
 }
-const courseDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toISOString().slice(0, 10) === value;
-function rejectDangerous(value) {
-  if (!value || typeof value !== 'object') return;
-  for (const key of Object.keys(value)) {
-    check(!['__proto__', 'constructor', 'prototype'].includes(key));
-    rejectDangerous(value[key]);
+const courseDate = value => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value);
+  // 9999-99-99 會產生 Invalid Date；先檢查時間戳有效再呼叫 toISOString，避免漏出未捕捉 RangeError。
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+const MAX_JSON_DEPTH = 32;
+const MAX_JSON_NODES = 500_000;
+export function rejectDangerous(value) {
+  // 改以顯式堆疊巡覽並於入堆疊前即限制深度與節點數，避免深層巢狀炸彈或寬陣列（如百萬空物件）在出堆疊前耗盡記憶體。
+  const stack = [{ node: value, depth: 0 }];
+  let queued = value && typeof value === 'object' ? 1 : 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current?.node || typeof current.node !== 'object') continue;
+    check(current.depth <= MAX_JSON_DEPTH);
+    for (const key of Object.keys(current.node)) {
+      check(!['__proto__', 'constructor', 'prototype'].includes(key));
+      const child = current.node[key];
+      if (child && typeof child === 'object') {
+        check(current.depth + 1 <= MAX_JSON_DEPTH && ++queued <= MAX_JSON_NODES);
+        stack.push({ node: child, depth: current.depth + 1 });
+      }
+    }
   }
 }
 /** @returns {import('./types').OverlayPresentation | undefined} */
