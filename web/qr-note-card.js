@@ -8,6 +8,8 @@ export const MAX_QR_TITLE_LENGTH = 120;
 export const MAX_QR_MARKER_TITLE_LENGTH = 80;
 export const MAX_QR_MARKER_NOTE_LENGTH = 300;
 export const MAX_QR_MARKERS = 40;
+// 限制時間戳在 24 小時內，避免 qrCardToShareLibrary 計算 firstBeatMs + 1000 時發生整數溢位。
+export const MAX_QR_TIME_MS = 24 * 60 * 60 * 1000;
 
 const ROOT_ALLOWED_KEYS = new Set(['format', 'schemaVersion', 'title', 'bpm', 'firstBeatMs', 'countInBeats', 'markers']);
 const MARKER_ALLOWED_KEYS = new Set(['startMs', 'endMs', 'title', 'note']);
@@ -138,12 +140,12 @@ function normalizeCardPayload(raw, options) {
     if (typeof raw.bpm !== 'number' || !Number.isFinite(raw.bpm) || raw.bpm < 20 || raw.bpm > 300) {
       throw new Error('BPM 須為 20–300 的有效數字。');
     }
-    if (typeof raw.firstBeatMs !== 'number' || !Number.isSafeInteger(raw.firstBeatMs) || raw.firstBeatMs < 0) {
-      throw new Error('第一拍位置須為非負整數毫秒。');
+    if (typeof raw.firstBeatMs !== 'number' || !Number.isSafeInteger(raw.firstBeatMs) || raw.firstBeatMs < 0 || raw.firstBeatMs > MAX_QR_TIME_MS) {
+      throw new Error('第一拍位置須為 0 到 24 小時內的整數毫秒。');
     }
-    // 四捨五入至小數點後兩位，保留實務 BPM 精度同時避免浮點尾數浪費 QR 容量。
+    // 四捨五入至小數點後兩位，保留實務 BPM 精度同時避免浮點尾數浪費 QR 容量；將 -0 正規化為 0。
     bpm = Math.round(raw.bpm * 100) / 100;
-    firstBeatMs = raw.firstBeatMs;
+    firstBeatMs = raw.firstBeatMs === 0 ? 0 : raw.firstBeatMs;
     if (raw.countInBeats !== undefined) {
       if (raw.countInBeats !== 0 && raw.countInBeats !== 4 && raw.countInBeats !== 8) {
         throw new Error('倒數拍數只允許 0、4 或 8 拍。');
@@ -170,21 +172,22 @@ function normalizeCardPayload(raw, options) {
         }
       }
     }
-    if (typeof item.startMs !== 'number' || !Number.isSafeInteger(item.startMs) || item.startMs < 0) {
-      throw new Error('標記起點須為非負整數毫秒。');
+    if (typeof item.startMs !== 'number' || !Number.isSafeInteger(item.startMs) || item.startMs < 0 || item.startMs > MAX_QR_TIME_MS) {
+      throw new Error('標記起點須為 0 到 24 小時內的整數毫秒。');
     }
+    const startMs = item.startMs === 0 ? 0 : item.startMs;
     /** @type {number | undefined} */
     let endMs;
     if (item.endMs !== undefined) {
-      if (typeof item.endMs !== 'number' || !Number.isSafeInteger(item.endMs) || item.endMs <= item.startMs) {
-        throw new Error('標記終點須為大於起點的整數毫秒。');
+      if (typeof item.endMs !== 'number' || !Number.isSafeInteger(item.endMs) || item.endMs <= startMs || item.endMs > MAX_QR_TIME_MS) {
+        throw new Error('標記終點須為大於起點且不超過 24 小時的整數毫秒。');
       }
-      endMs = item.endMs;
+      endMs = item.endMs === 0 ? 0 : item.endMs;
     }
     const markerTitle = normalizeRequiredText(item.title, MAX_QR_MARKER_TITLE_LENGTH, '標記標題');
     const note = normalizeNoteText(item.note);
     return {
-      startMs: item.startMs,
+      startMs,
       ...(endMs === undefined ? {} : { endMs }),
       title: markerTitle,
       ...(note ? { note } : {}),
@@ -757,8 +760,31 @@ function buildSvgPathData(modules, size, quietZone) {
 }
 
 /** @param {string} value @returns {string} */
+function stripIllegalXmlChars(value) {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        // 合法 UTF-16 代理對（例如表情符號）須成對保留，僅剔除孤立代理碼元。
+        out += value[i] + value[i + 1];
+        i++;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f || code === 0xfffe || code === 0xffff) {
+      continue;
+    }
+    out += value[i];
+  }
+  return out;
+}
+
+/** @param {string} value @returns {string} */
 function escapeXmlAttr(value) {
-  return value
+  return stripIllegalXmlChars(value)
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')

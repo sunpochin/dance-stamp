@@ -2,10 +2,12 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import {
   MAX_QR_CARD_BYTES,
   MAX_QR_MARKERS,
   MAX_QR_MARKER_NOTE_LENGTH,
+  MAX_QR_TIME_MS,
   QR_CARD_FORMAT,
   QR_CARD_SCHEMA_VERSION,
   buildQrNoteCardSvg,
@@ -662,6 +664,8 @@ describe('不更動備份 schemaVersion、匯入冪等性與靜態合約', () =>
     expect(mainSource).toContain('!hadReferenceAsset')
     expect(mainSource).toContain('targetVideo.durationMs = referenceDurationMs')
     expect(mainSource).toContain("$('qr-card-stop').addEventListener('click'")
+    expect(mainSource).toContain('可隨時從影片筆記庫開啟')
+    expect(mainSource).not.toContain('從上方影片庫開啟')
 
     const html = readFileSync(resolve(root, 'web/index.html'), 'utf8')
     expect(html).toContain('id="open-qr-card"')
@@ -673,5 +677,173 @@ describe('不更動備份 schemaVersion、匯入冪等性與靜態合約', () =>
     expect(compareMatch?.[0] ?? '').not.toContain('qr-card-dialog')
     const openBtnLine = html.split('\n').find(line => line.includes('id="open-qr-card"')) ?? ''
     expect(openBtnLine).not.toContain('data-deferred')
+  })
+
+  test('時間戳上限 MAX_QR_TIME_MS 擋下整數溢位、正規化 -0，且 escapeXmlAttr 剔除非法 XML 1.0 字元', () => {
+    expect(MAX_QR_TIME_MS).toBe(24 * 60 * 60 * 1000)
+    const boundary = encodeQrNoteCard({
+      title: '上限邊界',
+      bpm: 120,
+      firstBeatMs: MAX_QR_TIME_MS,
+      markers: [{ startMs: MAX_QR_TIME_MS - 1, endMs: MAX_QR_TIME_MS, title: '終點' }],
+    })
+    const decoded = decodeQrNoteCard(boundary.json)
+    expect(qrCardToShareLibrary(decoded).videos[0].durationMs).toBe(MAX_QR_TIME_MS + 1000)
+
+    const negZero = encodeQrNoteCard({
+      title: '負零正規化',
+      bpm: 120,
+      firstBeatMs: -0,
+      markers: [{ startMs: -0, endMs: 500, title: '起點' }],
+    })
+    expect(Object.is(negZero.payload.firstBeatMs, 0)).toBe(true)
+    expect(Object.is(negZero.payload.markers[0].startMs, 0)).toBe(true)
+
+    expect(() => encodeQrNoteCard({ title: '溢位', bpm: 120, firstBeatMs: MAX_QR_TIME_MS + 1, markers: [] })).toThrow()
+    expect(() => encodeQrNoteCard({ title: '溢位', markers: [{ startMs: MAX_QR_TIME_MS + 1, title: '超限' }] })).toThrow()
+    expect(() => encodeQrNoteCard({ title: '溢位', markers: [{ startMs: 0, endMs: MAX_QR_TIME_MS + 1, title: '超限' }] })).toThrow()
+    expect(() => decodeQrNoteCard(JSON.stringify({
+      format: QR_CARD_FORMAT,
+      schemaVersion: QR_CARD_SCHEMA_VERSION,
+      title: '溢位',
+      bpm: 120,
+      firstBeatMs: Number.MAX_SAFE_INTEGER,
+      markers: [],
+    }))).toThrow()
+
+    // 將孤立高／低代理碼元以一般字元隔開，避免相鄰組合成合法代理對 U+10000；另確認合法表情符號代理對完整保留。
+    const rendered = renderQrCodeSvg(boundary.json, {
+      label: `A\u0000\u0008\u000B\u000C\u001F\u007F\uFFFE\uFFFF\uD800X\uDC00\t\n\r💃<&">B`,
+    })
+    expect(rendered.svg).toContain('aria-label="AX\t\n\r💃&lt;&amp;&quot;&gt;B"')
+    for (const forbidden of ['\u0000', '\u0008', '\u000B', '\u000C', '\u001F', '\u007F', '\uFFFE', '\uFFFF', '\uD800', '\uDC00']) {
+      expect(rendered.svg).not.toContain(forbidden)
+    }
+  })
+
+  test('執行 main.js 關鍵邏輯：2007ms IEEE 754 邊界、hasSessionOrDraft 防護與複製降級／非同步失效檢查', async () => {
+    const root = resolve(import.meta.dir, '../..')
+    const mainSource = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+
+    // 3. 驗證 #confirm-link 展開 #end 條件在 2007ms 不受 2.007 * 1000 浮點誤差影響。
+    const confirmExpandMatch = mainSource.match(/if \(!hadReferenceAsset && previousVideoDurationMs > 0[\s\S]*?;\s*\}/)
+    expect(confirmExpandMatch).not.toBeNull()
+    expect(2.007 * 1000 > 2007).toBe(true)
+    const endEl = { value: '2.007' }
+    runInNewContext(confirmExpandMatch![0], {
+      hadReferenceAsset: false,
+      previousVideoDurationMs: 2007,
+      referenceDurationMs: 5000,
+      $: (id: string) => (id === 'end' ? endEl : { value: '' }),
+      state: { data: { takes: [] } },
+      linkedId: 'v-1',
+    })
+    expect(endEl.value).toBe('5')
+
+    // 4. 驗證 hasSessionOrDraft 涵蓋 pendingLinkId、pendingTakeId 與 gestureRemote.isActive()。
+    const draftExprMatch = mainSource.match(/const hasSessionOrDraft = ([\s\S]*?);\n\s*closeQrCardDialog/)
+    expect(draftExprMatch).not.toBeNull()
+    const evalDraft = (overrides: Record<string, unknown>) =>
+      runInNewContext(`(${draftExprMatch![1]})`, {
+        currentReferenceFile: null,
+        takeBlob: null,
+        camera: null,
+        pendingLinkId: null,
+        importedVideoId: 'imported-1',
+        pendingTakeId: null,
+        gestureRemote: undefined,
+        beatDirty: false,
+        moveDirty: false,
+        metadataDirty: false,
+        $: () => ({ hidden: true }),
+        ...overrides,
+      })
+    expect(evalDraft({})).toBe(false)
+    expect(evalDraft({ pendingLinkId: 'other-video' })).toBe(true)
+    expect(evalDraft({ pendingLinkId: 'imported-1' })).toBe(false)
+    expect(evalDraft({ pendingTakeId: 'take-1' })).toBe(true)
+    expect(evalDraft({ gestureRemote: { isActive: () => true } })).toBe(true)
+    expect(evalDraft({ gestureRemote: { isActive: () => false } })).toBe(false)
+
+    // 5. 驗證 #qr-card-copy-payload 傳入 previewElement: null、處理選取失敗與 await 後對話框狀態變動。
+    const copyHandlerMatch = mainSource.match(/\$\('qr-card-copy-payload'\)\.addEventListener\('click', (async \(\) => \{[\s\S]*?\n\})\);/)
+    expect(copyHandlerMatch).not.toBeNull()
+    const runCopyCase = async (opts: {
+      selected: boolean
+      onCopyStart?: (ctx: { qrCardLastJson: string; dialogOpen: boolean }) => void
+      writeError?: boolean
+    }) => {
+      const details = { open: false }
+      const statusEl = { textContent: '' }
+      const previewEl = { closest: () => details }
+      const capturedPreviewArgs: unknown[] = []
+      const ctx = {
+        qrCardLastJson: '{"v":1}',
+        dialogOpen: true,
+        navigator: {
+          clipboard: {
+            writeText: async () => {
+              opts.onCopyStart?.(ctx)
+              if (opts.writeError) throw new Error('denied')
+            },
+          },
+        },
+        $: (id: string) => {
+          if (id === 'qr-card-payload-preview') return previewEl
+          if (id === 'qr-card-dialog') return { open: ctx.dialogOpen }
+          if (id === 'qr-card-status') return statusEl
+          throw new Error(`unexpected id: ${id}`)
+        },
+        copyFeedbackText: async (args: { previewElement: unknown; clipboard: { writeText: () => Promise<void> } }) => {
+          capturedPreviewArgs.push(args.previewElement)
+          try {
+            await args.clipboard.writeText()
+            return { copied: true, fallbackSelected: false, reason: 'clipboard' }
+          } catch {
+            return { copied: false, fallbackSelected: false, reason: 'clipboard-denied' }
+          }
+        },
+        selectCalls: 0,
+        selectFeedbackPreview: () => {
+          ctx.selectCalls += 1
+          return opts.selected
+        },
+      }
+      const handler = runInNewContext(`(${copyHandlerMatch![1]})`, ctx)
+      await handler()
+      return { details, statusEl, capturedPreviewArgs, selectCalls: ctx.selectCalls }
+    }
+
+    const failedSelect = await runCopyCase({ selected: false, writeError: true })
+    expect(failedSelect.capturedPreviewArgs).toEqual([null])
+    expect(failedSelect.details.open).toBe(true)
+    expect(failedSelect.selectCalls).toBe(1)
+    expect(failedSelect.statusEl.textContent).toContain('無法自動寫入剪貼簿或選取文字')
+
+    const okSelect = await runCopyCase({ selected: true, writeError: true })
+    expect(okSelect.details.open).toBe(true)
+    expect(okSelect.statusEl.textContent).toContain('已展開並選取小卡純文字')
+
+    const closedDuringAwait = await runCopyCase({
+      selected: true,
+      writeError: true,
+      onCopyStart: ctx => {
+        ctx.dialogOpen = false
+      },
+    })
+    expect(closedDuringAwait.details.open).toBe(false)
+    expect(closedDuringAwait.selectCalls).toBe(0)
+    expect(closedDuringAwait.statusEl.textContent).toBe('')
+
+    const changedDuringAwait = await runCopyCase({
+      selected: true,
+      writeError: true,
+      onCopyStart: ctx => {
+        ctx.qrCardLastJson = '{"v":2}'
+      },
+    })
+    expect(changedDuringAwait.details.open).toBe(false)
+    expect(changedDuringAwait.selectCalls).toBe(0)
+    expect(changedDuringAwait.statusEl.textContent).toBe('')
   })
 })

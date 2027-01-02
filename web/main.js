@@ -2493,7 +2493,8 @@ $('confirm-link').addEventListener('click', () => operation(async signal => {
   const linkedAsset = state.data.assets.find(a => a.videoId === currentVideoId && a.kind === 'reference');
   if (!linkedAsset) throw new Error('找不到示範媒體記錄，請重新開啟筆記。');
   sessionMedia.set(linkedAsset.id, currentReferenceFile);
-  if (!hadReferenceAsset && previousVideoDurationMs > 0 && referenceDurationMs > previousVideoDurationMs && Number($('end').value) * 1000 <= previousVideoDurationMs && !state.data.takes.some(t => t.referenceVideoId === linkedId)) {
+  // 先四捨五入至毫秒整數再比對，避免 IEEE 754 浮點誤差（如 2.007 * 1000 === 2007.0000000000002）誤判為超過原暫估片長。
+  if (!hadReferenceAsset && previousVideoDurationMs > 0 && referenceDurationMs > previousVideoDurationMs && Math.round(Number($('end').value) * 1000) <= previousVideoDurationMs && !state.data.takes.some(t => t.referenceVideoId === linkedId)) {
     $('end').value = String(referenceDurationMs / 1000);
   }
   $('video-title').value = requireCurrentVideo().title; renderLibrary();
@@ -4732,7 +4733,8 @@ $('qr-card-download-svg').addEventListener('click', () => {
 });
 
 $('qr-card-copy-payload').addEventListener('click', async () => {
-  if (!qrCardLastJson) return;
+  const targetJson = qrCardLastJson;
+  if (!targetJson) return;
   /** @type {Navigator['clipboard'] | null} */
   let clipboard = null;
   try {
@@ -4741,20 +4743,24 @@ $('qr-card-copy-payload').addEventListener('click', async () => {
     clipboard = null;
   }
   const preview = $('qr-card-payload-preview');
+  // await 前不選取隱藏折疊區內的欄位；返回後先確認對話框仍開啟且內容未切換，再展開並依據真實選取結果提示。
   const result = await copyFeedbackText({
-    text: qrCardLastJson,
+    text: targetJson,
     clipboard,
-    previewElement: preview,
+    previewElement: null,
   });
-  if (!result.copied) {
-    // 手動複製降級前必須展開折疊區，否則隱藏中的 textarea 無法被真正選取或看到。
-    const details = preview.closest('details');
-    if (details) details.open = true;
-    selectFeedbackPreview(preview, qrCardLastJson.length);
+  if (!$('qr-card-dialog').open || qrCardLastJson !== targetJson) return;
+  if (result.copied) {
+    $('qr-card-status').textContent = '已複製離線練舞小卡純文字到剪貼簿。';
+    return;
   }
-  $('qr-card-status').textContent = result.copied
-    ? '已複製離線練舞小卡純文字到剪貼簿。'
-    : '已展開並選取小卡純文字，請按 Ctrl+C / Cmd+C（或長按拷貝）手動複製。';
+  // 手動複製降級前必須展開折疊區，否則隱藏中的 textarea 無法被真正選取或看到。
+  const details = preview.closest('details');
+  if (details) details.open = true;
+  const selected = selectFeedbackPreview(preview, targetJson.length);
+  $('qr-card-status').textContent = selected
+    ? '已展開並選取小卡純文字，請按 Ctrl+C / Cmd+C（或長按拷貝）手動複製。'
+    : '無法自動寫入剪貼簿或選取文字，已展開小卡純文字，請手動全選後複製。';
 });
 
 function previewQrCardImportText(rawText) {
@@ -4851,8 +4857,19 @@ $('qr-card-import-confirm').addEventListener('click', () => operation(async sign
   const importedVideoId = plan.mapping.videos[shareLib.videos[0].id];
   const currentMeta = state.data.videos.find(value => value.id === currentVideoId);
   const metadataDirty = !!(currentMeta && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (currentMeta[field] || '')));
-  // 若目前畫面仍有已載入媒體、相機或未保存草稿，匯入後絕不自動切換覆蓋工作區，改為提示從影片庫切換。
-  const hasSessionOrDraft = !!(currentReferenceFile || takeBlob || camera || beatDirty || moveDirty || metadataDirty || !$('marker-form').hidden);
+  // 若目前畫面仍有已載入媒體、待確認連結、相機／手勢遙控或未保存草稿，匯入後絕不自動切換覆蓋工作區，改為提示從影片筆記庫切換。
+  const hasSessionOrDraft = !!(
+    currentReferenceFile ||
+    takeBlob ||
+    camera ||
+    (pendingLinkId && pendingLinkId !== importedVideoId) ||
+    pendingTakeId ||
+    gestureRemote?.isActive() ||
+    beatDirty ||
+    moveDirty ||
+    metadataDirty ||
+    !$('marker-form').hidden
+  );
   closeQrCardDialog();
   let switchedToImported = false;
   if (importedVideoId && !hasSessionOrDraft) {
@@ -4867,7 +4884,7 @@ $('qr-card-import-confirm').addEventListener('click', () => operation(async sign
     status(
       switchedToImported
         ? `已離線匯入練舞小卡「${card.title}」（含 ${detail}）。請選擇你自己的影片即可開始練習！`
-        : `已離線匯入練舞小卡「${card.title}」（含 ${detail}），目前影片與草稿已保留；可隨時從上方影片庫開啟。`,
+        : `已離線匯入練舞小卡「${card.title}」（含 ${detail}），目前影片與草稿已保留；可隨時從影片筆記庫開啟。`,
     );
   } else {
     status(

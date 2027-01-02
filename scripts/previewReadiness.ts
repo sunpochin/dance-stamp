@@ -512,7 +512,27 @@ function skipJsWsAndComments(content: string, start: number, initialAtLineStart 
   return pos
 }
 
-function extractJsStringLiterals(content: string): string[] {
+const SVG_NS_URL = 'http://www.w3.org/2000/svg'
+const SAFE_SVG_NS_SENTINEL = 'safe-svg-ns'
+// 僅在已詞法化的單一字串／樣板區塊內比對成對引號（含單次跳脫的成對引號）的 SVG xmlns 屬性。
+const SAFE_XMLNS_ATTR_RE = /xmlns\s*=\s*(?:(["'])http:\/\/www\.w3\.org\/2000\/svg\1|\\(["'])http:\/\/www\.w3\.org\/2000\/svg\\\2)/g
+
+function collectSafeXmlnsSpans(content: string, start: number, end: number, out: Array<{ start: number; end: number }>): void {
+  const slice = content.slice(start, end)
+  if (!slice.includes(SVG_NS_URL)) return
+  for (const match of slice.matchAll(SAFE_XMLNS_ATTR_RE)) {
+    const matchIndex = match.index
+    if (matchIndex > 0 && /[a-zA-Z0-9_-]/.test(slice[matchIndex - 1])) continue
+    // 開頭引號前不得殘留反斜線，避免將字面量 \\" 或 \\\" 誤認成合法 SVG xmlns 屬性定界符。
+    const openerOffset = match[2] !== undefined ? match[0].indexOf('\\') : match[0].indexOf(match[1])
+    if (matchIndex + openerOffset > 0 && slice[matchIndex + openerOffset - 1] === '\\') continue
+    const urlOffset = match[0].indexOf(SVG_NS_URL)
+    const spanStart = start + matchIndex + urlOffset
+    out.push({ start: spanStart, end: spanStart + SVG_NS_URL.length })
+  }
+}
+
+function scanJsStringLiterals(content: string, safeSvgSpans?: Array<{ start: number; end: number }>): string[] {
   // 依 JS 詞法掃描註解（含 Annex B <!-- / -->）、正規表示式（區分 .prop / ++ / if() / for await / label: / function & class 表達式 / 簡潔 async 箭頭 / 物件與類別方法），以及字串與樣板字面量。
   const literals: string[] = []
   const len = content.length
@@ -563,6 +583,10 @@ function extractJsStringLiterals(content: string): string[] {
     startTernaryDepth: number
   }
   let lastToken: LexToken = 'semiOrBlockEnd'
+  let tokenSeq = 0
+  let lastDotSeq = -1
+  let lastCreateElementNsSeq = -1
+  let lastCreateElementNsParenSeq = -1
   let canStartRegex = true
   let atLineStart = true
   let rootTernaryDepth = 0
@@ -746,6 +770,7 @@ function extractJsStringLiterals(content: string): string[] {
         continue
       }
       if (ch === '`') {
+        if (safeSvgSpans) collectSafeXmlnsSpans(content, start, pos, safeSvgSpans)
         literals.push(parts.join(''))
         canStartRegex = false
         lastToken = 'otherExprEnd'
@@ -755,6 +780,7 @@ function extractJsStringLiterals(content: string): string[] {
         return pos + 1
       }
       if (ch === '$' && content[pos + 1] === '{') {
+        if (safeSvgSpans) collectSafeXmlnsSpans(content, start, pos, safeSvgSpans)
         literals.push(parts.join(''))
         const scope = currentScopeFlags()
         openers.push({ type: 'brace', kind: 'template', ternaryDepth: 0, ...scope, isClassBody: false, inDeclBindingPattern: false, inDefaultRhs: false, inPropValue: false })
@@ -872,6 +898,8 @@ function extractJsStringLiterals(content: string): string[] {
       i = end + 2
       continue
     }
+    // 只有通過空白與註解略過後的真實 JS token 才遞增序號，避免註解偽裝 .createElementNS( 語境。
+    const thisTokenSeq = ++tokenSeq
     if (ch === '/' && canStartRegex) {
       i++
       let inClass = false
@@ -905,6 +933,9 @@ function extractJsStringLiterals(content: string): string[] {
       const depth = openers.length
       const pendingAsyncHere = pendingAsyncByDepth.get(depth)
       const quote = ch
+      const rawStart = i + 1
+      let rawEnd = len
+      let closed = false
       i++
       const parts: string[] = []
       while (i < len) {
@@ -917,13 +948,28 @@ function extractJsStringLiterals(content: string): string[] {
         }
         // ES2019 起未跳脫的 U+2028 / U+2029 為合法字串內容，僅 \n / \r 會中止未閉合引號字串。
         if (sc === quote || sc === '\n' || sc === '\r') {
-          if (sc === quote) i++
+          rawEnd = i
+          if (sc === quote) {
+            closed = true
+            i++
+          }
           break
         }
         parts.push(sc)
         i++
       }
       literals.push(parts.join(''))
+      if (safeSvgSpans && closed) {
+        if (
+          lastCreateElementNsParenSeq === thisTokenSeq - 1 &&
+          content.slice(rawStart, rawEnd) === SVG_NS_URL &&
+          content[skipJsWsAndComments(content, i)] === ','
+        ) {
+          safeSvgSpans.push({ start: rawStart, end: rawEnd })
+        } else {
+          collectSafeXmlnsSpans(content, rawStart, rawEnd, safeSvgSpans)
+        }
+      }
       const wasMethodSepBeforeString =
         lastToken === 'semiOrBlockEnd' ||
         justSawComma ||
@@ -959,6 +1005,7 @@ function extractJsStringLiterals(content: string): string[] {
       continue
     }
     if (ch === '(') {
+      if (lastCreateElementNsSeq === thisTokenSeq - 1) lastCreateElementNsParenSeq = thisTokenSeq
       const depth = openers.length
       const pendingAsyncHere = pendingAsyncByDepth.get(depth)
       const afterAsync = Boolean(pendingAsyncHere)
@@ -1266,6 +1313,7 @@ function extractJsStringLiterals(content: string): string[] {
       } else {
         canStartRegex = false
         lastToken = 'dot'
+        lastDotSeq = thisTokenSeq
         i++
       }
       resetPendingStatementFlags()
@@ -1326,6 +1374,9 @@ function extractJsStringLiterals(content: string): string[] {
     }
     const ident = readJsIdentifier(content, i)
     if (ident) {
+      if (lastDotSeq === thisTokenSeq - 1 && ident.word === 'createElementNS') {
+        lastCreateElementNsSeq = thisTokenSeq
+      }
       i = ident.nextIndex
       const word = ident.word
       const depth = openers.length
@@ -1770,6 +1821,26 @@ function extractJsStringLiterals(content: string): string[] {
     i++
   }
   return literals
+}
+
+function extractJsStringLiterals(content: string): string[] {
+  return scanJsStringLiterals(content)
+}
+
+function neutralizeSafeSvgNamespaces(content: string): string {
+  if (!content.includes(SVG_NS_URL)) return content
+  const safeSvgSpans: Array<{ start: number; end: number }> = []
+  scanJsStringLiterals(content, safeSvgSpans)
+  if (safeSvgSpans.length === 0) return content
+  safeSvgSpans.sort((a, b) => a.start - b.start)
+  let out = ''
+  let cursor = 0
+  for (const span of safeSvgSpans) {
+    if (span.start < cursor) continue
+    out += content.slice(cursor, span.start) + SAFE_SVG_NS_SENTINEL
+    cursor = span.end
+  }
+  return out + content.slice(cursor)
 }
 
 function stripJsControlAndContinuations(content: string): string {
@@ -2871,11 +2942,9 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.js')) {
     const allowedOrigins = [...ALLOWED_OPT_IN_ORIGINS, ...ALLOWED_USER_LINK_ORIGINS]
-    // 僅放行明確的 SVG xmlns 屬性或 createElementNS 命名空間參數；先自掃描副本剝除這兩種安全語境後再抽取 URL，避免透過變數、WebSocket、location 或 dynamic import 夾帶。
-    const safeSvgNsContextRe =
-      /(?:xmlns\s*=\s*(?:\\?["'])http:\/\/www\.w3\.org\/2000\/svg(?:\\?["'])|\.createElementNS\s*\(\s*["']http:\/\/www\.w3\.org\/2000\/svg["'])/g
-    const strippedSafeSvgNs = content.replace(safeSvgNsContextRe, '')
-    for (const url of extractJsExternalUrls(strippedSafeSvgNs)) {
+    // 僅在詞法確認的 SVG 命名空間語境內將 URL 負載換為安全佔位字串，保留所有引號、註解與換行，避免預先刪除字元導致稽核繞過。
+    const neutralizedSvgNs = neutralizeSafeSvgNamespaces(content)
+    for (const url of extractJsExternalUrls(neutralizedSvgNs)) {
       const origin = originOf(url)
       if (!origin || !allowedOrigins.some(allowed => allowed === origin)) {
         errors.push(`${file}: 包含未核准外部網址：${url}`)
