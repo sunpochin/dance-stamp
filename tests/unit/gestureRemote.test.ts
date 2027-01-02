@@ -696,6 +696,8 @@ describe('手勢遙控相機隱私與資源釋放', () => {
       recallState: null,
       setRecallPeek: (state: null, _peek: boolean) => null,
       stopBeatGuide: (_options?: { close?: boolean }) => void,
+      voiceCue: { cancel: () => void },
+      suppressStopPracticeVoiceCancel: boolean,
       isRampRunning: () => boolean,
       isRampPaused: () => boolean,
       rampOwnsPlayback: () => boolean,
@@ -722,10 +724,12 @@ describe('手勢遙控相機隱私與資源釋放', () => {
       referenceDurationMs: 10000,
       storageUnconfirmed: () => false,
       $: () => ({ textContent: '', checked: false }),
-      // 補齊 main.js 合併 #320 盲練遮罩、#303 拍點引導與 #311 自動爬坡後在 stopPractice()／togglePracticePlayback() 新增的協作函式 stub，保留原有全部斷言。
+      // 補齊 main.js 合併 #320 盲練遮罩、#303 拍點引導、#311 自動爬坡與 #354 語音提示後在 stopPractice()／togglePracticePlayback() 新增的協作函式 stub，保留原有全部斷言。
       recallState: null,
       setRecallPeek: () => null,
       stopBeatGuide: () => {},
+      voiceCue: { cancel: () => {} },
+      suppressStopPracticeVoiceCancel: false,
       isRampRunning: () => false,
       isRampPaused: () => false,
       rampOwnsPlayback: () => false,

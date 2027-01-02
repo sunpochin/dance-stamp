@@ -323,6 +323,10 @@ export interface Elements {
   "diagnostics": HTMLPreElement;
   "beat-guide": HTMLInputElement;
   "beat-guide-status": HTMLParagraphElement;
+  "voice-cue-section": HTMLElement;
+  "voice-cue-toggle": HTMLInputElement;
+  "voice-cue-privacy": HTMLParagraphElement;
+  "voice-cue-status": HTMLParagraphElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export type TempoRampMode = 'step' | 'rounds';
