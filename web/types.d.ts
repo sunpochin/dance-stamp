@@ -241,6 +241,9 @@ export interface Elements {
   "auto-sync-undo": HTMLButtonElement;
   "auto-sync-status": HTMLParagraphElement;
   "offset": HTMLInputElement;
+  "waveform-timeline": HTMLDivElement;
+  "waveform-timeline-canvas": HTMLCanvasElement;
+  "waveform-timeline-status": HTMLSpanElement;
   "scrub": HTMLInputElement;
   "comparison-frame-controls": HTMLDivElement;
   "frame-prev": HTMLButtonElement;
@@ -471,6 +474,7 @@ export interface AutoSyncWorkerDiagnostics {
   cleanupErrors?: { name: string; error: string }[];
   refWindowMs?: { startMs: number; endMs: number } | null;
   selfWindowMs?: { startMs: number; endMs: number } | null;
+  refWaveform?: { bins: Float32Array; startMs: number; endMs: number } | null;
   workerTermination?: { called: boolean; returned: boolean };
   ownerCleanupErrors?: { name: string; error: string }[];
 }

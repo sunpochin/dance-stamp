@@ -10,8 +10,23 @@ import {
   isPracticeWindowLongEnough,
   alignAudioPcm,
 } from './audio-sync-dsp.js';
+import { DEFAULT_WAVEFORM_BINS, binWaveformEnvelope, computeWaveformWindowBounds } from './waveform-timeline.js';
 
 let started = false;
+
+/**
+ * 將 Worker 內已降採樣的 8kHz 單聲道老師音訊壓縮為固定 360 bins 正規化峰值，避免將整段 PCM 傳回主執行緒。
+ * @param {{ pcm: Float32Array, effStartSec: number, effEndSec: number }} refRes
+ * @returns {{ bins: Float32Array, startMs: number, endMs: number } | null}
+ */
+function summarizeRefWaveform(refRes) {
+  const binned = binWaveformEnvelope(refRes.pcm, { bins: DEFAULT_WAVEFORM_BINS, valueMode: 'abs' });
+  if (!binned.hasWaveform) return null;
+  // 以實際解碼長度夾住尾端，避免音軌提前結束時把波形拉長而與拍點刻度漂移。
+  const bounds = computeWaveformWindowBounds(refRes.effStartSec, refRes.effEndSec, refRes.pcm.length, TARGET_SAMPLE_RATE);
+  if (!bounds) return null;
+  return { bins: binned.bins, startMs: bounds.startMs, endMs: bounds.endMs };
+}
 
 /**
  * 以 BlobSource 分塊讀取單支影片的有界時間窗音訊，逐包降採樣至 8kHz 單聲道並即時釋放原生 AudioData。
@@ -189,11 +204,13 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function') self.
           cleanupErrors,
           refWindowMs: null,
           selfWindowMs: null,
+          refWaveform: null,
         },
       });
       return;
     }
 
+    const refWaveform = summarizeRefWaveform(refRes);
     const selfRes = await extractBoundedMono8k(
       selfBlob,
       { startSec: selfStartSec, endSec: selfEndSec, maxDurationSec: selfMaxSec, rate: 1, role: 'self' },
@@ -222,6 +239,7 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function') self.
           cleanupErrors,
           refWindowMs: { startMs: Math.round(refRes.effStartSec * 1000), endMs: Math.round(refRes.effEndSec * 1000) },
           selfWindowMs: null,
+          refWaveform,
         },
       });
       return;
@@ -252,6 +270,7 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function') self.
         cleanupErrors,
         refWindowMs: { startMs: Math.round(refRes.effStartSec * 1000), endMs: Math.round(refRes.effEndSec * 1000) },
         selfWindowMs: { startMs: selfWindowStartMs, endMs: Math.round(selfRes.effEndSec * 1000) },
+        refWaveform,
       },
     });
   } catch (caught) {

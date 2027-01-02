@@ -200,13 +200,20 @@
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
     <p class="hint" id="comparison-pitch-status">比較預覽與 VS 的聲音會隨速度變調，以維持聲畫同步。</p>
+    <div id="waveform-timeline" class="waveform-timeline">
+      <div class="waveform-timeline-header">
+        <span class="waveform-timeline-title">節奏波形與 8 拍刻度</span>
+        <span id="waveform-timeline-status" class="hint waveform-timeline-status" role="status">載入老師與練習影片後顯示刻度尺；執行音軌自動對齊後會補上本機波形。</span>
+      </div>
+      <canvas id="waveform-timeline-canvas" class="waveform-timeline-canvas" height="88" tabindex="-1" role="slider" aria-disabled="true" aria-label="節奏波形與八拍刻度時間軸" aria-describedby="waveform-timeline-status" aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight PageUp PageDown [ ] Home End" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0.000 秒"></canvas>
+    </div>
     <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status frame-shortcut-help" type="range" min="0" max="1" value="0" step="0.01"></label>
     <div id="comparison-frame-controls" class="actions">
       <button type="button" id="frame-prev" aria-keyshortcuts=", Shift+ArrowLeft" disabled>−1 格</button>
       <span id="frame-readout" class="frame-readout" aria-live="off">0.000 秒 · 第 0 格</span>
       <button type="button" id="frame-next" aria-keyshortcuts=". Shift+ArrowRight" disabled>+1 格</button>
     </div>
-    <p id="frame-shortcut-help" class="hint">快捷鍵：, 或 Shift+← 往前 1 格；. 或 Shift+→ 往後 1 格（依 30fps ≈ 1/30 秒微調並夾在合法範圍）。定格圖會依目前輸出畫面模式下載高解析 PNG，不覆寫影片或筆記。</p>
+    <p id="frame-shortcut-help" class="hint">快捷鍵：, 或 Shift+← 往前 1 格；. 或 Shift+→ 往後 1 格（依 30fps ≈ 1/30 秒微調並夾在合法範圍）。焦點在上方節奏波形時間軸時，←／→ 逐拍跳轉、Shift+←／→ 微調 0.01 秒、[／] 跳主重拍。定格圖會依目前輸出畫面模式下載高解析 PNG，不覆寫影片或筆記。</p>
     <p id="intersection">選好右邊練習影片後，這裡會顯示可比較的長度。</p>
     <section class="diff-hotspots" aria-labelledby="diff-hotspots-title">
       <h3 id="diff-hotspots-title">Top-3 動作差異熱點（不打分數）</h3>
