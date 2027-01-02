@@ -33,9 +33,9 @@ jobs:
   app-coverage:
     needs: harness
     runs-on: ubuntu-24.04
-    # 81案與下載驗證／報表上傳完成仍被25分鐘總上限取消，整場含收尾須留有界餘裕。
-    # 只調整整場預算；原五秒離線／十五秒恢復期限與100ms等影音門檻不變。
-    timeout-minutes: 30
+    # 58 個 App 模組、70 份單元測試與完整 Linux 82 案在較慢 runner 會逼近 30 分鐘取消線；
+    # 僅放寬整場預算至 40 分鐘，所有 5 秒離線／15 秒恢復／100ms 影音門檻皆維持不變。
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

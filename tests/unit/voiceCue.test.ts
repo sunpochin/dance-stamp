@@ -410,7 +410,21 @@ describe('靜態接線、隱私與可見性契約', () => {
     expect(section).not.toBe('')
     expect(section).not.toContain('data-deferred')
 
-    const compareBlock = html.match(/<fieldset id="compare"[\s\S]*?<\/fieldset>\s*<!-- 監聽切換/)?.[0] ?? ''
+    // 以標籤巢狀深度擷取完整 #compare fieldset，避免相鄰兄弟區塊順序調整造成誤判。
+    const compareStart = htmlNoComments.indexOf('<fieldset id="compare"')
+    expect(compareStart).toBeGreaterThanOrEqual(0)
+    const fieldsetTagRe = /<\/?fieldset\b[^>]*>/gi
+    fieldsetTagRe.lastIndex = compareStart
+    let depth = 0
+    let compareEnd = -1
+    for (let match = fieldsetTagRe.exec(htmlNoComments); match; match = fieldsetTagRe.exec(htmlNoComments)) {
+      depth += match[0].startsWith('</') ? -1 : 1
+      if (depth === 0) {
+        compareEnd = match.index + match[0].length
+        break
+      }
+    }
+    const compareBlock = compareEnd > compareStart ? htmlNoComments.slice(compareStart, compareEnd) : ''
     expect(compareBlock).not.toBe('')
     expect(compareBlock).not.toContain('voice-cue')
     expect(htmlNoComments).not.toMatch(/<[^>]*data-deferred[^>]*>[\s\S]{0,120}id="voice-cue-section"/)
