@@ -3,10 +3,16 @@ import { afterAll } from 'bun:test'
 import { plugin } from 'bun'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { isAppSourceFile } from '../../scripts/web-assets'
 import { instrument, receipt, root } from './instrument'
 
 plugin({ name: 'app-coverage', setup(build) {
-  build.onLoad({ filter: /\/web\/[^/]+\.js$/ }, args => ({ contents: instrument(`web/${args.path.split('/').at(-1)}`).code, loader: 'js' }))
+  // 同時攔截既有 .js 與遷移後的 .ts（排除 .d.ts），避免依賴 lookbehind 正則相容性。
+  build.onLoad({ filter: /\/web\/[^/]+\.(?:js|ts)$/ }, args => {
+    const name = args.path.split('/').at(-1)
+    if (!name || !isAppSourceFile(name)) return undefined
+    return { contents: instrument(`web/${name}`).code, loader: 'js' }
+  })
 } })
 // isolate 會分開模組狀態；每個檔案結束都需保存，不能只拿最後一檔的計數代表整批。
 afterAll(() => {
