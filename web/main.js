@@ -159,6 +159,8 @@ function isRampPaused() { return rampState?.phase === 'paused'; }
 function rampOwnsPlayback() { return isRampRunning() || isRampPaused(); }
 let recallState = createRecallState(), lastRecallStatus = '', lastRecallReason = '', lastRecallCue = '';
 let internalReferenceMute = false, mutedBeforeInternalMute = false;
+// 記錄匯出收尾呼叫 reference.pause() 所排程的原生 pause 事件，避免非同步事件切斷剛開始播報的匯出結果語音。
+let ignoreExportPauseCue = false, suppressStopPracticeVoiceCancel = false;
 /** @param {import('./voice-cue').VoiceCueState} snapshot */
 function syncVoiceCueUI(snapshot) {
   const toggle = $('voice-cue-toggle'), note = $('voice-cue-status');
@@ -342,6 +344,7 @@ function stop() {
   closeImportDialog(); closeMediaDialog(); closeDeleteDialog(); closeShareDialog();
   reference.pause(); self.pause();
   releaseCamera();
+  ignoreExportPauseCue = false;
   stopPractice();
   if (typeof voiceCue !== 'undefined') voiceCue.cancel();
   // 原生錯誤可能先把影片變成 paused，pause() 就不再發事件；閒置停止仍須明確暫停音訊。
@@ -1732,6 +1735,7 @@ $('export').addEventListener('click', () => operation(async signal => {
   /** @type {'ready' | 'failed' | null} */
   let exportCueOutcome = null;
   let exportAbortError = false;
+  ignoreExportPauseCue = false;
   await saveCurrentRecipe(value, signal);
   try {
     exportingVs = true;
@@ -1841,13 +1845,16 @@ $('export').addEventListener('click', () => operation(async signal => {
     throw caught;
   } finally {
     exportingVs = false;
+    // recording.done 失敗也會呼叫 active.abort(error)，只有真正 AbortError 才壓掉失敗播報。
+    const shouldCancelExportCue = exportAbortError || (signal.aborted && exportCueOutcome !== 'failed');
+    // 只有本次將播報匯出結果且影片仍在播放（pause() 會非同步排程原生 pause 事件）時才標記略過，避免旗標殘留。
+    ignoreExportPauseCue = !shouldCancelExportCue && !!exportCueOutcome && !reference.paused;
     reference.pause(); self.pause();
     internalReferenceMute = false;
     mutedBeforeInternalMute = false;
     reference.muted = muted;
     voiceCue.setMuted(reference.muted || reference.volume === 0);
-    // recording.done 失敗也會呼叫 active.abort(error)，只有真正 AbortError 才壓掉失敗播報。
-    if (exportAbortError || (signal.aborted && exportCueOutcome !== 'failed')) voiceCue.cancel();
+    if (shouldCancelExportCue) voiceCue.cancel();
     else if (exportCueOutcome) voiceCue.announceExport(exportCueOutcome);
     // 取消、背景或原生錯誤立即停聲並放開 PCM，不能等編碼收尾才釋放來源。
     if (bufferSource) { try { bufferSource.stop(); } catch { /* 尚未排程也需斷線。 */ } bufferSource.disconnect(); bufferSource.buffer = null; }
@@ -2849,7 +2856,7 @@ function renderRampUI() {
 function stopRampInternal(resetToIdle) {
   stopRampCueAudio({ close: false });
   // 停止爬坡時同步清空排隊語音，避免爬坡結束後仍有舊提示繼續朗讀。
-  if (typeof voiceCue !== 'undefined') voiceCue.cancel();
+  if (typeof voiceCue !== 'undefined' && !suppressStopPracticeVoiceCancel) voiceCue.cancel();
   // 輪間倒數時 reference 已是 paused，再次 pause() 不會觸發 pause 事件，需主動暫停非 operation 持有的主音訊圖。
   if (!active && audio?.state === 'running') audio.suspend().catch(() => {});
   rampRestClock = null;
@@ -3154,7 +3161,7 @@ function stopPractice() {
   // 停止爬坡後還原手動變速下拉的預設值，不讓爬坡尾端速度悄悄留著。
   if (hadRamp) applyPracticeSettings();
   recallState = setRecallPeek(recallState, false);
-  if (typeof voiceCue !== 'undefined') voiceCue.cancel();
+  if (typeof voiceCue !== 'undefined' && !suppressStopPracticeVoiceCancel) voiceCue.cancel();
   stopBeatGuide({ close: !$('beat-guide').checked });
   reference.pause(); $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍'; renderRecallMask(); updateStopControl();
 }
@@ -3718,6 +3725,8 @@ for (const video of [reference, self, output]) video.addEventListener('error', (
   stop(); status('播放中斷，這個影片內容或格式無法繼續解碼。筆記與原片保留，可重新選片。');
 });
 reference.addEventListener('play', async () => {
+  // 若先前的匯出收尾未實際派發 pause 事件，新一輪播放前清除旗標以免吃掉之後的手動暫停取消。
+  ignoreExportPauseCue = false;
   if (active) return;
   try {
     // 使用者在爬坡暫停或休息倒數期間直接點原生 video 播放鍵時，恢復或取消爬坡以免倒數與手動播放重疊或控制項鎖死。
@@ -3754,6 +3763,9 @@ reference.addEventListener('play', async () => {
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); reference.pause(); status(error.message); }
 });
 reference.addEventListener('pause', () => {
+  // 消費匯出收尾呼叫 reference.pause() 所排程的原生 pause 事件；只略過這一次語音取消，不擋 stopPractice() 其餘清理。
+  const fromExportPause = ignoreExportPauseCue;
+  if (fromExportPause) ignoreExportPauseCue = false;
   if (!active && reference.paused && !practiceStarting) {
     // 輪間倒數、換輪回捲，或由 pauseRamp() 先轉 paused 後才排隊送達的 pause 事件，不可落入 stopPractice() 誤取消爬坡。
     if (rampState?.phase === 'resting' || rampState?.phase === 'paused' || rampAdvancing) {
@@ -3771,10 +3783,14 @@ reference.addEventListener('pause', () => {
       renderRecallMask();
       return;
     }
-    if (reference.ended && looping) { beatGuideWaiting = false; clearPracticeWatch(); clearBeatGuideQueue(); } else stopPractice();
+    if (reference.ended && looping) { beatGuideWaiting = false; clearPracticeWatch(); clearBeatGuideQueue(); }
+    else {
+      suppressStopPracticeVoiceCancel = fromExportPause;
+      try { stopPractice(); } finally { suppressStopPracticeVoiceCancel = false; }
+    }
   }
   renderRecallMask();
-  if (!active && reference.paused && !practiceStarting) voiceCue.cancel();
+  if (!active && reference.paused && !practiceStarting && !fromExportPause) voiceCue.cancel();
   // 練習暫停也要釋放音訊運算；倒數提示音與合成中的暫停由各自 owner 清理。
   if (!active && reference.paused && audio?.state === 'running' && rampState?.phase !== 'resting') audio.suspend().catch(() => {});
 });

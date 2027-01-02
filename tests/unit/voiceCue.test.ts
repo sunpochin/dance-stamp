@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import {
   VOICE_CUE_UNSUPPORTED_REASON,
   createVoiceCueController,
@@ -442,5 +443,280 @@ describe('靜態接線、隱私與可見性契約', () => {
     // 倍速提示須在 changeComparison 完成對齊後播報，避免 align() 的原生 pause 事件立刻切斷。
     expect(main).toContain('onRateCommitted(value.rate)')
     expect(main).toContain("id === 'rate' ? rate => voiceCue.announceRate(rate) : undefined")
+  })
+})
+
+describe('匯出失敗收尾 pause 事件競態回歸', () => {
+  function sliceBetween(source: string, startMarker: string, endMarker: string): string {
+    const start = source.indexOf(startMarker)
+    if (start < 0) throw new Error(`找不到起始標記：${startMarker}`)
+    const end = source.indexOf(endMarker, start + startMarker.length)
+    if (end < 0) throw new Error(`找不到結束標記：${endMarker}`)
+    return source.slice(start, end)
+  }
+
+  function createExportPauseHarness(options: {
+    timelineImpl: (ctx: { reference: { paused: boolean }, abort: (reason: unknown) => void }) => Promise<never>
+  }) {
+    const main = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+    const flagDecl = sliceBetween(
+      main,
+      'let ignoreExportPauseCue = false, suppressStopPracticeVoiceCancel = false;',
+      '/** @param {import(\'./voice-cue\').VoiceCueState} snapshot */',
+    )
+    const stopRampSrc = sliceBetween(main, 'function stopRampInternal(resetToIdle)', 'function currentRecallView()')
+    const stopPracticeSrc = sliceBetween(main, 'function stopPractice()', 'function applyReferenceRate(rate)')
+    const exportSrc = sliceBetween(main, "$('export').addEventListener('click',", "$('share').addEventListener('click',")
+    const playPauseSrc = sliceBetween(main, "reference.addEventListener('play',", "reference.addEventListener('ended',")
+
+    const env = createFakeEnv()
+    const baseCue = createVoiceCueController({ windowLike: env.windowLike, enabled: true })
+    const cueCalls: string[] = []
+    const voiceCue = {
+      setMuted: (muted: boolean) => baseCue.setMuted(muted),
+      cancel: () => {
+        cueCalls.push('cancel')
+        return baseCue.cancel()
+      },
+      announceExport: (outcome: 'ready' | 'failed' | 'cancelled' | 'contact-sheet-ready') => {
+        cueCalls.push(`announceExport:${outcome}`)
+        return baseCue.announceExport(outcome)
+      },
+    }
+
+    const listeners = new Map<string, Array<() => unknown>>()
+    const pendingNativeEvents: Array<() => void> = []
+    const emit = (type: string) => {
+      for (const listener of listeners.get(type) ?? []) listener()
+    }
+    const reference = {
+      paused: true,
+      muted: false,
+      volume: 1,
+      ended: false,
+      playbackRate: 1,
+      addEventListener(type: string, listener: () => unknown) {
+        const list = listeners.get(type) ?? []
+        list.push(listener)
+        listeners.set(type, list)
+      },
+      pause() {
+        if (reference.paused) return
+        reference.paused = true
+        // 模擬 HTMLMediaElement：pause() 同步切換 paused，並非同步排程原生 pause 事件。
+        pendingNativeEvents.push(() => emit('pause'))
+      },
+      play() {
+        reference.paused = false
+        pendingNativeEvents.push(() => emit('play'))
+        return Promise.resolve()
+      },
+    }
+    const self = { paused: true, playbackRate: 1, pause() { self.paused = true } }
+    const elements = new Map<string, { textContent: string, checked: boolean, disabled: boolean, value: string, addEventListener: (type: string, listener: () => unknown) => void }>()
+    const getEl = (id: string) => {
+      let el = elements.get(id)
+      if (!el) {
+        el = {
+          textContent: '',
+          checked: false,
+          disabled: false,
+          value: '1',
+          addEventListener(type: string, listener: () => unknown) {
+            const list = listeners.get(`${id}:${type}`) ?? []
+            list.push(listener)
+            listeners.set(`${id}:${type}`, list)
+          },
+        }
+        elements.set(id, el)
+      }
+      return el
+    }
+
+    const counters = { updateStopControl: 0, renderRecallMask: 0, stopBeatGuide: 0 }
+    let activeController: AbortController | null = null
+    const context = {
+      Error,
+      $: getEl,
+      reference,
+      self,
+      voiceCue,
+      get active() {
+        return activeController
+      },
+      set active(value: AbortController | null) {
+        activeController = value
+      },
+      audio: undefined,
+      localAudio: false,
+      exportingVs: false,
+      looping: false,
+      practiceStarting: false,
+      practiceController: null,
+      practiceSeek: null,
+      practicePlaybackSession: 0,
+      rampState: null,
+      rampRestClock: null,
+      rampAdvancing: false,
+      rampNeedsRewind: false,
+      recallState: null,
+      beatGuideWaiting: false,
+      document: { hidden: false },
+      diagnostics: {},
+      following: { assertCoverage() {} },
+      recipe: () => ({ startMs: 0, endMs: 1000, rate: 1, offsetMs: 0 }),
+      comparison: () => ({ durationMs: 1000, lowerMs: 0 }),
+      currentPresentation: () => null,
+      currentExportLoupe: () => null,
+      saveCurrentRecipe: async () => {},
+      prepareAudio: async () => {},
+      align: async () => {},
+      timeline: () => options.timelineImpl({
+        reference,
+        abort: (reason: unknown) => activeController?.abort(reason),
+      }),
+      audioMonitor: { apply() {} },
+      abortIfNeeded(signal: AbortSignal) {
+        if (signal.aborted) throw signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })
+      },
+      draw() {},
+      renderRecallMask() { counters.renderRecallMask++ },
+      updateStopControl() { counters.updateStopControl++ },
+      updateAudioMonitorUI() {},
+      stopRampCueAudio() {},
+      renderRampUI() {},
+      transitionTempoRamp: (state: unknown) => state,
+      rampOwnsPlayback: () => false,
+      applyPracticeSettings() {},
+      setRecallPeek: (state: unknown) => state,
+      stopBeatGuide() { counters.stopBeatGuide++ },
+      clearPracticeWatch() {},
+      clearBeatGuideQueue() {},
+      pauseRamp() {},
+      status() {},
+      operation: async (task: (signal: AbortSignal) => Promise<void>) => {
+        const controller = new AbortController()
+        context.active = controller
+        try {
+          await task(controller.signal)
+        } catch {
+          // 模擬 operation() 捕捉錯誤後進入 finally。
+        } finally {
+          reference.pause()
+          self.pause()
+          context.active = null
+        }
+      },
+    }
+
+    runInNewContext(`${flagDecl}\n${stopRampSrc}\n${stopPracticeSrc}\n${exportSrc}\n${playPauseSrc}`, context)
+
+    const clickExport = async () => {
+      const handlers = listeners.get('export:click') ?? []
+      for (const handler of handlers) await handler()
+    }
+    const flushNativeEvents = () => {
+      while (pendingNativeEvents.length > 0) {
+        const next = pendingNativeEvents.shift()
+        next?.()
+      }
+    }
+    const dropPendingNativeEvents = () => {
+      pendingNativeEvents.length = 0
+    }
+
+    return { env, cueCalls, counters, context, reference, emit, clickExport, flushNativeEvents, dropPendingNativeEvents }
+  }
+
+  test('非 Safari 匯出播放中失敗後，延遲原生 pause 不切斷「匯出失敗」，且第二次手動 pause 仍正常取消', async () => {
+    const harness = createExportPauseHarness({
+      timelineImpl: async ({ reference }) => {
+        reference.paused = false
+        throw new Error('synthetic timeline error')
+      },
+    })
+
+    await harness.clickExport()
+    expect(harness.context.active).toBeNull()
+    expect(harness.reference.paused).toBe(true)
+    expect(harness.cueCalls).toEqual(['announceExport:failed'])
+    expect(harness.env.spoken.at(-1)?.text).toBe('匯出失敗')
+    const cancelsAtFailure = harness.env.cancelCount
+    const sessionBeforePause = harness.context.practicePlaybackSession
+    const stopControlBeforePause = harness.counters.updateStopControl
+    const recallBeforePause = harness.counters.renderRecallMask
+
+    // 延遲的原生 pause 抵達：應照常執行 stopPractice() 其餘清理，但不得呼叫 voiceCue.cancel()。
+    harness.flushNativeEvents()
+    expect(harness.context.practicePlaybackSession).toBe(sessionBeforePause + 1)
+    expect(harness.counters.updateStopControl).toBeGreaterThan(stopControlBeforePause)
+    expect(harness.counters.renderRecallMask).toBeGreaterThan(recallBeforePause)
+    expect(harness.counters.stopBeatGuide).toBe(1)
+    expect(harness.cueCalls).toEqual(['announceExport:failed'])
+    expect(harness.env.cancelCount).toBe(cancelsAtFailure)
+
+    // 隨後第二次手動 pause 必須照常觸發 voiceCue.cancel()，避免旗標殘留。
+    harness.emit('pause')
+    expect(harness.cueCalls.filter(call => call === 'cancel').length).toBeGreaterThan(0)
+    expect(harness.env.cancelCount).toBeGreaterThan(cancelsAtFailure)
+  })
+
+  test('匯出失敗時若影片已暫停，不殘留旗標，後續手動 pause 仍會取消語音', async () => {
+    const harness = createExportPauseHarness({
+      timelineImpl: async () => {
+        throw new Error('already paused failure')
+      },
+    })
+
+    await harness.clickExport()
+    expect(harness.cueCalls).toEqual(['announceExport:failed'])
+    harness.flushNativeEvents()
+    harness.emit('pause')
+    expect(harness.cueCalls).toContain('cancel')
+  })
+
+  test('若原生 pause 在 active 仍存在時先抵達，或 play 先抵達，旗標皆會清除不吃掉未來手動暫停', async () => {
+    const harness = createExportPauseHarness({
+      timelineImpl: async ({ reference }) => {
+        reference.paused = false
+        throw new Error('synthetic error')
+      },
+    })
+
+    // 案例 A：模擬 pause 在 active 尚未清空時先抵達。
+    await harness.clickExport()
+    harness.context.active = new AbortController()
+    harness.flushNativeEvents()
+    expect(harness.cueCalls).toEqual(['announceExport:failed'])
+    harness.context.active = null
+    harness.emit('pause')
+    expect(harness.cueCalls).toContain('cancel')
+
+    // 案例 B：模擬未派發 pause 就先觸發 play，旗標也須清除。
+    harness.cueCalls.length = 0
+    await harness.clickExport()
+    expect(harness.cueCalls).toEqual(['announceExport:failed'])
+    harness.dropPendingNativeEvents()
+    harness.emit('play')
+    harness.reference.paused = true
+    harness.emit('pause')
+    expect(harness.cueCalls).toContain('cancel')
+  })
+
+  test('匯出播放中被 AbortError 取消時不略過 cancel 且延遲 pause 也會正常呼叫 cancel', async () => {
+    const harness = createExportPauseHarness({
+      timelineImpl: async ({ reference, abort }) => {
+        const err = Object.assign(new Error('user abort'), { name: 'AbortError' })
+        reference.paused = false
+        abort(err)
+        throw err
+      },
+    })
+
+    await harness.clickExport()
+    expect(harness.cueCalls).toEqual(['cancel'])
+    harness.flushNativeEvents()
+    expect(harness.cueCalls.length).toBeGreaterThan(1)
+    expect(harness.cueCalls.every(call => call === 'cancel')).toBe(true)
   })
 })
