@@ -188,7 +188,8 @@ test('合法中斷錄影備份在讀回補齊 runtime 狀態後，仍可正常�
     expect(() => parseBackup(JSON.stringify({ ...restored, extra: 'x' }))).toThrow('10 MiB')
   }
   expect(downloaded).toBe(2)
-})
+  // 10 MiB 多位元組 UTF-8 JSON 多次序列化／還原在 4 核雲端 VM 實測約 4.7–6.2 秒，顯式給予 25s 測試逾時上限避免預設 5s 假失敗，不放寬任何斷言。
+}, 25_000)
 
 test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存重讀後仍可正常／救援備份', async () => {
   const main = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
@@ -251,7 +252,8 @@ test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存�
     }
     expect(downloaded).toBe(2)
   }
-})
+  // 四組 v1/v2 × 短／長日期各跑完整 10 MiB UTF-8 JSON 往返，雲端 VM 實測約 9–13 秒，顯式給予 25s 測試逾時上限。
+}, 25_000)
 
 test('error 後即使取消也沒有 abort/complete：結束等待但只回報保存狀態未確認', async () => {
   const { db, storage, next, assetId } = await fixture('error-stuck'), before = structuredClone(db.record), controller = new AbortController()

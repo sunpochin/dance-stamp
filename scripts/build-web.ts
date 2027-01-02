@@ -2,13 +2,13 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { webFiles as files, notices, pagesHeaders, webNotice, visionAssets, mediabunnyAssets, mediabunnyAssetHashes, binaryAssetHashes, webAssetBytes, ensureVisionModel } from './web-assets'
+import { webFiles as files, notices, pagesHeaders, webNotice, visionAssets, mediabunnyAssets, mediabunnyAssetHashes, binaryAssetHashes, webAssetBytes, ensureVisionModel, resolveWebSource } from './web-assets'
 import { readAllowed } from './package-web'
 const root = resolve(import.meta.dir, '..'), target = resolve(root, 'dist/web')
 // 必須先檢查才寫入；打包後才拒絕，已可能沿輸出連結改到別處的檔案。
 if (lstatSync(resolve(root, 'dist'), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('建置輸出不接受符號連結')
 if (lstatSync(target, { throwIfNoEntry: false })) readAllowed(target, [...files, ...notices, '_headers'], false)
-const result = await Bun.build({ entrypoints: files.filter(f => f.endsWith('.js') && f !== 'sw.js' && !visionAssets[f] && !mediabunnyAssets[f]).map(f => resolve(root, 'web', f)), target: 'browser', plugins: [{ name: 'fixed-mediabunny', setup(build) {
+const result = await Bun.build({ entrypoints: files.filter(f => f.endsWith('.js') && f !== 'sw.js' && !visionAssets[f] && !mediabunnyAssets[f]).map(f => resolveWebSource(root, f).path), target: 'browser', plugins: [{ name: 'fixed-mediabunny', setup(build) {
   // 瀏覽器 URL 是白名單別名；建置仍驗真正固定套件，不放過一個無法解析的 external。
   build.onResolve({ filter: /^\.\/mediabunny\.js$/ }, () => ({ path: resolve(root, mediabunnyAssets['mediabunny.js']) }))
 } }], write: false })
@@ -33,7 +33,14 @@ const manifest = Object.fromEntries(resources.map(file => [file === 'index.html'
 mkdirSync(target, { recursive: true })
 for (const file of files) {
   const bytes = resourceBytes.get(file)!
-  writeFileSync(resolve(target, file), file === 'sw.js' ? new TextDecoder().decode(bytes).replace('__BUILD__', version).replace('/* __MANIFEST__ */ {}', JSON.stringify(manifest)) : bytes)
+  if (file === 'sw.js') {
+    const swSource = new TextDecoder().decode(bytes)
+    // 若日後將 sw.js 改為 .ts，轉譯器會移除註解；此處強制檢查佔位符，避免靜默產出空 manifest。
+    if (!swSource.includes('__BUILD__') || !swSource.includes('/* __MANIFEST__ */ {}')) throw new Error('sw.js 缺少版本或 manifest 注入佔位符')
+    writeFileSync(resolve(target, file), swSource.replace('__BUILD__', version).replace('/* __MANIFEST__ */ {}', JSON.stringify(manifest)))
+  } else {
+    writeFileSync(resolve(target, file), bytes)
+  }
 }
 // 產物可獨立分發時也要帶授權，不能只在來源 repo 找得到。
 for (const notice of notices) writeFileSync(resolve(target, notice), resourceBytes.get(notice)!)
