@@ -444,9 +444,23 @@ function updateFrameControls(available, previewing) {
   for (const id of /** @type {const} */ (['snapshot-export', 'side-snapshot', 'overlay-snapshot'])) $(id).disabled = snapshotDisabled;
   syncFrameReadout(clampedMs);
 }
-function updateOverlayControls() {
+function overlayAvailable() {
   let available = !!referenceDurationMs && !!selfDurationMs && !!activeTakeId && !pendingTakeId && !pendingLinkId;
   try { if (available) recipe(); } catch { available = false; }
+  return available;
+}
+function syncOverlaySources(available = overlayAvailable()) {
+  if (!available) return;
+  // 只認已提交成功的來源 URL；壞檔與取消回復舊片時，不能順便丟掉使用者的對齊與放大鏡視角。
+  const sources = `${urls.get('reference')}\n${urls.get('self')}`;
+  if (sources === overlaySources) return;
+  overlaySources = sources;
+  resetOverlayLayout(false);
+  resetAdjustedSide(false);
+  resetLoupe(false);
+}
+function updateOverlayControls() {
+  const available = overlayAvailable();
   const previewing = !$('pause-comparison').hidden;
   // 正在預覽的入口要能暫停；另一區、準備中與合成仍沿用操作鎖，避免重複啟動聲音。
   for (const [id, label] of /** @type {const} */ ([['play', '左右比較'], ['overlay-play', '疊影比較']])) {
@@ -468,12 +482,8 @@ function updateOverlayControls() {
   $('adjusted-side-layout').disabled = $('overlay-layout').disabled;
   $('adjusted-side-status').textContent = !available || $('adjusted-side-layout').disabled ? $('overlay-layout-status').textContent : '左右各自調大小與位置，試著讓兩邊的人物一樣大、靠近中間。';
   $('loupe-controls').disabled = $('overlay-layout').disabled;
+  syncOverlaySources(available);
   updateLoupeStatus(available);
-  if (available) {
-    // 只認已提交成功的來源 URL；壞檔與取消回復舊片時，不能順便丟掉使用者的對齊與放大鏡視角。
-    const sources = `${urls.get('reference')}\n${urls.get('self')}`;
-    if (sources !== overlaySources) { overlaySources = sources; resetOverlayLayout(false); resetAdjustedSide(false); resetLoupe(false); }
-  }
   $('export-controls').disabled = !available || !!active || storageUnconfirmed();
   $('audio-monitor-controls').disabled = !available || storageUnconfirmed() || (!!active && !comparisonPlayback);
   updateAudioMonitorUI();
@@ -1383,6 +1393,8 @@ function updateIntersection() {
     comparisonElapsedMs = Math.min(comparisonElapsedMs, range.durationMs);
     $('intersection').textContent = `共同長度 ${(range.durationMs / 1000).toFixed(2)} 秒；老師 ${((value.startMs + value.rate * range.lowerMs) / 1000).toFixed(3)} 秒／我 ${((range.lowerMs + value.offsetMs) / 1000).toFixed(3)} 秒起跳，示範 ${value.rate}×。${range.durationMs < (value.endMs - value.startMs) / value.rate ? '片尾不足，只輸出兩片都有畫面的區間。' : ''}`;
     $('export').disabled = false;
+    // 先重設新來源綁定的疊影與放大鏡設定，再比對 outputRecipe，避免舊局部放大成品在重開或換片時暫時誤標為目前設定。
+    syncOverlaySources();
     if (outputBlob) $('output-status').textContent = outputRecipe === recipeSignature(value) ? `這支${$('export-layout').value === 'overlay' ? '疊影' : '左右並排'}影片對應目前的比較設定。` : '這是先前設定的 VS，原檔仍保留；若要目前設定的畫面，請重新匯出。';
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); $('intersection').textContent = error.message; $('export').disabled = true; }
   updateOverlayControls(); updateSourceTimelines();
