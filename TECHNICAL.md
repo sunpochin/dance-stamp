@@ -1923,3 +1923,28 @@ stateDiagram-v2
    - **取捨**：不將無頭瀏覽器完整巡檢塞進預設 `bun run check`，保留 `bun run check` 的快速回饋；只有需要驗證瀏覽器互動時按需執行 `bun run playtest:web`（或先 `bun run build`）。
    - **退出碼約定**：`overallStatus === 'fail'` 回傳 exit code `1`；`pass` 與 `skip` 皆回傳 `0`，自動化呼叫端須檢查 JSON 的 `overallStatus` 欄位，不可只憑退出碼區分通過與略過。
    - **邊界聲明**：自動化無頭巡檢能抓到版面溢位、零寬高控制項與執行期例外，但**不等同真機觸控手感、聽感同步或實機相機錄影／匯出驗收**（見 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）。
+
+---
+
+## 58. 雙人舞 Lead／Follow 角色標籤與多角度示範片切換（#351）
+
+### 小朋友解說（ELI5）
+
+以前學雙人舞，老師有時會拍兩支影片：一支是「正面 Lead 男步」，一支是「背面 Follow 女步」。以前想換角度看，得先退出去重新翻資料夾找影片，很怕不小心把剛寫到一半的筆記弄丟。現在只要把兩支示範片貼上「角色（Lead／Follow／Solo）」和「視角（正面／背面／側面）」小貼紙，再連到同一個動作，畫面旁邊就會出現一排切換按鈕！按下切換前，它會先幫你檢查有沒有沒存檔的筆記或拍點；如果另一支影片剛好不在這台裝置上，它也會停下來提醒「缺片，需要另選原檔」並打開重連視窗，完全不會把你正在看的影片和其他角度的資料弄壞。
+
+### 技術原理與取捨
+
+1. **零升版向下相容資料模型（維持 `schemaVersion: 2`）**：
+   - 於 `Video` 新增選填欄位 `role?: 'lead' | 'follow' | 'solo' | 'unspecified'` 與 `angleLabel?: string`（≤200 字元），嚴格保持 `schemaVersion: 2` 與 IndexedDB store version `1`，避免與平行 PR #267（`preparations` v3）衝突。
+   - `web/library.js` 的 `validateBackup` 透過 `Object.hasOwn(videoRoles, v.role)` 嚴格拒絕非法角色字串與原型鍵；欄位未提供時保持省略，確保既有 v1／v2 備份與 `mergeBackup` 往返完全相容。
+   - `createShare` 維持既有允許清單，不自動將 `role`／`angleLabel` 納入分享 JSON。
+   - `matchesRoleAndAngle` 由 `web/library.js` 匯出，統一 `searchLibrary` 與多角度切換器的篩選語意（篩選 `unspecified` 一併匹配尚未填寫 `role` 的舊影片；`angleLabel` 採 NFKC 小寫子字串比對；角色或視角篩選啟用時不回傳無標記的孤立動作）。
+2. **純邏輯多角度模組（`web/multi-angle.js`）**：
+   - 新增零 DOM／IO 依賴的 `web/multi-angle.js` 並登記於 `scripts/web-assets.ts`（同步納入建置、本機伺服器、離線快取與打包白名單）。
+   - 重用既有 `Move` → `Marker.moveId` → `Video` 關聯（不新增第二份索引表、不破壞單片 `reference` asset 假設）：`listSiblingAnglesForVideo` 僅在同動作關聯至少 2 支不同影片時顯示 `#angle-switcher`，避免單片使用者多出空切換列；`listAnglesForMove` 供動作庫 `#move-results` 顯示角色／視角徽章與一鍵切換鈕。
+   - `evaluateAngleSwitchGuard` 固定防呆順序：先檢查目標存在／是否同片 → 阻擋未保存草稿（`beatDirty`、`marker-form`、`metadataDirty`、`moveDirty`）→ 檢查目標影片是否缺片（若缺片回傳含「缺片，需要另選原檔」的提示並指示導向既有 `openMediaRelink`，不切換 `currentVideoId` 或清空現有畫面）→ 若已有進行中比較則先要求確認，避免無聲清掉自拍預覽或跨角度錯綁 `activeTakeId`。
+   - `clampComparisonRangeForAngle` 在切換成功後保留原本的倍速、偏移與鏡像設定，僅將起訖時間安全夾限於新片長與 `MAX_COMPARISON_MS` 之內。
+3. **介面配置與資源安全取捨**：
+   - `#angle-switcher` 置於左側 `.video-card` 的 `#reference-stage` 下方，位於 `[data-deferred]` 與 `#compare` 之外，維持 `#358` 可見性／禁用邊界契約；同時於 `#practice` 新增 `#video-role`／`#video-angle`，並於 `#library-panel` 新增 `#library-role`／`#library-angle`。
+   - **取捨**：切換前透過 `loadCandidate` 先驗證並解碼目標視角影片，若解碼失敗或取消則還原原示範 URL／播放位置，且絕不改動原角度影片已儲存的 `beatGrid`、標記、take 或配方。若進行中比較經使用者確認切換，會明確解除舊角度 `activeTakeId` 並清空當次 `self` 預覽，避免後續編輯誤寫進原角度的 take；原角度的 take 與配方仍完整保留於 `state.data`。
+   - **未驗證邊界**：本功能目前以單元測試與純邏輯／VM 沙盒驗證，尚未完成手機 Safari／Chrome 實機多角度切換與重連驗收。

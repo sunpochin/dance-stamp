@@ -11,6 +11,20 @@ const id = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const text = (value, limit = 500) => typeof value === 'string' && value.length <= limit;
 export const moveStatuses = { wanted: '想練', practicing: '練習中', learned: '會了' };
+export const videoRoles = /** @type {const} */ ({ lead: 'Lead（領舞）', follow: 'Follow（跟舞）', solo: 'Solo（單人）', unspecified: '未指定角色' });
+const foldText = value => (value || '').normalize('NFKC').toLocaleLowerCase();
+/**
+ * 統一角色與視角篩選語意：篩選 unspecified 時一併涵蓋尚未填寫角色的舊資料。
+ * @param {Pick<import('./types').Video, 'role' | 'angleLabel'>} video
+ * @param {{ role?: string, angleLabel?: string }} [filters]
+ */
+export function matchesRoleAndAngle(video, filters = {}) {
+  const roleFilter = filters.role || '';
+  if (roleFilter && (roleFilter === 'unspecified' ? Boolean(video.role && video.role !== 'unspecified') : video.role !== roleFilter)) return false;
+  const angleFilter = (filters.angleLabel || '').trim();
+  if (angleFilter && !foldText(video.angleLabel).includes(foldText(angleFilter))) return false;
+  return true;
+}
 const courseDate = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(value);
@@ -71,6 +85,9 @@ export function validateBackup(input) {
     // 舊分享中的合法分類也須保留，不能升 v2 時把使用者明確加入的欄位丟掉。
     for (const field of ['teacher', 'danceStyle']) if (v[field] !== undefined) { check(text(v[field], 200)); classification[field] = v[field]; }
     if (v.recordedDate !== undefined) { check(courseDate(v.recordedDate)); classification.recordedDate = v.recordedDate; }
+    // 維持 schemaVersion v2 不升版；選填角色與視角標籤缺失時不補欄位，確保舊 v1/v2 備份位元組語意不變。
+    if (v.role !== undefined) { check(typeof v.role === 'string' && Object.hasOwn(videoRoles, v.role), '角色標籤不正確，沒有匯入任何資料。'); classification.role = v.role; }
+    if (v.angleLabel !== undefined) { check(text(v.angleLabel, 200), '視角標籤格式不正確，沒有匯入任何資料。'); classification.angleLabel = v.angleLabel; }
     out.videos.push({ id: v.id, title: v.title, durationMs: v.durationMs, revision: v.revision, ...classification, ...(v.beatGrid === undefined ? {} : { beatGrid: validateBeatGrid(v.beatGrid, v.durationMs) }) });
   }
   for (const move of input.moves) {
@@ -136,13 +153,14 @@ export function migrateLibrary(data) {
   validateBackup(data);
   return { ...structuredClone(data), schemaVersion: 2 };
 }
-/** @param {import('./types').Library} data @param {{keyword?: string, danceStyle?: string, teacher?: string, from?: string, to?: string, status?: string}} filters */
+/** @param {import('./types').Library} data @param {{keyword?: string, danceStyle?: string, teacher?: string, from?: string, to?: string, status?: string, role?: string, angleLabel?: string}} filters */
 export function searchLibrary(data, filters = {}) {
   // ponytail: 有上限的本機資料直接掃描，避免維護第二份離線索引與 migration。
-  const fold = value => (value || '').normalize('NFKC').toLocaleLowerCase();
-  const tokens = fold(filters.keyword).trim().split(/\s+/).filter(Boolean);
-  const matches = values => tokens.every(token => fold(values.join(' ')).includes(token));
-  const includes = (value, query) => fold(value).includes(fold(query));
+  const tokens = foldText(filters.keyword).trim().split(/\s+/).filter(Boolean);
+  const matches = values => tokens.every(token => foldText(values.join(' ')).includes(token));
+  const includes = (value, query) => foldText(value).includes(foldText(query));
+  const roleFilter = filters.role || '';
+  const angleFilter = (filters.angleLabel || '').trim();
   const videos = new Map(data.videos.map(v => [v.id, v]));
   const moves = new Map(data.moves.map(m => [m.id, m]));
   const markersByVideo = new Map(), markersByMove = new Map();
@@ -151,8 +169,8 @@ export function searchLibrary(data, filters = {}) {
       const group = map.get(key) || []; group.push(marker); map.set(key, group);
     }
   }
-  const videoScope = v => includes(v.teacher, filters.teacher) && (!filters.from || (v.recordedDate && v.recordedDate >= filters.from)) && (!filters.to || (v.recordedDate && v.recordedDate <= filters.to));
-  const courseText = v => [v.title, v.teacher, v.danceStyle, v.recordedDate];
+  const videoScope = v => includes(v.teacher, filters.teacher) && matchesRoleAndAngle(v, filters) && (!filters.from || (v.recordedDate && v.recordedDate >= filters.from)) && (!filters.to || (v.recordedDate && v.recordedDate <= filters.to));
+  const courseText = v => [v.title, v.teacher, v.danceStyle, v.recordedDate, v.role, v.role && Object.hasOwn(videoRoles, v.role) ? videoRoles[v.role] : '', v.angleLabel];
   const markerMatches = (marker, move) => {
     const v = videos.get(marker.videoId);
     return v && videoScope(v) && (includes(v.danceStyle, filters.danceStyle) || includes(move?.danceStyle, filters.danceStyle)) && matches([...courseText(v), marker.title, marker.note, move?.name, move?.danceStyle]);
@@ -160,7 +178,7 @@ export function searchLibrary(data, filters = {}) {
   const moveResults = data.moves.flatMap(move => {
     if (filters.status && move.status !== filters.status) return [];
     const markers = (markersByMove.get(move.id) || []).filter(m => markerMatches(m, move));
-    const standalone = !filters.teacher && !filters.from && !filters.to && includes(move.danceStyle, filters.danceStyle) && matches([move.name, move.danceStyle]);
+    const standalone = !filters.teacher && !filters.from && !filters.to && !roleFilter && !angleFilter && includes(move.danceStyle, filters.danceStyle) && matches([move.name, move.danceStyle]);
     return markers.length || standalone ? [{ move, markers }] : [];
   });
   const videoResults = data.videos.filter(v => {

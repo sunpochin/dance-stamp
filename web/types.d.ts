@@ -9,6 +9,8 @@ export interface Elements {
   "library-from": HTMLInputElement;
   "library-to": HTMLInputElement;
   "library-status": HTMLSelectElement;
+  "library-role": HTMLSelectElement;
+  "library-angle": HTMLInputElement;
   "library-reset": HTMLButtonElement;
   "search-summary": HTMLParagraphElement;
   "search-videos": HTMLUListElement;
@@ -21,6 +23,8 @@ export interface Elements {
   "video-teacher": HTMLInputElement;
   "video-style": HTMLInputElement;
   "video-date": HTMLInputElement;
+  "video-role": HTMLSelectElement;
+  "video-angle": HTMLInputElement;
   "marker-move": HTMLSelectElement;
   "beat-bpm": HTMLInputElement;
   "beat-first": HTMLInputElement;
@@ -32,6 +36,11 @@ export interface Elements {
   "beat-status": HTMLParagraphElement;
   "beat-position": HTMLParagraphElement;
   "reference-stage": HTMLDivElement;
+  "angle-switcher": HTMLElement;
+  "angle-switcher-title": HTMLParagraphElement;
+  "angle-switcher-role": HTMLSelectElement;
+  "angle-switcher-list": HTMLDivElement;
+  "angle-switcher-status": HTMLParagraphElement;
   "reference-recall-curtain": HTMLDivElement;
   "reference-recall-reveal": HTMLButtonElement;
   "reference-recall-cue": HTMLSpanElement;
@@ -394,7 +403,8 @@ export interface TempoRampConfig { startRate: number; targetRate: number; mode: 
 export interface TempoRampRestPlan { mode: TempoRampRestMode; beats: number; intervalMs: number; durationMs: number }
 export interface TempoRampState { phase: TempoRampPhase; config: TempoRampConfig; schedule: number[]; roundIndex: number; completedRounds: number; currentRate: number; nextRoundIndex: number | null; nextRate: number | null; restDurationMs: number; restRemainingMs: number; restBeatTotal: number; restBeatIntervalMs: number; restBeatRemaining: number; pausedFrom: 'playing' | 'resting' | null }
 export type TempoRampEvent = { type: 'START' } | { type: 'ROUND_ENDED' } | { type: 'REST_TICK'; remainingMs: number } | { type: 'PAUSE' } | { type: 'RESUME' } | { type: 'CANCEL' } | { type: 'RESET' };
-export interface Video { id: string; title: string; durationMs: number; revision: number; teacher?: string; danceStyle?: string; recordedDate?: string; beatGrid?: BeatGrid }
+export type VideoRole = 'lead' | 'follow' | 'solo' | 'unspecified';
+export interface Video { id: string; title: string; durationMs: number; revision: number; teacher?: string; danceStyle?: string; recordedDate?: string; beatGrid?: BeatGrid; role?: VideoRole; angleLabel?: string }
 export interface Asset { id: string; videoId?: string; kind: 'reference' | 'take' | 'vs'; byteLength: number; mimeType: string; originalName?: string; durationMs?: number; mediaIncluded?: boolean; state?: 'session-only' | 'copying' | 'ready' | 'missing' | 'interrupted' | 'failed'; storageKind?: 'session' | 'indexeddb' | 'external' }
 export interface Marker { id: string; videoId: string; startMs: number; endMs?: number; title: string; note: string; revision: number; moveId?: string }
 export interface Move { id: string; name: string; danceStyle: string; status: 'wanted' | 'practicing' | 'learned'; revision: number }
