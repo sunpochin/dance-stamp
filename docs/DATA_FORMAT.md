@@ -241,3 +241,9 @@ v2 的 `exports[].presentation` 是可選欄位；缺少時沿用左右並排。
 新表加入既有依賴閉包 `preparations.videoId → videos`，外來／衝突匯入重寫關聯、保留副本且重匯冪等。進度與收尾均走既有 metadata 原子交易，quota、取消、過期 revision 及保存未確認沿原保全流程；UI 不先顯示成功，不清庫重試。缺片可讀紀錄，短於 B 的實際媒體不能啟動該片段。移除媒體副本或 take 不刪準備；刪整份影片筆記才在列出筆數、本人確認後移除。實作與版本證據見 [#259](PRACTICE_SESSIONS.md#首版操作與驗證2026-11-05)。
 
 未合併候選相容界線：同票 PR #262 的 v3 使用 segments／sessions／practiceChoices，並非此版 preparations 格式。本版明確要求 v3 準備表，缺表拒絕、舊資料保留；未宣稱遷移該候選。使用過舊候選的人須保留原版本與備份，不能在同一資料環境直接替換或手動改 schemaVersion；兩 PR 的整合／遷移需另審。main v1／v2 的讀取與完整備份不受此限制。
+
+## 離線「練舞小卡 QR Code」輕量格式（#350）
+
+白話說，這張小卡就像寫給舞伴的小紙條，只寫舞名、BPM、第 1 拍和幾句關鍵拍點，塞得進一張手機拍得到的 QR Code 裡；它自己有獨立的小格式編號，不會更動本機完整備份的儲存格式（本機完整備份已依第 13 節採 `schemaVersion: 3`，筆記分享封套仍為 `2` 且不含私人準備表），收到小卡後再安全轉成新筆記，連上舞伴自己的影片就能開跳。
+
+技術規範：離線練舞小卡採獨立封套 `format: "dance-stamp-qr-card"`、`schemaVersion: 1`（不更動既有備份格式定義；本機完整備份為第 13 節之 `Library.schemaVersion: 3` 含 `preparations`），嚴格白名單僅允許 `title`、選填成對 `bpm`／`firstBeatMs`／`countInBeats` 與 `markers`（`startMs`、`endMs`、`title`、`note`），並以 UTF-8 `1,800` bytes 為明確拒絕上限。匯入時經 `qrCardToShareLibrary` 透過 SHA-256 UUIDv8 轉為標準 `kind: "share"`、`schemaVersion: 2` 封套（私人 `preparations` 表必空）交由 `planBackupImport` 重建本機 ID 與冪等檢查；在尚未連結影片前，暫以 `max(1000, maxMarkerMs, firstBeatMs + 1000)` 作為最小片長，待首次確認連結較長示範影片時同步更新為實際片長。詳見 `TECHNICAL.md` 與 `web/qr-note-card.js`。

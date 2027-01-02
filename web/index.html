@@ -12,7 +12,7 @@
   <header><span class="eyebrow">DANCE STAMP / WEB PREVIEW</span><h1>看示範影片，對照練習影片。</h1>
     <p>先選示範影片，再選練習影片；對齊同一個動作，一起看、存成左右並排或疊影影片。</p>
     <!-- 另開工具以保留原工作台的當次影片，不能靠重新載入找回未保存的 File。 -->
-    <div class="actions"><button type="button" id="try-demo" class="demo-trigger">試用內建範例（免上傳）</button><button type="button" id="clear-demo" hidden>清除範例</button><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-preparation" aria-pressed="false">準備練舞</button><button type="button" id="open-cloud">個人雲端／影片連結</button><button type="button" id="open-feedback">複製診斷回饋</button></div>
+    <div class="actions"><button type="button" id="try-demo" class="demo-trigger">試用內建範例（免上傳）</button><button type="button" id="clear-demo" hidden>清除範例</button><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-preparation" aria-pressed="false">準備練舞</button><button type="button" id="open-cloud">個人雲端／影片連結</button><button type="button" id="open-qr-card">離線小卡 QR</button><button type="button" id="open-feedback">複製診斷回饋</button></div>
     <nav class="actions" aria-label="練習入口" data-deferred><button type="button" id="existing-mode" aria-pressed="false">比較已有影片</button><a href="#library-panel">繼續之前的練習</a></nav>
     <!-- 顯示受測瀏覽器，讓使用者先選能重現完整流程的環境。 -->
     <p class="notice" data-deferred>桌面 Chrome 預覽版。筆記及完成的自拍保存在此瀏覽器，請定期備份；Safari 匯出與手機支援尚未通過驗收。</p>
@@ -690,6 +690,58 @@
       <button type="button" id="feedback-select">選取全部（手動複製）</button>
       <button type="button" id="feedback-stop" class="stop" hidden>停止／取消目前媒體操作</button>
       <button type="button" id="feedback-close">關閉</button>
+    </div>
+  </dialog>
+  <!-- 離線練舞小卡 QR Code 入口與彈窗置於精簡模式與禁用 fieldset 之外，免雲端免影片即可交換節拍與簡短標記。 -->
+  <dialog id="qr-card-dialog" aria-labelledby="qr-card-dialog-title" aria-describedby="qr-card-privacy-note">
+    <h2 id="qr-card-dialog-title">無伺服器離線「練舞小卡 QR Code」</h2>
+    <p id="qr-card-privacy-note" class="hint">100% 離線在本機產生與解析，零外部網路呼叫。只帶白名單欄位（格式版本、動作／課程名稱、BPM、第一拍、倒數與選定短標記），絕不含影片、原檔名、裝置識別、token 或雲端網址。</p>
+    <div class="qr-card-sections">
+      <section class="qr-card-section" aria-labelledby="qr-card-export-title">
+        <h3 id="qr-card-export-title">產生小卡 QR Code 分享給舞伴</h3>
+        <div class="settings">
+          <label for="qr-card-title">動作／課程名稱<input id="qr-card-title" type="text" maxlength="120" placeholder="例如：Salsa Shine 第 1 段"></label>
+          <label for="qr-card-bpm">原速 BPM（20–300，選填）<input id="qr-card-bpm" type="number" min="20" max="300" step="any" placeholder="例如：176"></label>
+          <label for="qr-card-first-sec">第一拍位置（秒，選填）<input id="qr-card-first-sec" type="number" min="0" step="0.001" placeholder="例如：2.4"></label>
+          <label for="qr-card-count-in">錄影倒數<select id="qr-card-count-in"><option value="0">不指定／依秒數</option><option value="4">4 拍</option><option value="8">8 拍</option></select></label>
+        </div>
+        <label class="check-label"><input id="qr-card-include-notes" type="checkbox">包含所選標記的短筆記正文（預設關閉以保護私人備註）</label>
+        <div id="qr-card-marker-list" class="qr-card-marker-list"></div>
+        <fieldset class="qr-card-quick-add"><legend>補充一筆臨時小抄標記（不影響原本機影片，可直接編入小卡）</legend>
+          <div class="settings">
+            <label for="qr-card-quick-start">時間（秒）<input id="qr-card-quick-start" type="number" min="0" step="0.001" placeholder="例如：3.764"></label>
+            <label for="qr-card-quick-title">提示標題<input id="qr-card-quick-title" type="text" maxlength="80" placeholder="例如：第 5 拍"></label>
+            <label for="qr-card-quick-note">短筆記（選填）<input id="qr-card-quick-note" type="text" maxlength="300" placeholder="例如：注意收手"></label>
+          </div>
+          <button type="button" id="qr-card-add-quick">加入此標記到小卡</button>
+        </fieldset>
+        <div class="actions">
+          <button type="button" id="qr-card-generate" class="primary">離線產生 QR Code</button>
+          <button type="button" id="qr-card-download-svg" disabled>下載 QR SVG 圖檔</button>
+          <button type="button" id="qr-card-copy-payload" disabled>複製小卡純文字</button>
+        </div>
+        <p id="qr-card-status" class="hint" role="status" aria-live="polite">填寫節拍或勾選標記後即可離線產生 QR Code（安全上限 1,800 bytes UTF-8）。</p>
+        <div id="qr-card-svg-box" class="qr-card-svg-box" hidden></div>
+        <details><summary>檢視小卡純文字內容（JSON）</summary><textarea id="qr-card-payload-preview" rows="5" readonly aria-label="練舞小卡純文字 JSON 預覽"></textarea></details>
+      </section>
+      <section class="qr-card-section" aria-labelledby="qr-card-import-title">
+        <h3 id="qr-card-import-title">掃描／貼上舞伴的練舞小卡</h3>
+        <p class="hint">僅將解碼內容視為純文字資料驗證，絕不執行 HTML、腳本或外部網址跳轉；不會覆蓋本機既有筆記。</p>
+        <div id="qr-card-import-scan-wrap" hidden>
+          <label class="file-label">選擇本機 QR Code 圖片掃描（離線）<input id="qr-card-scan-file" type="file" accept="image/*"></label>
+        </div>
+        <label for="qr-card-import-input">貼上 QR Code 解碼文字（JSON）<textarea id="qr-card-import-input" rows="4" placeholder='{"format":"dance-stamp-qr-card","schemaVersion":1,...}'></textarea></label>
+        <div class="actions">
+          <button type="button" id="qr-card-import-preview-btn">驗證並預覽小卡</button>
+          <button type="button" id="qr-card-import-confirm" class="primary" disabled>確認匯入到本機筆記</button>
+        </div>
+        <p id="qr-card-import-status" class="hint" role="status" aria-live="polite"></p>
+        <div id="qr-card-import-readable" class="qr-card-import-readable"></div>
+      </section>
+    </div>
+    <div class="actions">
+      <button type="button" id="qr-card-stop" class="stop" hidden>停止／取消目前媒體操作</button>
+      <button type="button" id="qr-card-close">關閉</button>
     </div>
   </dialog>
   <footer data-deferred>免費 · 非商用 · 影片預設留在裝置</footer>

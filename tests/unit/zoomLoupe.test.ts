@@ -1,6 +1,7 @@
 /* 檔案用途：驗證局部放大鏡純幾何轉換、鏡像平移對稱性、人物框疊加與共用繪圖器邊界夾限。所在層：純邏輯回歸。主要關聯：web/zoom-loupe.js、web/comparison-renderer.js、web/follow.js。 */
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import {
   LOUPE_PRESETS,
   MIN_CROP_PX,
@@ -40,6 +41,7 @@ function surface() {
     drawImage(...args: unknown[]) { calls.push(['drawImage', ...args]) },
     beginPath() {}, rect(...args: number[]) { calls.push(['clipRect', ...args]) }, clip() {},
   }
+  // 單元測試不啟用 DOM，僅實作渲染器實際呼叫到的最小 2D 繪圖介面作為測試替身。
   return { context: context as unknown as CanvasRenderingContext2D, calls }
 }
 
@@ -199,6 +201,7 @@ test('comparison-renderer 整合：單側鏡像同步放大、標籤保持正向
   const sources = { reference: { frame: throwingFrame, track: null }, self: { frame: throwingFrame, track: null } }
   expect(() => drawLayer(context, sources.reference, 640, 672, true, identity, 0.5, 0.5, loupe)).toThrow('boom')
   expect(context.globalAlpha).toBe(1)
+  // drawAdjustedSide 只把 original 原樣轉交給替身 context.drawImage，無需完整 DOM HTMLCanvasElement。
   expect(() => drawAdjustedSide(context, {} as HTMLCanvasElement, sources, value, [1, 0, 0, 2, 0, 0], loupe)).toThrow('boom')
   expect(calls.slice(-2)).toEqual([['restore'], ['restore']])
 })
@@ -214,4 +217,176 @@ test('main.js 未勾選匯出放大鏡時明確回傳 null，避免觸發 draw/d
   expect(ptsCore).toContain('drawOverlay(context, 1280, 720, sources, recipe, presentation, loupe)')
   expect(ptsCore).toContain('drawSideBySide(context, sources, recipe, loupe)')
   expect(ptsCore).toContain("throw Error('放大鏡設定無效。')")
+})
+
+function extractMainFunction(source: string, name: string): string {
+  const multiline = source.match(new RegExp(`function ${name}\\([^\\n]*\\n[^]*?\\n\\}`))
+  if (multiline) return multiline[0]
+  const singleLine = source.match(new RegExp(`function ${name}\\([^\\n]*\\{[^\\n]*\\}`))
+  if (singleLine) return singleLine[0]
+  throw new Error(`找不到函式：${name}`)
+}
+
+test('loupe-export 匯出後變更來源 URL（例如重開已保存 take），#output-status 立即提示這是先前設定的 VS', () => {
+  const source = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const nodes = new Map<string, {
+    value: string
+    defaultValue: string
+    textContent: string
+    checked: boolean
+    disabled: boolean
+    hidden: boolean
+    max: string
+    attributes: Map<string, string>
+    setAttribute(name: string, val: string): void
+  }>()
+  const node = (id: string) => {
+    const existing = nodes.get(id)
+    if (existing) return existing
+    const created = {
+      value: id.endsWith('-scale') ? '100' : id.endsWith('-x') || id.endsWith('-y') ? '0' : '',
+      defaultValue: id.endsWith('-scale') ? '100' : id.endsWith('-x') || id.endsWith('-y') ? '0' : '',
+      textContent: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      max: '0',
+      attributes: new Map<string, string>(),
+      setAttribute(name: string, val: string) { this.attributes.set(name, val) },
+    }
+    nodes.set(id, created)
+    return created
+  }
+  node('export-layout').value = 'side-by-side'
+  node('overlay-opacity').value = '50'
+  node('scrub').value = '0'
+  node('loupe-export').checked = true
+
+  const overlay = node('overlay')
+  const adjustedSide = node('adjusted-side')
+  const urls = new Map<string, string>([
+    ['reference', 'blob:ref-1'],
+    ['self', 'blob:self-1'],
+  ])
+  const comparisonValue = {
+    startMs: 0,
+    endMs: 3000,
+    rate: 1,
+    offsetMs: 0,
+    selfDurationMs: 3000,
+    referenceMirror: false,
+    selfMirror: false,
+  }
+  const overlayLayoutFields = [
+    ['overlay-reference-scale', 'overlay-reference-scale-value'],
+    ['overlay-reference-x', 'overlay-reference-x-value'],
+    ['overlay-reference-y', 'overlay-reference-y-value'],
+    ['overlay-self-scale', 'overlay-self-scale-value'],
+    ['overlay-self-x', 'overlay-self-x-value'],
+    ['overlay-self-y', 'overlay-self-y-value'],
+  ] as const
+  const adjustedSideFields = [
+    ['adjusted-reference-scale', 'adjusted-reference-scale-value'],
+    ['adjusted-reference-x', 'adjusted-reference-x-value'],
+    ['adjusted-reference-y', 'adjusted-reference-y-value'],
+    ['adjusted-self-scale', 'adjusted-self-scale-value'],
+    ['adjusted-self-x', 'adjusted-self-x-value'],
+    ['adjusted-self-y', 'adjusted-self-y-value'],
+  ] as const
+  const loupePresetButtons = [
+    ['full', 'loupe-full'],
+    ['footwork', 'loupe-footwork'],
+    ['upper-frame', 'loupe-upper-frame'],
+  ] as const
+
+  const context: Record<string, unknown> = {
+    $: node,
+    urls,
+    overlay,
+    adjustedSide,
+    active: null,
+    referenceDurationMs: 3000,
+    selfDurationMs: 3000,
+    activeTakeId: 'take-1',
+    pendingTakeId: null,
+    pendingLinkId: null,
+    currentVideoId: 'video-1',
+    state: { data: { takes: [{ id: 'take-1', cameraAssetId: 'asset-1' }] } },
+    overlaySources: 'blob:ref-1\nblob:self-1',
+    loupeState: presetLoupe('footwork'),
+    overlayLayoutFields,
+    adjustedSideFields,
+    loupePresetButtons,
+    comparisonElapsedMs: 0,
+    outputBlob: new Blob(['synthetic-vs']),
+    outputRecipe: undefined,
+    presetLoupe,
+    normalizeLoupe,
+    isDefaultLoupe,
+    loupeLabel,
+    recipe: () => comparisonValue,
+    comparison: () => ({ durationMs: 3000, lowerMs: 0 }),
+    following: {
+      assertCoverage() {},
+      signature: () => 'none',
+    },
+    draw() {},
+    drawOverlay() {},
+    drawAdjustedSide() {},
+    updateOverlayControls() {
+      overlay.hidden = !context.overlayAvailable()
+    },
+    updateSourceTimelines() {},
+    Error,
+    Math,
+    Number,
+    String,
+    JSON,
+  }
+  const functions = [
+    'overlayAvailable',
+    'syncOverlaySources',
+    'resetOverlayLayout',
+    'resetAdjustedSide',
+    'currentLoupe',
+    'currentExportLoupe',
+    'updateLoupeStatus',
+    'syncLoupeControls',
+    'resetLoupe',
+    'overlayPresentation',
+    'currentPresentation',
+    'recipeSignature',
+    'updateIntersection',
+  ].map(name => extractMainFunction(source, name))
+
+  // 直接在隔離 VM 執行 main.js 真實控制函式，確保重設順序不會在日後重構時回退。
+  const vmApi = runInNewContext(
+    `${functions.join('\n')}\n;({ updateIntersection, recipeSignature, currentExportLoupe, overlayAvailable })`,
+    context,
+  )
+  context.overlayAvailable = vmApi.overlayAvailable
+  context.outputRecipe = vmApi.recipeSignature(comparisonValue, vmApi.currentExportLoupe())
+
+  // 來源未變時仍對應目前放大鏡設定；重開 take 取得新 URL 後，必須先重設放大鏡再比對 outputRecipe。
+  vmApi.updateIntersection()
+  expect(node('output-status').textContent).toBe('這支左右並排影片對應目前的比較設定。')
+
+  urls.set('self', 'blob:self-reopened')
+  vmApi.updateIntersection()
+  expect(context.overlaySources).toBe('blob:ref-1\nblob:self-reopened')
+  expect(context.loupeState).toEqual(presetLoupe('full'))
+  expect(node('loupe-export').checked).toBe(false)
+  expect(node('output-status').textContent).toBe('這是先前設定的 VS，原檔仍保留；若要目前設定的畫面，請重新匯出。')
+
+  // 疊影自訂版面匯出後若來源 URL 變更，同樣應先重設版面滑桿再判定是否符合目前設定。
+  node('export-layout').value = 'overlay'
+  node('overlay-self-scale').value = '125'
+  context.outputRecipe = vmApi.recipeSignature(comparisonValue, null)
+  vmApi.updateIntersection()
+  expect(node('output-status').textContent).toBe('這支疊影影片對應目前的比較設定。')
+
+  urls.set('self', 'blob:self-reopened-2')
+  vmApi.updateIntersection()
+  expect(node('overlay-self-scale').value).toBe('100')
+  expect(node('output-status').textContent).toBe('這是先前設定的 VS，原檔仍保留；若要目前設定的畫面，請重新匯出。')
 })
