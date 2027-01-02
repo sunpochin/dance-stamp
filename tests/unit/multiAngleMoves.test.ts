@@ -555,6 +555,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       ['media-dialog', { open: false }],
       ['delete-dialog', { open: false }],
       ['share-dialog', { open: false }],
+      ['qr-card-dialog', { open: false }],
     ])
     const ctx = {
       state: { data },

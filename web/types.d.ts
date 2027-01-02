@@ -345,6 +345,33 @@ export interface Elements {
   "voice-cue-toggle": HTMLInputElement;
   "voice-cue-privacy": HTMLParagraphElement;
   "voice-cue-status": HTMLParagraphElement;
+  "open-qr-card": HTMLButtonElement;
+  "qr-card-dialog": HTMLDialogElement;
+  "qr-card-title": HTMLInputElement;
+  "qr-card-bpm": HTMLInputElement;
+  "qr-card-first-sec": HTMLInputElement;
+  "qr-card-count-in": HTMLSelectElement;
+  "qr-card-include-notes": HTMLInputElement;
+  "qr-card-marker-list": HTMLDivElement;
+  "qr-card-quick-start": HTMLInputElement;
+  "qr-card-quick-title": HTMLInputElement;
+  "qr-card-quick-note": HTMLInputElement;
+  "qr-card-add-quick": HTMLButtonElement;
+  "qr-card-generate": HTMLButtonElement;
+  "qr-card-status": HTMLParagraphElement;
+  "qr-card-svg-box": HTMLDivElement;
+  "qr-card-payload-preview": HTMLTextAreaElement;
+  "qr-card-download-svg": HTMLButtonElement;
+  "qr-card-copy-payload": HTMLButtonElement;
+  "qr-card-import-input": HTMLTextAreaElement;
+  "qr-card-import-scan-wrap": HTMLDivElement;
+  "qr-card-scan-file": HTMLInputElement;
+  "qr-card-import-preview-btn": HTMLButtonElement;
+  "qr-card-import-status": HTMLParagraphElement;
+  "qr-card-import-readable": HTMLDivElement;
+  "qr-card-import-confirm": HTMLButtonElement;
+  "qr-card-stop": HTMLButtonElement;
+  "qr-card-close": HTMLButtonElement;
   "clip-trim-panel": HTMLDetailsElement;
   "clip-trim-controls": HTMLFieldSetElement;
   "clip-trim-source-info": HTMLParagraphElement;
@@ -365,6 +392,9 @@ export interface Elements {
   "clip-trim-use-reference": HTMLButtonElement;
   "clip-trim-discard": HTMLButtonElement;
 }
+export interface QrNoteCardMarker { startMs: number; endMs?: number; title: string; note?: string }
+export interface QrNoteCard { format: 'dance-stamp-qr-card'; schemaVersion: 1; title: string; bpm?: number; firstBeatMs?: number; countInBeats?: 0 | 4 | 8; markers: QrNoteCardMarker[] }
+export interface QrNoteCardInput { title: unknown; bpm?: unknown; firstBeatMs?: unknown; countInBeats?: unknown; markers?: unknown }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export type TempoRampMode = 'step' | 'rounds';
 export type TempoRampRestMode = 'beats' | 'seconds';

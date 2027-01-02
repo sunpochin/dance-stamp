@@ -232,3 +232,9 @@ v2 的 `exports[].presentation` 是可選欄位；缺少時沿用左右並排。
   - 同一個 `Move` 透過既有 `Marker.moveId` 關聯多支 `Video`，各自保留獨立的 `beatGrid`、標記、reference `Asset`、take 與比較配方。
   - 篩選 `role: 'unspecified'` 會一併涵蓋尚未填寫角色的舊影片；`angleLabel` 採 NFKC 不分大小寫子字串比對。
   - `planBackupImport` 會把 `role`／`angleLabel` 納入 canonical 比對；若同一影片的角色或視角與本機不同，會建立獨立副本並重寫下游關聯，重匯保持冪等。
+
+## 離線「練舞小卡 QR Code」輕量格式（#350）
+
+白話說，這張小卡就像寫給舞伴的小紙條，只寫舞名、BPM、第 1 拍和幾句關鍵拍點，塞得進一張手機拍得到的 QR Code 裡；它自己有獨立的小格式編號，完全不會去改原本完整備份的儲存格式（`schemaVersion` 依然維持 `2`），收到小卡後再安全轉成新筆記，連上舞伴自己的影片就能開跳。
+
+技術規範：離線練舞小卡採獨立封套 `format: "dance-stamp-qr-card"`、`schemaVersion: 1`（故意不更動完整備份 `Library.schemaVersion: 2`），嚴格白名單僅允許 `title`、選填成對 `bpm`／`firstBeatMs`／`countInBeats` 與 `markers`（`startMs`、`endMs`、`title`、`note`），並以 UTF-8 `1,800` bytes 為明確拒絕上限。匯入時經 `qrCardToShareLibrary` 透過 SHA-256 UUIDv8 轉為標準 `kind: "share"`、`schemaVersion: 2` 封套交由 `planBackupImport` 重建本機 ID 與冪等檢查；在尚未連結影片前，暫以 `max(1000, maxMarkerMs, firstBeatMs + 1000)` 作為最小片長，待首次確認連結較長示範影片時同步更新為實際片長。詳見 `TECHNICAL.md` 與 `web/qr-note-card.js`。
