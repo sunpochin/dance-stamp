@@ -132,6 +132,39 @@
       </div>
       <p class="hint">比較每次最多 5 分鐘，放慢後的時間也要計入。更長的影片先在這裡選片段，再載入右片；原片不會被裁切。輸出約需同等時間，請保持頁面在前景。</p>
     </fieldset>
+    <!-- 課後快剪置於 #controls 內（非 [data-deferred]、非 #compare），精簡介面即可用，且在儲存未確認時隨 #controls 一併停用。 -->
+    <details id="clip-trim-panel" class="clip-trim-panel">
+      <summary>課後快剪：本機裁切精華片段（另存新副本，不覆蓋原長片）</summary>
+      <fieldset id="clip-trim-controls" class="clip-trim-controls">
+        <legend class="visually-hidden">本機精華片段裁切設定</legend>
+        <p id="clip-trim-source-info" class="hint">尚未載入示範影片。載入後可在本機剪下想反覆練習的精華片段，預設另存新副本，原長片不會被覆蓋或刪除。</p>
+        <div class="settings">
+          <label>裁切開始（秒）<input id="clip-trim-start" type="number" min="0" value="0" step="0.001" disabled></label>
+          <label>裁切結束（秒）<input id="clip-trim-end" type="number" min="0" step="0.001" disabled></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="clip-trim-from-segment" disabled>套用上方片段起訖</button>
+          <button type="button" id="clip-trim-set-start" disabled>起點設為目前畫面</button>
+          <button type="button" id="clip-trim-set-end" disabled>終點設為目前畫面</button>
+        </div>
+        <label class="check-label"><input id="clip-trim-prefer-remux" type="checkbox" checked>優先快速無損重封裝（必要時自動精準重編碼，保留音訊軌）</label>
+        <p id="clip-trim-plan" class="hint">全程本機處理、零上傳、不帶入原檔名、不打分數；實際檔案大小於裁切完成後顯示。</p>
+        <div class="actions">
+          <button type="button" id="clip-trim-run" class="primary" disabled>裁切並另存新副本</button>
+          <button type="button" id="clip-trim-cancel" class="stop" hidden>停止裁切</button>
+        </div>
+        <progress id="clip-trim-progress" max="1" value="0" aria-label="本機裁切進度" hidden></progress>
+      </fieldset>
+      <p id="clip-trim-status" class="hint" role="status" aria-live="polite">選取示範影片後即可設定精華片段範圍。</p>
+      <div id="clip-trim-result" class="clip-trim-result" hidden>
+        <p id="clip-trim-result-summary" class="clip-trim-result-summary"></p>
+        <div class="actions">
+          <a id="clip-trim-download" href="#clip-trim-panel" download="dance-clip.mp4">下載精華片段副本</a>
+          <button type="button" id="clip-trim-use-reference" disabled>用這份副本當示範影片（原長片保留）</button>
+          <button type="button" id="clip-trim-discard">清除預覽副本</button>
+        </div>
+      </div>
+    </details>
     <!-- 已有影片不需先讀相機設定；原生 details 讓錄影仍能用鍵盤展開。 -->
     <details id="camera-tools" data-deferred><summary>還沒練習影片？邊看示範邊錄影</summary>
       <p>先選上方老師影片與片段，再開啟相機。錄好的影片會放在右邊「練習影片」。</p>
