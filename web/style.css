@@ -229,3 +229,15 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) :is(#con
 .voice-cue-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
 .voice-cue-toggle input[type="checkbox"][switch]:disabled { cursor: default; opacity: .5; }
 .voice-cue-bar .hint { margin: 0; }
+/* 同動作多角度切換列貼近左側示範播放器，手機寬度下自動換行且維持明確選取與缺片提示。 */
+.angle-switcher { margin: 10px 0 12px; padding: 10px 12px; border: 1px solid #455258; border-radius: 8px; background: #141c20; display: grid; gap: 8px; }
+.angle-switcher[hidden] { display: none; }
+.angle-switcher-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.angle-switcher-title { margin: 0; font-size: .92rem; font-weight: 650; color: #b9f2c8; }
+.angle-switcher-filter { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; font-size: .85rem; color: #c5ced0; }
+.angle-switcher-select { width: auto; min-height: 36px; padding: 4px 8px; }
+.angle-switcher-list, .move-angle-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+.angle-switcher-btn { min-height: 40px; padding: 6px 12px; }
+.angle-switcher-btn[aria-pressed="true"] { border-color: #b9f2c8; background: #1a3529; color: #f4f2ee; }
+.angle-switcher-btn[data-missing="true"] { border-style: dashed; }
+.angle-switcher .hint { margin: 0; }

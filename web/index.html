@@ -62,6 +62,15 @@
             <button type="button" id="recall-fs-exit">離開全螢幕盲練</button>
           </div>
         </div>
+        <!-- 獨立於 [data-deferred] 與 #compare 之外，同動作掛載多支角度影片時才顯示一鍵切換列。 -->
+        <section id="angle-switcher" class="angle-switcher" aria-label="同動作多角度示範片切換" hidden>
+          <div class="angle-switcher-header">
+            <p id="angle-switcher-title" class="angle-switcher-title">同動作示範視角</p>
+            <label class="angle-switcher-filter">角色篩選<select id="angle-switcher-role" class="angle-switcher-select"><option value="">全部</option><option value="lead">Lead（領舞）</option><option value="follow">Follow（跟舞）</option><option value="solo">Solo（單人）</option><option value="unspecified">未指定角色</option></select></label>
+          </div>
+          <div id="angle-switcher-list" class="actions angle-switcher-list"></div>
+          <p id="angle-switcher-status" class="hint" role="status" aria-live="polite"></p>
+        </section>
         <div class="follow-tools"><button type="button" id="reference-follow" disabled>框選老師並自動跟隨</button>
           <label class="check-label"><input type="checkbox" id="reference-follow-enabled" disabled>啟用老師跟隨裁切</label><button type="button" id="reference-follow-clear" disabled>清除老師選框</button>
           <p id="reference-follow-status" class="hint" role="status">尚未框選，使用完整畫面。</p></div>
@@ -368,7 +377,7 @@
   </div>
   <fieldset id="practice" data-deferred disabled><legend>練習與時間筆記</legend>
     <label>影片標題<input id="video-title" maxlength="500"></label><button type="button" id="save-title">儲存標題</button>
-    <div class="settings"><label>課程老師<input id="video-teacher" maxlength="200"></label><label>課程舞風<input id="video-style" maxlength="200"></label><label>課程日期<input id="video-date" type="date"></label></div><p class="hint">「儲存標題」也會保存老師、舞風與日期；日期由你填寫，不以檔案時間猜測。</p>
+    <div class="settings"><label>課程老師<input id="video-teacher" maxlength="200"></label><label>課程舞風<input id="video-style" maxlength="200"></label><label>課程日期<input id="video-date" type="date"></label><label>示範角色<select id="video-role"><option value="">未設定</option><option value="lead">Lead（領舞）</option><option value="follow">Follow（跟舞）</option><option value="solo">Solo（單人）</option><option value="unspecified">未指定角色</option></select></label><label>視角標籤<input id="video-angle" maxlength="200" placeholder="例如：正面、背面、側面"></label></div><p class="hint">「儲存標題」也會保存老師、舞風、日期、示範角色與視角標籤；日期由你填寫，不以檔案時間猜測。</p>
     <div class="settings"><label>練習速度<select id="practice-rate"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select></label><label><input id="practice-mirror" type="checkbox">鏡像練習畫面</label></div>
     <p id="pitch-status" class="hint" role="status"></p>
     <details><summary>手動 BPM 與八拍</summary>
@@ -440,7 +449,7 @@
     </details>
     <details><summary>分類搜尋與動作庫</summary>
       <p>先開啟課程填寫老師、舞風和日期，再把各課程的標記連到同一動作。狀態由你決定，錄影次數不會自動改成「會了」。</p>
-      <div class="settings"><label>搜尋關鍵字<input id="library-keyword" type="search" maxlength="500" placeholder="動作、標題或筆記"></label><label>搜尋舞風<input id="library-style" maxlength="200"></label><label>搜尋老師<input id="library-teacher" maxlength="200"></label><label>課程日期從<input id="library-from" type="date"></label><label>課程日期到<input id="library-to" type="date"></label><label>搜尋練習狀態<select id="library-status"><option value="">全部</option><option value="wanted">想練</option><option value="practicing">練習中</option><option value="learned">會了</option></select></label></div>
+      <div class="settings"><label>搜尋關鍵字<input id="library-keyword" type="search" maxlength="500" placeholder="動作、標題或筆記"></label><label>搜尋舞風<input id="library-style" maxlength="200"></label><label>搜尋老師<input id="library-teacher" maxlength="200"></label><label>課程日期從<input id="library-from" type="date"></label><label>課程日期到<input id="library-to" type="date"></label><label>搜尋練習狀態<select id="library-status"><option value="">全部</option><option value="wanted">想練</option><option value="practicing">練習中</option><option value="learned">會了</option></select></label><label>搜尋角色<select id="library-role"><option value="">全部</option><option value="lead">Lead（領舞）</option><option value="follow">Follow（跟舞）</option><option value="solo">Solo（單人）</option><option value="unspecified">未指定角色</option></select></label><label>搜尋視角<input id="library-angle" maxlength="200" placeholder="正面、背面或側面"></label></div>
       <button id="library-reset" type="button">清除搜尋條件</button><p id="search-summary" role="status"></p>
       <h3>課程搜尋結果</h3><ul id="search-videos"></ul>
       <h3>動作與練習歷史</h3><p class="hint">歷史列出與動作片段重疊的 take；編輯片段範圍或解除關聯會改變此清單，原 take 與比較配方保留。</p><ul id="move-results"></ul>

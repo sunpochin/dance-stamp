@@ -1,7 +1,8 @@
 /* 檔案用途：串起 M0 選片、相機、校正與單一 VS 成檔。所在層：獨立 Web 原型。主要關聯：timeline.js、recorder.js、MEDIA_PROBE.md。 */
 import { comparison, positions, contain, validateMarkerRange, captureDuration, MAX_COMPARISON_MS, advanceCaptureBudget } from './timeline.js';
 import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record, extension, cameraError } from './recorder.js';
-import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, searchLibrary, practiceHistory, newLibrary } from './library.js';
+import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, videoRoles, searchLibrary, practiceHistory, newLibrary } from './library.js';
+import { formatVideoAngleBadge, formatAngleDisplayLabel, listAnglesForMove, listSiblingAnglesForVideo, evaluateAngleSwitchGuard, clampComparisonRangeForAngle } from './multi-angle.js';
 import { DEMO_IDS, DEMO_SPEC, buildDemoLibrary, guardDemoActivation, hasDemoRecords, hasUserData, isDemoId, synthesizeDemoPair } from './demo-synth.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
@@ -118,6 +119,8 @@ const sourceTimelines = [
 // File 只保留在本次頁面；不為了重開配方而暗中複製使用者的原片。
 const sessionMedia = new Map();
 let importDraft, relinkDraft, deleteDraft, inventoryToken = 0, outputAssetId;
+/** @type {Set<string>} */
+let availableMediaIds = new Set();
 let operationTrigger, operationFocus, comparisonPlayback, exportingVs = false, operationMachine = createOperationMachine();
 let comparisonElapsedMs = 0, snapshotBusy = false;
 /** @type {{ takeId: string, previousOffsetMs: number, appliedOffsetMs: number } | null} */
@@ -1899,9 +1902,14 @@ window.addEventListener('pagehide', e => {
 // BFCache 仍是原模組與原連線；返回上一頁不能解除未確認旗標，必須真正重新導航讀回。
 window.addEventListener('pageshow', e => { if (e.persisted) { status(comparisonOnly ? '已返回頁面。請確認兩側影片與起點，再繼續比較。' : '已返回頁面。錄影保持停止，請確認片段後重新開啟相機。'); updateControls(); } });
 // 更新與離頁共用草稿判斷，不能讓「立即更新」繞過原本的保存保護。
-function hasUnsavedWork() {
+function isVideoMetadataDirty() {
   const video = state?.data.videos.find(value => value.id === currentVideoId);
-  const metadataDirty = video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (video[field] || ''));
+  return Boolean(video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).some(([field, id]) => $(id).value !== (video[field] || '')));
+}
+function hasUnsavedWork() {
+  // 保持函式自足，相容 practiceDashboard.test.ts 單獨擷取 hasUnsavedWork 進 VM 執行的回歸測試。
+  const video = state?.data.videos.find(value => value.id === currentVideoId);
+  const metadataDirty = video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).some(([field, id]) => $(id).value !== (video[field] || ''));
   // 儀表板未儲存草稿與寫入中交易都要納入離頁與更新保護；保留 typeof 防護以相容抽函式進 VM 執行的單元測試。
   let dashboardDirty = false;
   if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
@@ -2038,6 +2046,8 @@ async function refreshMediaInventory() {
   const keys = await readMediaKeys();
   if (token !== inventoryToken || data !== state.data) return;
   const stored = new Set(keys.filter(key => typeof key === 'string')), session = new Set(data.assets.filter(a => sessionFile(a.id)).map(a => a.id));
+  availableMediaIds = new Set([...stored, ...session]);
+  renderAngleSwitcher();
   const rows = mediaInventory(data, stored, session), labels = { reference: '示範', take: '自己原片', vs: 'VS' };
   $('media-summary').textContent = 'JSON 不含影片。共 ' + rows.length + ' 份描述：本機副本 ' + rows.filter(r => r.availability === 'stored').length + '、本次連結 ' + rows.filter(r => r.availability === 'session').length + '、缺片 ' + rows.filter(r => r.availability === 'missing').length + '。本機副本仍須另行備份，瀏覽器可能清除資料。';
   const focused = $('media-items').contains(document.activeElement) ? document.activeElement : null;
@@ -2180,7 +2190,9 @@ function renderLibrary() {
     metadataVideoId = currentVideoId;
     const video = currentVideo();
     $('video-teacher').value = video?.teacher || ''; $('video-style').value = video?.danceStyle || ''; $('video-date').value = video?.recordedDate || '';
+    $('video-role').value = video?.role || ''; $('video-angle').value = video?.angleLabel || '';
   }
+  renderAngleSwitcher();
   const moveSelection = $('marker-move').value;
   $('marker-move').replaceChildren(new Option('不連結動作', ''));
   for (const move of state.data.moves) $('marker-move').add(new Option(`${move.name} · ${move.danceStyle} · ${moveStatuses[move.status]}`, move.id));
@@ -2234,14 +2246,120 @@ function renderLibrary() {
   }
   if (focused instanceof HTMLElement && focused.dataset.focusKey && !focused.isConnected) focusControl(focused);
 }
+function isReferenceAssetKnownMissing(asset) {
+  if (!asset) return true;
+  if (sessionFile(asset.id)) return false;
+  return !availableMediaIds.has(asset.id);
+}
+function renderAngleSwitcher() {
+  const container = $('angle-switcher'), list = $('angle-switcher-list'), statusEl = $('angle-switcher-status');
+  if (!state || !currentVideoId) {
+    container.hidden = true;
+    list.replaceChildren();
+    statusEl.textContent = '';
+    return;
+  }
+  const roleFilter = $('angle-switcher-role').value;
+  const group = listSiblingAnglesForVideo(state.data, currentVideoId, { role: roleFilter });
+  if (group.sharedMoves.length === 0) {
+    container.hidden = true;
+    list.replaceChildren();
+    statusEl.textContent = '';
+    return;
+  }
+  container.hidden = false;
+  $('angle-switcher-title').textContent = `同動作示範視角（${group.sharedMoves.map(m => m.name).join('、')}）`;
+  list.replaceChildren();
+  for (const entry of group.angles) {
+    const missing = isReferenceAssetKnownMissing(entry.referenceAsset);
+    const label = `${entry.displayLabel}${missing ? '（缺片）' : ''}`;
+    const btn = button(label, signal => switchReferenceAngle(entry.video.id, signal), `angle:${entry.video.id}:switch`);
+    btn.className = 'angle-switcher-btn';
+    btn.setAttribute('aria-pressed', String(entry.isCurrent));
+    if (entry.isCurrent) btn.disabled = true;
+    if (missing) btn.dataset.missing = 'true';
+    list.append(btn);
+  }
+  statusEl.textContent = group.angles.length === 0
+    ? '這個角色篩選目前沒有對應示範視角，請改回「全部」。'
+    : `共 ${group.allAngles.length} 個示範視角，切換前會保護未保存草稿與既有拍點。`;
+}
+$('angle-switcher-role').addEventListener('change', () => { if (state && !active) renderAngleSwitcher(); });
+async function switchReferenceAngle(targetVideoId, signal) {
+  const targetVideo = state?.data.videos.find(v => v.id === targetVideoId);
+  const targetAsset = targetVideo ? state.data.assets.find(a => a.videoId === targetVideo.id && a.kind === 'reference') : null;
+  const targetLabel = targetVideo ? formatAngleDisplayLabel(targetVideo) : '';
+  const hasDraftBlock = beatDirty || !$('marker-form').hidden || isVideoMetadataDirty() || moveDirty;
+  const hasActiveComparison = selfDurationMs > 0 || !!takeBlob || !!activeTakeId;
+  // 草稿未保存或同片點擊時直接拒絕，避免多餘的 IndexedDB 讀取。
+  const targetBlob = (!hasDraftBlock && targetVideo && targetVideoId !== currentVideoId && targetAsset) ? await getAvailableMedia(targetAsset.id) : null;
+  signal?.throwIfAborted();
+  const guard = evaluateAngleSwitchGuard({
+    targetVideoExists: !!targetVideo,
+    isSameVideo: targetVideoId === currentVideoId,
+    beatDirty,
+    markerFormOpen: !$('marker-form').hidden,
+    metadataDirty: isVideoMetadataDirty(),
+    moveDirty,
+    targetHasAsset: !!targetAsset,
+    targetMediaAvailable: !!targetBlob,
+    hasActiveComparison,
+    targetLabel,
+  });
+  if (guard.action === 'error' || !targetVideo) throw new Error(guard.message || '找不到要切換的示範角度影片筆記，原角度資料保留。');
+  if (guard.action === 'noop') { status(guard.message); return false; }
+  if (guard.action === 'blocked') {
+    status(guard.message);
+    if (guard.reason === 'beat-dirty') focusControl($('beat-bpm'));
+    else if (guard.reason === 'marker-dirty') focusControl($('marker-title'));
+    else if (guard.reason === 'metadata-dirty') focusControl($('video-title'));
+    else if (guard.reason === 'move-dirty') focusControl($('move-name'));
+    return false;
+  }
+  if (guard.action === 'missing-media') {
+    status(guard.message);
+    if (guard.openRelink && targetAsset && !demoActive) {
+      const names = videoLabels(state.data.videos);
+      await openMediaRelink(targetAsset.id, names.get(targetVideo.id) || targetVideo.title);
+    }
+    return false;
+  }
+  if (guard.action === 'confirm-switch' && !confirm(guard.confirmMessage)) return false;
+  // 先解碼並驗證目標視角影片；失敗或取消時 loadCandidate 會還原舊影片，其餘狀態與原角度 BeatGrid 皆不變。
+  const nextDuration = await loadCandidate(targetBlob, reference, 'reference', signal);
+  const prevStartMs = Math.round(Number($('start').value || '0') * 1000);
+  const prevEndMs = Math.round(Number($('end').value || '0') * 1000);
+  const prevRate = Number($('rate').value || '1');
+  const nextRange = clampComparisonRangeForAngle({ startMs: prevStartMs, endMs: prevEndMs, rate: prevRate }, nextDuration);
+  releaseCamera(); stopPractice(); clearMarkerEditor();
+  if (hasActiveComparison) {
+    // 解除舊角度 take 綁定避免後續保存寫歪原角度；已存 take、配方與原角度拍點都完整留在 state.data。
+    selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true;
+    clearAutoSyncUndo(true); resetComparisonScrub();
+    self.pause(); self.removeAttribute('src'); self.load();
+    const previousSelf = urls.get('self'); if (previousSelf) URL.revokeObjectURL(previousSelf); urls.delete('self');
+    if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔保留，新角度請重新選自拍對齊及匯出。';
+  }
+  currentVideoId = targetVideo.id; pendingLinkId = null;
+  referenceDurationMs = nextDuration; currentReferenceFile = targetBlob;
+  download('reference-download', targetBlob, 'dance-reference'); updateAudioStatus();
+  recallState = resetRecallLoop(recallState); renderRecallMask();
+  $('video-title').value = targetVideo.title; $('confirm-link').hidden = true;
+  $('start').value = String(nextRange.startMs / 1000);
+  $('end').value = String(nextRange.endMs / 1000);
+  renderLibrary();
+  status(`已切換示範角度：${targetLabel}${nextRange.clamped ? '（區間已依新片長調整）' : ''}。原角度的拍點與筆記已保留。`);
+  return true;
+}
 function renderSearch() {
-  const filters = { keyword: $('library-keyword').value, danceStyle: $('library-style').value, teacher: $('library-teacher').value, from: $('library-from').value, to: $('library-to').value, status: $('library-status').value };
+  const filters = { keyword: $('library-keyword').value, danceStyle: $('library-style').value, teacher: $('library-teacher').value, from: $('library-from').value, to: $('library-to').value, status: $('library-status').value, role: $('library-role').value, angleLabel: $('library-angle').value };
   const result = searchLibrary(state.data, filters), names = videoLabels(state.data.videos);
   $('search-summary').textContent = filters.from && filters.to && filters.from > filters.to ? '起日比迄日晚，請修正日期範圍。' : `找到 ${result.videos.length} 堂課程、${result.moves.length} 個動作。缺片時仍可開啟筆記及重連。`;
   $('search-videos').replaceChildren(); $('move-results').replaceChildren();
   for (const video of result.videos) {
     const li = document.createElement('li');
-    li.append(document.createTextNode([names.get(video.id), video.danceStyle, video.teacher, video.recordedDate].filter(Boolean).join(' · ') + ' '), button('開啟課程', signal => openVideoNotes(video.id, signal)));
+    const angleBadge = formatVideoAngleBadge(video);
+    li.append(document.createTextNode([names.get(video.id), angleBadge, video.danceStyle, video.teacher, video.recordedDate].filter(Boolean).join(' · ') + ' '), button('開啟課程', signal => openVideoNotes(video.id, signal)));
     $('search-videos').append(li);
   }
   for (const { move, markers } of result.moves) {
@@ -2251,9 +2369,25 @@ function renderSearch() {
       if (keepMoveDraft()) return;
       moveEditingId = move.id; $('move-name').value = move.name; $('move-style').value = move.danceStyle; $('move-status').value = move.status; focusControl($('move-name'));
     }), button('移除動作…', () => showDelete('move', move.id)));
+    const angleInfo = listAnglesForMove(state.data, move.id, currentVideoId, filters);
+    if (angleInfo.angles.length > 0) {
+      const angleBar = document.createElement('div');
+      angleBar.className = 'actions move-angle-bar';
+      for (const entry of angleInfo.angles) {
+        const missing = isReferenceAssetKnownMissing(entry.referenceAsset);
+        const switchBtn = button(`${entry.isCurrent ? '目前角度：' : '切換角度：'}${entry.displayLabel}${missing ? '（缺片）' : ''}`, signal => switchReferenceAngle(entry.video.id, signal), `move:${move.id}:angle:${entry.video.id}`);
+        switchBtn.className = 'angle-switcher-btn';
+        switchBtn.setAttribute('aria-pressed', String(entry.isCurrent));
+        if (entry.isCurrent) switchBtn.disabled = true;
+        angleBar.append(switchBtn);
+      }
+      li.append(angleBar);
+    }
     for (const marker of markers) {
       const clip = document.createElement('li'), text = document.createElement('p');
-      text.textContent = `${names.get(marker.videoId)} · ${(marker.startMs / 1000).toFixed(3)}s${marker.endMs === undefined ? '' : `–${(marker.endMs / 1000).toFixed(3)}s`} · ${marker.title}\n${marker.note}`;
+      const markerVideo = state.data.videos.find(v => v.id === marker.videoId);
+      const markerBadge = formatVideoAngleBadge(markerVideo);
+      text.textContent = `${names.get(marker.videoId)}${markerBadge ? ` · ${markerBadge}` : ''} · ${(marker.startMs / 1000).toFixed(3)}s${marker.endMs === undefined ? '' : `–${(marker.endMs / 1000).toFixed(3)}s`} · ${marker.title}\n${marker.note}`;
       clip.append(text, button('開啟指定片段', async signal => {
         if (!await openVideoNotes(marker.videoId, signal)) return;
         if (!referenceDurationMs) { status('筆記仍在，示範尚未連結；請選片預覽確認後，再點指定片段。'); return; }
@@ -2284,9 +2418,9 @@ function renderSearch() {
     $('move-results').append(li);
   }
 }
-for (const id of /** @type {const} */ (['library-keyword', 'library-style', 'library-teacher', 'library-from', 'library-to', 'library-status'])) $(id).addEventListener('input', () => { if (state && !active) renderSearch(); });
+for (const id of /** @type {const} */ (['library-keyword', 'library-style', 'library-teacher', 'library-from', 'library-to', 'library-status', 'library-role', 'library-angle'])) $(id).addEventListener('input', () => { if (state && !active) renderSearch(); });
 $('library-reset').addEventListener('click', () => {
-  for (const id of /** @type {const} */ (['library-keyword', 'library-style', 'library-teacher', 'library-from', 'library-to', 'library-status'])) $(id).value = '';
+  for (const id of /** @type {const} */ (['library-keyword', 'library-style', 'library-teacher', 'library-from', 'library-to', 'library-status', 'library-role', 'library-angle'])) $(id).value = '';
   renderSearch();
 });
 function keepMoveDraft() {
@@ -2501,10 +2635,14 @@ $('save-title').addEventListener('click', () => operation(async signal => {
   await saveData(data => {
     const video = data.videos.find(v => v.id === currentVideoId);
     video.title = title; video.revision++;
-    for (const [field, element] of /** @type {const} */ ([['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']])) {
+    for (const [field, element] of /** @type {const} */ ([['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['angleLabel', 'video-angle']])) {
       // 空白表示使用者清除分類；日期不從檔案時間或建立 take 的時間推測。
       const value = $(element).value.trim(); if (value) video[field] = value; else delete video[field];
     }
+    const roleValue = $('video-role').value;
+    if (roleValue === 'lead' || roleValue === 'follow' || roleValue === 'solo' || roleValue === 'unspecified') video.role = roleValue;
+    else if (!roleValue) delete video.role;
+    else throw new Error(`不支援的角色標籤：${Object.keys(videoRoles).join('／')}`);
   }, undefined, signal); status('標題與課程分類已保存。');
 }));
 function clearMarkerEditor() {
