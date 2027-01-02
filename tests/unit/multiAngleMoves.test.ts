@@ -18,6 +18,7 @@ import {
 } from '../../web/library.js'
 import {
   clampComparisonRangeForAngle,
+  createMoveAngleIndex,
   evaluateAngleSwitchGuard,
   formatAngleDisplayLabel,
   formatVideoAngleBadge,
@@ -560,5 +561,59 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     fields.get('video-role').value = 'follow'
     expect(isDirty()).toBe(true)
     expect(hasUnsaved()).toBe(true)
+  })
+
+  test('createMoveAngleIndex 與 syncMoveAngleAvailability 避免重複全表掃描並同步缺片狀態', () => {
+    const { data, moveId, soloMoveId, leadVideoId } = makeMultiAngleLibrary()
+    const index = createMoveAngleIndex(data)
+    expect(listAnglesForMove(data, moveId, leadVideoId, {}, index)).toEqual(listAnglesForMove(data, moveId, leadVideoId))
+    expect(listAnglesForMove(data, soloMoveId, null, {}, index).angles).toHaveLength(0)
+
+    const main = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+    const syncSrc = main.match(/function syncMoveAngleAvailability\(\) \{[^]*?\n\}/)?.[0]
+    expect(syncSrc).toBeDefined()
+    expect(main).toContain('renderAngleSwitcher();\n  // 媒體清查完成後同步更新搜尋結果裡的角度按鈕')
+    expect(main).toContain('syncMoveAngleAvailability();')
+    const searchSrc = main.match(/function renderSearch\(\) \{[^]*?\n\}/)?.[0]
+    expect(searchSrc).toBeDefined()
+    expect(searchSrc!.indexOf('createMoveAngleIndex(state.data)')).toBeGreaterThan(-1)
+    expect(searchSrc!.indexOf('createMoveAngleIndex(state.data)')).toBeLessThan(searchSrc!.indexOf('for (const { move, markers } of result.moves)'))
+
+    class FakeButton {
+      dataset: Record<string, string | undefined>
+      textContent: string
+      disabled: boolean
+      constructor(baseLabel: string, assetId?: string, disabled = false) {
+        this.dataset = { angleBaseLabel: baseLabel, ...(assetId ? { angleAssetId: assetId } : {}) }
+        this.textContent = baseLabel
+        this.disabled = disabled
+      }
+    }
+    const storedBtn = new FakeButton('切換角度：Lead · 正面（示範一）', 'asset-stored')
+    const missingBtn = new FakeButton('切換角度：Follow · 背面（示範二）', 'asset-missing')
+    const noAssetBtn = new FakeButton('目前角度：舊版', undefined, true)
+    const buttons = [storedBtn, missingBtn, noAssetBtn]
+
+    const ctx = {
+      HTMLButtonElement: FakeButton,
+      inventoryReady: true,
+      availableMediaIds: new Set(['asset-stored']),
+      $: () => ({ querySelectorAll: () => buttons }),
+    }
+    const syncFn: () => void = runInNewContext(`${syncSrc}\n;syncMoveAngleAvailability`, ctx)
+    syncFn()
+    expect(storedBtn.textContent).toBe('切換角度：Lead · 正面（示範一）')
+    expect(storedBtn.dataset.missing).toBeUndefined()
+    expect(missingBtn.textContent).toBe('切換角度：Follow · 背面（示範二）（缺片）')
+    expect(missingBtn.dataset.missing).toBe('true')
+    expect(noAssetBtn.textContent).toBe('目前角度：舊版（缺片）')
+    expect(noAssetBtn.dataset.missing).toBe('true')
+    expect(noAssetBtn.disabled).toBe(true)
+
+    // 重連或保存副本後再清查一次，缺片標記應即時清除。
+    ctx.availableMediaIds.add('asset-missing')
+    syncFn()
+    expect(missingBtn.textContent).toBe('切換角度：Follow · 背面（示範二）')
+    expect(missingBtn.dataset.missing).toBeUndefined()
   })
 })

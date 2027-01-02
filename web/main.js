@@ -2,7 +2,7 @@
 import { comparison, positions, contain, validateMarkerRange, captureDuration, MAX_COMPARISON_MS, advanceCaptureBudget } from './timeline.js';
 import { event, normalizedVideo, mediaAction, presentedFrame, seek, load, record, extension, cameraError } from './recorder.js';
 import { validateBackup, parseBackup, planBackupImport, createShare, mediaInventory, videoLabels, planDeletion, moveStatuses, videoRoles, searchLibrary, practiceHistory, newLibrary } from './library.js';
-import { formatVideoAngleBadge, formatAngleDisplayLabel, listAnglesForMove, listSiblingAnglesForVideo, evaluateAngleSwitchGuard, clampComparisonRangeForAngle } from './multi-angle.js';
+import { formatVideoAngleBadge, formatAngleDisplayLabel, createMoveAngleIndex, listAnglesForMove, listSiblingAnglesForVideo, evaluateAngleSwitchGuard, clampComparisonRangeForAngle } from './multi-angle.js';
 import { DEMO_IDS, DEMO_SPEC, buildDemoLibrary, guardDemoActivation, hasDemoRecords, hasUserData, isDemoId, synthesizeDemoPair } from './demo-synth.js';
 import { startOffline } from './offline.js';
 import { safariAudio, decodeLocalAudio } from './local-audio.js';
@@ -2051,6 +2051,8 @@ async function refreshMediaInventory() {
   availableMediaIds = new Set([...stored, ...session]);
   inventoryReady = true;
   renderAngleSwitcher();
+  // 媒體清查完成後同步更新搜尋結果裡的角度按鈕，保留焦點且避免重連或初次載入後狀態停留在舊文字。
+  syncMoveAngleAvailability();
   const rows = mediaInventory(data, stored, session), labels = { reference: '示範', take: '自己原片', vs: 'VS' };
   $('media-summary').textContent = 'JSON 不含影片。共 ' + rows.length + ' 份描述：本機副本 ' + rows.filter(r => r.availability === 'stored').length + '、本次連結 ' + rows.filter(r => r.availability === 'session').length + '、缺片 ' + rows.filter(r => r.availability === 'missing').length + '。本機副本仍須另行備份，瀏覽器可能清除資料。';
   const focused = $('media-items').contains(document.activeElement) ? document.activeElement : null;
@@ -2256,6 +2258,17 @@ function isReferenceAssetKnownMissing(asset) {
   if (!inventoryReady) return false;
   return !availableMediaIds.has(asset.id);
 }
+function syncMoveAngleAvailability() {
+  // 直接原地更新既有按鈕文字與缺片標記，避免清查完成時重建整個搜尋清單而掉焦點或重置捲動位置。
+  for (const btn of $('move-results').querySelectorAll('button[data-angle-base-label]')) {
+    if (!(btn instanceof HTMLButtonElement)) continue;
+    const assetId = btn.dataset.angleAssetId;
+    const missing = !assetId || (inventoryReady && !availableMediaIds.has(assetId));
+    btn.textContent = `${btn.dataset.angleBaseLabel}${missing ? '（缺片）' : ''}`;
+    if (missing) btn.dataset.missing = 'true';
+    else delete btn.dataset.missing;
+  }
+}
 function renderAngleSwitcher() {
   const container = $('angle-switcher'), list = $('angle-switcher-list'), statusEl = $('angle-switcher-status');
   if (!state || !currentVideoId) {
@@ -2382,6 +2395,8 @@ function renderSearch() {
     li.append(document.createTextNode([names.get(video.id), angleBadge, video.danceStyle, video.teacher, video.recordedDate].filter(Boolean).join(' · ') + ' '), button('開啟課程', signal => openVideoNotes(video.id, signal)));
     $('search-videos').append(li);
   }
+  // 單次搜尋只建立一份動作／影片／參考媒體索引，避免每個動作重複掃描整個資料表。
+  const angleIndex = createMoveAngleIndex(state.data);
   for (const { move, markers } of result.moves) {
     const li = document.createElement('li'), heading = document.createElement('h4'), clips = document.createElement('ul');
     heading.textContent = `${move.name} · ${move.danceStyle} · ${moveStatuses[move.status]}`;
@@ -2389,14 +2404,17 @@ function renderSearch() {
       if (keepMoveDraft()) return;
       moveEditingId = move.id; $('move-name').value = move.name; $('move-style').value = move.danceStyle; $('move-status').value = move.status; focusControl($('move-name'));
     }), button('移除動作…', () => showDelete('move', move.id)));
-    const angleInfo = listAnglesForMove(state.data, move.id, currentVideoId, filters);
+    const angleInfo = listAnglesForMove(state.data, move.id, currentVideoId, filters, angleIndex);
     if (angleInfo.angles.length > 0) {
       const angleBar = document.createElement('div');
       angleBar.className = 'actions move-angle-bar';
       for (const entry of angleInfo.angles) {
         const missing = isReferenceAssetKnownMissing(entry.referenceAsset);
-        const switchBtn = button(`${entry.isCurrent ? '目前角度：' : '切換角度：'}${entry.displayLabel}${missing ? '（缺片）' : ''}`, signal => switchReferenceAngle(entry.video.id, signal), `move:${move.id}:angle:${entry.video.id}`);
+        const baseLabel = `${entry.isCurrent ? '目前角度：' : '切換角度：'}${entry.displayLabel}`;
+        const switchBtn = button(`${baseLabel}${missing ? '（缺片）' : ''}`, signal => switchReferenceAngle(entry.video.id, signal), `move:${move.id}:angle:${entry.video.id}`);
         switchBtn.className = 'angle-switcher-btn';
+        switchBtn.dataset.angleBaseLabel = baseLabel;
+        if (entry.referenceAsset) switchBtn.dataset.angleAssetId = entry.referenceAsset.id;
         switchBtn.setAttribute('aria-pressed', String(entry.isCurrent));
         if (entry.isCurrent) switchBtn.disabled = true;
         if (missing) switchBtn.dataset.missing = 'true';
@@ -2406,7 +2424,7 @@ function renderSearch() {
     }
     for (const marker of markers) {
       const clip = document.createElement('li'), text = document.createElement('p');
-      const markerVideo = state.data.videos.find(v => v.id === marker.videoId);
+      const markerVideo = angleIndex.videosById.get(marker.videoId);
       const markerBadge = formatVideoAngleBadge(markerVideo);
       text.textContent = `${names.get(marker.videoId)}${markerBadge ? ` · ${markerBadge}` : ''} · ${(marker.startMs / 1000).toFixed(3)}s${marker.endMs === undefined ? '' : `–${(marker.endMs / 1000).toFixed(3)}s`} · ${marker.title}\n${marker.note}`;
       clip.append(text, button('開啟指定片段', async signal => {

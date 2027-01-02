@@ -45,34 +45,54 @@ function compareAngleVideos(a, b) {
 }
 
 /**
- * 列出單一動作下掛載的所有示範影片角度（每個 Video 只出現一次，依角色與視角穩定排序）。
+ * 一次建立動作、影片、參考媒體與最早標記的查詢索引，避免搜尋結果逐筆重掃整個資料表。
  * @param {import('./types').Library} data
- * @param {string} moveId
- * @param {string | null} [currentVideoId]
- * @param {{ role?: string, angleLabel?: string }} [filters]
  */
-export function listAnglesForMove(data, moveId, currentVideoId = null, filters = {}) {
-  const move = data.moves.find(row => row.id === moveId) || null;
-  if (!move) return { move: null, angles: [] };
-  const videos = new Map(data.videos.map(v => [v.id, v]));
-  const firstMarkerByVideo = new Map();
+export function createMoveAngleIndex(data) {
+  const movesById = new Map(data.moves.map(row => [row.id, row]));
+  const videosById = new Map(data.videos.map(v => [v.id, v]));
+  /** @type {Map<string, Map<string, import('./types').Marker>>} */
+  const firstMarkerByMoveAndVideo = new Map();
   for (const marker of data.markers) {
-    if (marker.moveId !== moveId || !videos.has(marker.videoId)) continue;
-    const prev = firstMarkerByVideo.get(marker.videoId);
+    if (!marker.moveId || !movesById.has(marker.moveId) || !videosById.has(marker.videoId)) continue;
+    let byVideo = firstMarkerByMoveAndVideo.get(marker.moveId);
+    if (!byVideo) {
+      byVideo = new Map();
+      firstMarkerByMoveAndVideo.set(marker.moveId, byVideo);
+    }
+    const prev = byVideo.get(marker.videoId);
     if (!prev || marker.startMs < prev.startMs || (marker.startMs === prev.startMs && marker.id.localeCompare(prev.id) < 0)) {
-      firstMarkerByVideo.set(marker.videoId, marker);
+      byVideo.set(marker.videoId, marker);
     }
   }
+  /** @type {Map<string, import('./types').Asset>} */
   const refAssetByVideo = new Map();
   for (const asset of data.assets) {
     if (asset.kind === 'reference' && asset.videoId && !refAssetByVideo.has(asset.videoId)) {
       refAssetByVideo.set(asset.videoId, asset);
     }
   }
+  return { movesById, videosById, firstMarkerByMoveAndVideo, refAssetByVideo };
+}
+
+/**
+ * 列出單一動作下掛載的所有示範影片角度（每個 Video 只出現一次，依角色與視角穩定排序）。
+ * @param {import('./types').Library} data
+ * @param {string} moveId
+ * @param {string | null} [currentVideoId]
+ * @param {{ role?: string, angleLabel?: string }} [filters]
+ * @param {ReturnType<typeof createMoveAngleIndex>} [index]
+ */
+export function listAnglesForMove(data, moveId, currentVideoId = null, filters = {}, index = undefined) {
+  const angleIndex = index || createMoveAngleIndex(data);
+  const move = angleIndex.movesById.get(moveId) || null;
+  if (!move) return { move: null, angles: [] };
+  const firstMarkerByVideo = angleIndex.firstMarkerByMoveAndVideo.get(moveId);
+  if (!firstMarkerByVideo) return { move, angles: [] };
   /** @type {import('./types').Video[]} */
   const matchedVideos = [];
   for (const id of firstMarkerByVideo.keys()) {
-    const video = videos.get(id);
+    const video = angleIndex.videosById.get(id);
     if (video && matchesRoleAndAngle(video, filters)) matchedVideos.push(video);
   }
   const rows = matchedVideos
@@ -84,7 +104,7 @@ export function listAnglesForMove(data, moveId, currentVideoId = null, filters =
       angleLabel: video.angleLabel || '',
       displayLabel: formatAngleDisplayLabel(video),
       marker: firstMarkerByVideo.get(video.id) || null,
-      referenceAsset: refAssetByVideo.get(video.id) || null,
+      referenceAsset: angleIndex.refAssetByVideo.get(video.id) || null,
       isCurrent: video.id === currentVideoId,
     }));
   return { move, angles: rows };
