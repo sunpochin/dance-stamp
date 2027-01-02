@@ -6,8 +6,8 @@ import { saveCloudWork, readCloudWork } from './storage.js';
 /** @param {string | null} raw */
 export function parseStoredJson(raw) {
   if (!raw) return undefined;
-  // 單筆損壞的本機暫存紀錄不得讓整個雲端清單、重試或預覽崩潰。
-  try { const parsed = JSON.parse(raw); return parsed && typeof parsed === 'object' ? parsed : undefined; }
+  // 單筆損壞的本機暫存紀錄或 JSON 陣列不得讓整個雲端清單、重試或預覽崩潰。
+  try { const parsed = JSON.parse(raw); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined; }
   catch { return undefined; }
 }
 /** @param {string} account @param {string} rootId @param {string} videoId @param {string} [takeId] */
@@ -15,14 +15,19 @@ export function practiceBindingKey(account, rootId, videoId, takeId) {
   // 同一支示範影片可能有多段練習（take）；納入 takeId 隔離各自快照譜系，避免新練習段覆寫舊段。
   return takeId ? `dance-stamp-cloud-binding:${account}:${rootId}:${videoId}:${takeId}` : `dance-stamp-cloud-binding:${account}:${rootId}:${videoId}`;
 }
+/** @param {unknown} candidate */
+function validPracticeBinding(candidate) {
+  // 先確認關鍵欄位型別，防止遭竄改或殘缺的 localStorage 物件在預覽時觸發 .slice() 崩潰。
+  return !!(candidate && typeof candidate === 'object' && !Array.isArray(candidate) && 'dataset' in candidate && typeof candidate.dataset === 'string' && candidate.dataset.length > 0 && 'parent' in candidate && typeof candidate.parent === 'string' && candidate.parent.length > 0);
+}
 /** @param {Pick<Storage, 'getItem'>} storage @param {string} account @param {string} rootId @param {string} videoId @param {string} takeId */
 export function readPracticeBinding(storage, account, rootId, videoId, takeId) {
   const exact = parseStoredJson(storage.getItem(practiceBindingKey(account, rootId, videoId, takeId)));
-  if (exact) return exact;
-  // 相容舊版單鍵（僅 videoId）：僅當舊 mapping 的 takes 明確包含同一個 takeId 時才沿用，不誤掛到其他練習段。
+  if (validPracticeBinding(exact)) return exact;
+  // 相容舊版單鍵（僅 videoId）：僅當舊 mapping 的 takes 明確包含同一個 takeId 且結構完整時才沿用，不誤掛到其他練習段。
   const legacy = parseStoredJson(storage.getItem(practiceBindingKey(account, rootId, videoId)));
   const mappedTakes = legacy?.mapping?.takes;
-  if (mappedTakes && typeof mappedTakes === 'object' && Object.values(mappedTakes).includes(takeId)) return legacy;
+  if (validPracticeBinding(legacy) && mappedTakes && typeof mappedTakes === 'object' && !Array.isArray(mappedTakes) && Object.values(mappedTakes).includes(takeId)) return legacy;
   return undefined;
 }
 export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
@@ -91,7 +96,7 @@ export function createCloudPracticeUI({ drive, root, run, message, hooks }) {
   });
   $('cloud-retry-job').addEventListener('click', () => run(async signal => {
     const id = $('cloud-jobs').value, work = await readCloudWork(id), key = jobPrefix() + id, summary = parseStoredJson(localStorage.getItem(key));
-    if (!work || !summary || work.envelope.root !== root()) throw new Error('請先選擇這個帳號的保存工作。');
+    if (!work?.envelope || !summary || work.envelope.root !== root()) throw new Error('請先選擇這個帳號的保存工作。');
     drive.checkAccount(work.envelope.account);
     const candidates = [...($('cloud-retry-files').files || [])], chosen = new Map();
     for (const file of candidates) chosen.set(JSON.stringify(await chunkHashes(file, signal)), file);
