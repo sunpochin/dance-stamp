@@ -381,11 +381,15 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       ['move-name', { focus() {} }],
       ['preparation-name', { focus() {} }],
       ['preparation-danced', { focus() {} }],
+      ['open-preparation', { focus() {} }],
+      ['preparation-panel', { hidden: false }],
+      ['preparation-plan', { open: false }],
     ])
     const statusLog: string[] = []
     const focusedIds: string[] = []
     const relinkCalls: Array<{ assetId: string; owner: string }> = []
     let mediaMap = new Map<string, Blob>()
+    let mediaReadCount = 0
     let confirmResult = false
     let loadImpl: (blob: Blob) => Promise<number> = async () => 40_000
     let renderCount = 0
@@ -412,7 +416,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       URL: { revokeObjectURL() {} },
       $: (id: string) => elements.get(id),
       isVideoMetadataDirty: () => false,
-      getAvailableMedia: async (id: string) => mediaMap.get(id) || null,
+      getAvailableMedia: async (id: string) => { mediaReadCount++; return mediaMap.get(id) || null },
       formatAngleDisplayLabel,
       evaluateAngleSwitchGuard,
       clampComparisonRangeForAngle,
@@ -467,15 +471,23 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(statusLog.at(-1)).toContain('動作欄位尚未保存')
     context.moveDirty = false
 
-    // 準備模式的目標或回饋草稿未儲存時皆須阻擋切換，並依草稿類型導向對應焦點。
+    // 準備模式的目標或回饋草稿未儲存時皆須阻擋切換，並依面板／折疊狀態導向可見焦點。
+    elements.get('preparation-panel').hidden = false
+    elements.get('preparation-plan').open = false
     context.preparation = { dirty: () => true, formDirty: () => true }
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(statusLog.at(-1)).toContain('準備目標或練後回饋尚未保存')
+    expect(elements.get('preparation-plan').open).toBe(true)
     expect(focusedIds.at(-1)).toBe('preparation-name')
     context.preparation = { dirty: () => true, formDirty: () => false }
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(focusedIds.at(-1)).toBe('preparation-danced')
+    elements.get('preparation-panel').hidden = true
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(focusedIds.at(-1)).toBe('open-preparation')
+    elements.get('preparation-panel').hidden = false
     context.preparation = { dirty: () => false, formDirty: () => false }
+    expect(mediaReadCount).toBe(0)
     expect(clearClipTrimCount).toBe(0)
 
     // 2. 缺片時必須保留原角度與比較狀態，顯示既有缺片提示並導向重連對話框。

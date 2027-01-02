@@ -879,3 +879,85 @@ test('比較畫面按準備練舞：相機中擋下、取消確認保留比較�
   expect(pendingCase.snapshot().pendingTakeId).toBeNull()
   expect(pendingCase.snapshot().inMode).toBe(true)
 })
+
+test('ready 狀態有未存回饋時阻擋重選情境，且缺片重連預覽期間仍綁定原待連結影片', async () => {
+  const dom = setupFakePreparationDom(true)
+  try {
+    const data = sample()
+    const videoA = data.videos[0].id
+    const videoB = crypto.randomUUID()
+    data.preparations[0].phase = 'ready'
+    data.preparations[0].context = 'home'
+    data.preparations[0].step = preparationSteps.home.length
+    let currentVideoId: string | null = videoA
+    let pendingLinkId: string | null = null
+    let saveCalls = 0
+    const focusedEls: unknown[] = []
+    const ui = createPreparationUI({
+      data: () => data,
+      currentVideo: () => currentVideoId,
+      pendingVideo: () => pendingLinkId,
+      duration: () => 20000,
+      position: () => 0,
+      range: () => ({ a: 0, b: 2 }),
+      setSettings: () => {},
+      settings: () => ({ rate: 1, mirror: false }),
+      save: async (change: (lib: typeof data) => void) => { saveCalls++; change(data) },
+      operate: async (task: (signal?: AbortSignal) => Promise<void>) => {
+        try { await task() }
+        catch { /* 模擬外層 operation 攔截例外並交由 run() 同步訊息 */ }
+      },
+      busy: () => false,
+      status: () => {},
+      focus: (el: any) => { focusedEls.push(el) },
+      stop: () => {},
+      play: async () => {},
+    })
+    ui.render()
+
+    // 1. ready 狀態編輯回饋後按「確認情境」必須擋下並維持 ready 與可見清除鈕。
+    dom.listeners.get('preparation-feedback:input')![0]({ preventDefault: () => {} })
+    await dom.listeners.get('preparation-begin:click')![0]({ preventDefault: () => {} })
+    await Promise.resolve()
+    expect(saveCalls).toBe(0)
+    expect(data.preparations[0].phase).toBe('ready')
+    expect(dom.getEl('preparation-ready').hidden).toBe(false)
+    expect(dom.getEl('preparation-message').textContent).toContain('請先保存或清除未存回饋，再重新確認情境')
+    expect(focusedEls.at(-1)).toBe(dom.getEl('preparation-danced'))
+    expect(ui.dirty()).toBe(true)
+
+    // 清除未存回饋後再按「確認情境」即可正常回到 preparing。
+    dom.listeners.get('preparation-cancel-feedback:click')![0]({ preventDefault: () => {} })
+    await dom.listeners.get('preparation-begin:click')![0]({ preventDefault: () => {} })
+    await Promise.resolve()
+    expect(saveCalls).toBe(1)
+    expect(data.preparations[0].phase).toBe('preparing')
+
+    // 2. 缺片重連預覽期間 currentVideoId=null、pendingLinkId=videoA：草稿仍須綁定 videoA。
+    currentVideoId = null
+    pendingLinkId = videoA
+    dom.getEl('preparation-name').value = '重連預覽目標'
+    dom.getEl('preparation-reason').value = '先綁定原影片'
+    dom.getEl('target-start').value = '0'
+    dom.getEl('target-end').value = '5'
+    dom.getEl('starter-start').value = '0'
+    dom.getEl('starter-end').value = '2'
+    dom.listeners.get('preparation-form:input')![0]({ preventDefault: () => {} })
+    expect(ui.formVideo()).toBe(videoA)
+
+    await dom.listeners.get('preparation-form:submit')![0]({ preventDefault: () => {} })
+    await Promise.resolve()
+    expect(saveCalls).toBe(1)
+    expect(dom.getEl('preparation-message').textContent).toContain('確認連結到這份筆記')
+
+    // 若切到 videoB 且清除 pendingLinkId，送出時必須拒絕誤存到另一支影片。
+    pendingLinkId = null
+    currentVideoId = videoB
+    await dom.listeners.get('preparation-form:submit')![0]({ preventDefault: () => {} })
+    await Promise.resolve()
+    expect(saveCalls).toBe(1)
+    expect(dom.getEl('preparation-message').textContent).toContain('這份目標草稿屬於另一支影片')
+  } finally {
+    dom.restore()
+  }
+})

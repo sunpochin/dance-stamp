@@ -264,7 +264,7 @@ let looping = false, practiceStarting = false, practiceController, practiceSeek,
 
 const preparation = createPreparationUI({
   // 範例沙盒期間唯讀顯示使用者真實筆記並停用所有建立／更新／完成寫入，避免合成資料混入正式紀錄。
-  data: () => (demoActive && savedUserState ? savedUserState.data : state?.data), currentVideo: () => currentVideoId, duration: () => referenceDurationMs,
+  data: () => (demoActive && savedUserState ? savedUserState.data : state?.data), currentVideo: () => currentVideoId, pendingVideo: () => pendingLinkId, duration: () => referenceDurationMs,
   position: () => Math.round(reference.currentTime * 1000), range: () => ({ a: Number($('start').value), b: Number($('end').value) }),
   setSettings: plan => {
     $('practice-rate').value = String(plan.rate);
@@ -1200,7 +1200,7 @@ $('select-video').addEventListener('click', () => $('reference-file').click());
 $('select-self-video').addEventListener('click', () => $('self-file').click());
 $('reference-file').addEventListener('change', () => operation(async signal => {
   if (!$('reference-file').files?.[0]) return;
-  if (keepMarkerDraft()) { $('reference-file').value = ''; return; }
+  if (keepMarkerDraft() || keepPreparationFormDraft(pendingLinkId)) { $('reference-file').value = ''; return; }
   if (demoActive) {
     // 使用者改選自己影片時先安全退出範例沙盒，確保真實檔案只存入真正的本機筆記庫。
     await exitDemoMode();
@@ -2598,7 +2598,17 @@ async function switchReferenceAngle(targetVideoId, signal) {
       focusControl($(dirtyField));
     }
     else if (guard.reason === 'move-dirty') focusControl($('move-name'));
-    else if (guard.reason === 'preparation-dirty') focusControl($(preparation?.formDirty() ? 'preparation-name' : 'preparation-danced'));
+    else if (guard.reason === 'preparation-dirty') {
+      if ($('preparation-panel')?.hidden) {
+        focusControl($('open-preparation'));
+      } else if (preparation?.formDirty()) {
+        const planEl = $('preparation-plan');
+        if (planEl) planEl.open = true;
+        focusControl($('preparation-name'));
+      } else {
+        focusControl($('preparation-danced'));
+      }
+    }
     return false;
   }
   if (guard.action === 'missing-media') {
@@ -2882,7 +2892,7 @@ $('confirm-take').addEventListener('click', () => operation(async signal => {
   });
 }));
 async function openVideoNotes(id, signal) {
-  if (keepMarkerDraft()) return;
+  if (keepMarkerDraft() || keepPreparationFormDraft(id)) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
   releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
   $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor(); clearClipTrimResult();
@@ -2976,6 +2986,21 @@ function keepMarkerDraft() {
   if ($('marker-form').hidden) return false;
   // 不讓換片或另一個編輯入口靜默吃掉草稿；使用者可明確保存或取消。
   status('這份標記尚未保存，請先儲存或取消編輯。'); return true;
+}
+function keepPreparationFormDraft(targetVideoId = null) {
+  if (!preparation?.formDirty()) return false;
+  // 尚未載入任何影片時允許先選第一支示範片；一旦已有對應影片或待重連筆記，切換他片前必須先保存或取消目標草稿。
+  const ownerId = preparation.formVideo?.() || currentVideoId || pendingLinkId;
+  if (!ownerId || (targetVideoId && targetVideoId === ownerId)) return false;
+  status('準備練舞的新目標草稿尚未保存，請先保存或取消目標草稿，再切換示範影片。');
+  if ($('preparation-panel')?.hidden) {
+    focusControl($('open-preparation'));
+  } else {
+    const planEl = $('preparation-plan');
+    if (planEl) planEl.open = true;
+    focusControl($('preparation-name'));
+  }
+  return true;
 }
 function editMarker(marker, clickedMs = Math.round(reference.currentTime * 1000)) {
   if (keepMarkerDraft()) return;
@@ -5583,7 +5608,7 @@ $('clip-trim-use-reference').addEventListener('click', () => operation(async sig
   if (!guard.ok) throw new Error(guard.message);
   if (!trimmedClipBlob) throw new Error('尚未產生可載入的精華片段副本。');
   if (pendingLinkId) throw new Error('目前正在重連既有筆記影片，請先確認或取消重連後再載入精華副本。');
-  if (keepMarkerDraft()) return;
+  if (keepMarkerDraft() || keepPreparationFormDraft()) return;
   if (takeBlob && !pendingLinkId && !confirm('載入精華副本作為新示範影片前，請確認已下載原長片與目前的 VS。原長片檔案不會被刪除，確定載入？')) return;
   releaseCamera();
   const clipBlob = trimmedClipBlob;

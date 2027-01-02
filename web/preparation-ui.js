@@ -27,6 +27,8 @@ export function createPreparationUI(deps) {
   function updateControls() { controls.disabled = !deps.data() || deps.busy() || starting; }
   function render() {
     const data = deps.data(); updateControls(); if (!data) return;
+    // 若使用者在尚未開片時先填了目標草稿，開片或進入缺片重連預覽當下即補綁所屬影片 ID，避免後續誤存到另一支影片。
+    if (formDirty && !formVideoId) formVideoId = deps.currentVideo() || deps.pendingVideo?.();
     if (!data.preparations.some(p => p.id === selectedId)) selectedId = data.preparations.at(-1)?.id || '';
     selection.replaceChildren(new Option('選擇已保存的準備', ''));
     for (const p of data.preparations) selection.add(new Option(`${p.title} · ${p.phase === 'completed' ? p.danced ? '已確認跟跳' : '這次未跟跳' : '可接續準備'} · ${new Date(p.createdAt).toLocaleString('zh-TW')}`, p.id));
@@ -65,7 +67,7 @@ export function createPreparationUI(deps) {
     if (p.phase === 'preparing') node('preparation-step').textContent = `${preparationContexts[p.context]} · ${p.step + 1}/${preparationSteps[p.context].length}　${preparationSteps[p.context][p.step]}${p.place ? ` · ${p.place}` : ''}`;
     node('preparation-result').textContent = p.phase === 'completed' ? p.danced ? `你已確認這次有跟跳。${preparationRatings[p.rating] || '已略過自評'}。${p.note || ''}${p.mastery ? ' 本人自評：原速完整目標一次，不用一直看示範。' : ' 熟練目標未自評達成；這次跟跳仍保留。'}` : '這次沒有確認跟跳；選段仍保留。' : '';
   }
-  function markDirty() { formVideoId ||= deps.currentVideo(); formDirty = true; }
+  function markDirty() { formVideoId ||= deps.currentVideo() || deps.pendingVideo?.(); formDirty = true; }
   function setValue(id, ms) { input(id).value = String(ms / 1000); markDirty(); }
   node('preparation-form').addEventListener('input', markDirty);
   node('preparation-feedback').addEventListener('input', () => { feedbackDirty = true; });
@@ -86,6 +88,7 @@ export function createPreparationUI(deps) {
   node('preparation-form').addEventListener('submit', e => {
     e.preventDefault();
     run(async signal => {
+      if (deps.pendingVideo?.()) throw new Error('請先按「確認連結到這份筆記」，再保存準備目標；草稿保留。');
       const videoId = deps.currentVideo(); if (!videoId || !deps.duration()) throw new Error('請先在上方選一支示範影片。');
       if (formVideoId && formVideoId !== videoId) throw new Error('這份目標草稿屬於另一支影片；請取消草稿後重新選段，已保存資料保留。');
       const ms = id => { const value = input(id).value; if (!value.trim()) throw new Error('請填完整目標與起步 8 拍的起訖。'); return Math.round(Number(value) * 1000); };
@@ -107,6 +110,11 @@ export function createPreparationUI(deps) {
     await deps.save(data => { const row = data.preparations.find(row => row.id === p.id); change(row); row.revision++; }, signal);
   }
   node('preparation-begin').addEventListener('click', () => run(async signal => {
+    // 已進入 ready 且填了一半回饋時，不可直接退回 preparing 並隱藏回饋表單與清除鈕，否則 dirty() 會無處解除。
+    if (feedbackDirty) {
+      deps.focus(node('preparation-danced'));
+      throw new Error('請先保存或清除未存回饋，再重新確認情境；草稿保留。');
+    }
     const context = input('preparation-context').value, place = input('preparation-place').value.trim();
     await update(row => Object.assign(row, { context, place, step: 0, phase: 'preparing' }), signal);
     render(); focusStep(); message('已保存今天的情境，按眼前步驟繼續；也可隨時改選情境。');
@@ -162,6 +170,6 @@ export function createPreparationUI(deps) {
     /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = true;
     updateControls();
   }
-  // dirty 維持涵蓋回饋草稿以保護離頁與更新；formDirty 專供同一支示範片原地重播判斷。
-  return { render, updateControls, reset, dirty: () => formDirty || feedbackDirty, formDirty: () => formDirty };
+  // dirty 維持涵蓋回饋草稿以保護離頁與更新；formDirty／formVideo 供同一支示範片原地重播與跨影片草稿綁定判斷。
+  return { render, updateControls, reset, dirty: () => formDirty || feedbackDirty, formDirty: () => formDirty, formVideo: () => formVideoId };
 }

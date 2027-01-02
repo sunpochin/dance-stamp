@@ -221,7 +221,7 @@ export function evaluateAngleSwitchGuard(context) {
     return { action: 'blocked', reason: 'move-dirty', message: '動作欄位尚未保存，請先儲存或取消動作編輯，再切換角度。' };
   }
   if (context.preparationDirty) {
-    return { action: 'blocked', reason: 'preparation-dirty', message: '準備目標或練後回饋尚未保存，請先保存或取消草稿，再切換角度。' };
+    return { action: 'blocked', reason: 'preparation-dirty', message: '準備練舞的準備目標或練後回饋尚未保存，請先保存或取消草稿，再切換角度。' };
   }
   if (!context.targetHasAsset || !context.targetMediaAvailable) {
     return {

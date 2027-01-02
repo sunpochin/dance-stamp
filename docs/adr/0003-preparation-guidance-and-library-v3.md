@@ -24,7 +24,8 @@
    - **貼近上限舊檔相容**：對 `kind === 'backup' && schemaVersion === 3 && preparations.length === 0` 的空準備表外殼，排除固定 **18 bytes** 的 `,"preparations":[]` 計額，讓原本貼近 10 MiB 上限的 v1／v2 本機庫與備份仍可開啟、保存、備份並原樣重匯；超限舊檔、空白灌水與含準備內容的 10 MiB 以上備份仍嚴格拒絕（詳見 [DATA_FORMAT.md](../DATA_FORMAT.md)）。
    - 與 [#351](https://github.com/sunpochin/dance-stamp/issues/351) 的選填 `role`／`angleLabel` 欄位共用 `schemaVersion: 3`，不另開額外版本號。
 2. **嚴守分享與隱私邊界**：
-   - `createShare`、雲端單筆分享快照與離線 QR 小卡匯入封套皆維持 `kind: 'share'`、`schemaVersion: 2`，且 `preparations` 一律保持空陣列 `[]`（絕不外帶私人準備進度、地點或本人回報）；`role`／`angleLabel` 亦不自動納入分享 JSON。
+   - `createShare` 與離線 QR 小卡匯入封套（`qrCardToShareLibrary`）皆維持 `kind: 'share'`、`schemaVersion: 2`，自動排除 `role`／`angleLabel`，且 `preparations` 一律保持空陣列 `[]`（絕不外帶私人準備進度、地點或本人回報）。
+   - 個人 Google Drive 單筆接續雲端快照（`web/cloud-snapshot.js` 的 `selectedPractice`）內層採用 `validateBackup` 產出之 `kind: 'backup'`、`schemaVersion: 3`（保留本人視角欄位 `role`／`angleLabel`），並明確將 `preparations` 清空為 `[]`，不跨裝置外帶私人準備紀錄；雲端影片分享（`web/cloud-sharing.js`）僅傳送單一影片 Blob，不含 `Library` JSON。
 3. **執行期分層與 L1 純邏輯契約**：
    - 新增零 DOM、零網路、零全域副作用的 [web/preparation.js](../../web/preparation.js)，明確登記於 [scripts/project-state.ts](../../scripts/project-state.ts) 的 L1 `PURE_AND_DOMAIN` 白名單，使同樣位於 L1 的 `web/library.js` 符合 [ARCHITECTURE.md](../../ARCHITECTURE.md) 單向依賴契約。
    - [web/preparation-ui.js](../../web/preparation-ui.js) 負責目標表單、單步進度、練後回饋與 `reset()` 狀態清理（屬 L5b UI 層），`web/main.js` 僅接入既有 `saveData`、`operation()` 與可中止的播放控制器。
