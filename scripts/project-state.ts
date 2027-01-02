@@ -38,6 +38,7 @@ export const ARCHITECTURE_MAX_BYTES = 16 * 1024
 const PURE_AND_DOMAIN = new Set([
   'audio-sync-dsp.js',
   'beats.js',
+  'clip-trimmer-core.js',
   'diff-hotspots.js',
   'follow.js',
   'gesture-remote.js',
@@ -51,6 +52,7 @@ const PURE_AND_DOMAIN = new Set([
   'pts-input.js',
   'pts-lifecycle.js',
   'pts-plan.js',
+  'qr-note-card.js',
   'recall-mask.js',
   'tempo-ramp.js',
   'tempo.js',
@@ -60,6 +62,7 @@ const PURE_AND_DOMAIN = new Set([
 
 const WORKERS_AND_SW = new Set([
   'sw.js',
+  'clip-trimmer-worker.js',
   'person-worker.js',
   'audio-sync-worker.js',
   'export-pts-worker.js',
@@ -77,6 +80,7 @@ const STORAGE_AND_CLOUD = new Set([
 ])
 
 const MEDIA_AND_RENDER = new Set([
+  'clip-trimmer.js',
   'comparison-renderer.js',
   'recorder.js',
   'local-audio.js',
