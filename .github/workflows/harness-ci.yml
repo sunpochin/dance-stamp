@@ -1,5 +1,5 @@
-# 檔案用途：PR 與 main 更新時驗證 harness，讓遠端沿用本機檢查並保留結果。
-# 所在層：GitHub Actions；主要關聯：package.json、docs/ai/HARNESS.md。
+# 檔案用途：PR 與 main 更新時平行驗證 harness、6 分片 Linux 全模組覆蓋率與 Mac 原生 AAC，大幅縮短回饋時間且不減任何門檻。
+# 所在層：GitHub Actions；主要關聯：package.json、tests/app-coverage/merge-shards.ts、docs/ai/HARNESS.md。
 name: Harness CI
 on:
   # 內建 token 建的版本 PR 不觸發 PR 事件；維護者可對該分支跑相同檢查。
@@ -30,12 +30,14 @@ jobs:
       - run: bun run test:coverage
       # 只驗證白名單下載包，不部署或上傳發行檔；發布仍需人工決策。
       - run: bun run package:web && bun run check:package
-  app-coverage:
-    needs: harness
+  app-coverage-shard:
     runs-on: ubuntu-24.04
-    # 58 個 App 模組、70 份單元測試與完整 Linux 82 案在較慢 runner 會逼近 30 分鐘取消線；
-    # 僅放寬整場預算至 40 分鐘，所有 5 秒離線／15 秒恢復／100ms 影音門檻皆維持不變。
-    timeout-minutes: 40
+    # 每個分片在獨立 4 核 runner 執行約 3.5–4.5 分鐘，保留原影音 30fps CPU 餘裕且不與同機其他瀏覽器搶資源。
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -48,16 +50,76 @@ jobs:
       # Ubuntu runner 未預裝 FFmpeg；只為生成合成素材安裝，產品包不加入編碼器。
       - name: Install synthetic fixture encoder
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      # 量尺先接受正例並拒絕已知壞檔，避免產品檢查沿用錯誤的片長或舊音高假設。
-      - name: Check comparison analyzer controls
+      - name: Check comparison analyzer controls on shard 1
+        if: matrix.shard == 1
         run: python3 scripts/check-comparison-analyzer.py
-      # 沿用 runner 已安裝的瀏覽器；計數／失敗情境不能當作裝置驗收。
-      - name: Measure all App modules with the complete Linux platform catalog
+      - name: Run balanced Linux App coverage shard
         run: |
           command -v ffmpeg
           export DANCE_STAMP_CHROMIUM="$(command -v google-chrome)"
           bun --no-env-file tests/app-coverage/prepare-fixtures.ts
-          bun --no-env-file tests/app-coverage/run-app.ts --linux-platform
+          bun --no-env-file tests/app-coverage/run-app.ts --linux-shard=${{ matrix.shard }}/6
+      - name: Stage shard coverage receipt and verifier downloads
+        run: |
+          set -eu
+          mkdir -p shard-receipt
+          cp coverage/app-*/run.json shard-receipt/run.json
+          cp coverage/app-*/app-coverage.json shard-receipt/app-coverage.json
+          for dir in coverage/app-*/verifier-media; do
+            if [ -d "$dir" ]; then
+              cp -R "$dir" shard-receipt/verifier-media
+            fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-linux-shard-receipt-${{ matrix.shard }}
+          path: shard-receipt/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Show unit diagnostics on failure
+        if: failure()
+        run: |
+          for file in coverage/app-*/unit-errors.log; do
+            if [ -f "$file" ]; then cat -- "$file"; fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: app-first-failure-shard-${{ matrix.shard }}
+          path: |
+            coverage/app-*/run.json
+            coverage/app-*/unit-errors.log
+          if-no-files-found: warn
+          retention-days: 30
+  app-coverage:
+    # always 讓任一分片或 harness 失敗時本必要檢查明確亮紅燈（fail-closed），不以 skipped 模糊狀態。
+    if: always()
+    needs: [harness, app-coverage-shard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require harness and all 6 Linux shards to succeed
+        run: |
+          test '${{ needs.harness.result }}' = success
+          test '${{ needs.app-coverage-shard.result }}' = success
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install FFmpeg for offline download playback and full-stream decode verification
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: app-linux-shard-receipt-*
+          path: coverage-shards
+      - name: Merge 6 verified shard receipts into canonical linux-full coverage
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bun --no-env-file tests/app-coverage/merge-shards.ts coverage-shards 6
       # 原入口已關閉網站與瀏覽器；另開原生file播放器，不能以App內預覽替代實際下載證據。
       - name: Reopen actual storage-version downloads after app shutdown
         run: bun --no-env-file tests/app-coverage/verify-storage-version-downloads.ts
@@ -75,12 +137,6 @@ jobs:
           path: coverage/badges/
           if-no-files-found: error
           retention-days: 30
-      - name: Show unit diagnostics on failure
-        if: failure()
-        run: |
-          for file in coverage/app-*/unit-errors.log; do
-            if [ -f "$file" ]; then cat -- "$file"; fi
-          done
       # 首失敗也要留下匿名原收據，不能只在badge成功時上傳而遺失首錯。
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
@@ -92,7 +148,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
   app-pts-macos:
-    needs: harness
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -139,7 +194,6 @@ jobs:
           test '${{ needs.app-coverage.result }}' = success
           test '${{ needs.app-pts-macos.result }}' = success
   linux-install-restart:
-    needs: harness
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
