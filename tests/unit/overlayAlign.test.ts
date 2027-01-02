@@ -525,7 +525,7 @@ describe('web/main.js 疊影自動對齊 handler 回歸保護', () => {
     };
     const run = new Function(
       'deps',
-      `const { $, currentReferenceFile, takeBlob, activeTakeId, recipe, clearAutoSyncUndo, status, autoSyncAudio, self, diagnostics, refusalMessage, comparison, align, saveCurrentRecipe, updateIntersection, updateSourceTimelines } = deps;
+      `const { $, currentReferenceFile, takeBlob, activeTakeId, recipe, clearAutoSyncUndo, status, autoSyncAudio, self, diagnostics, refusalMessage, comparison, align, saveCurrentRecipe, updateIntersection, updateSourceTimelines, waveformTimeline } = deps;
        let lastAutoSyncUndo = null;
        return (${handlerSource});`,
     )({
@@ -554,6 +554,8 @@ describe('web/main.js 疊影自動對齊 handler 回歸保護', () => {
       saveCurrentRecipe: async () => {},
       updateIntersection: () => {},
       updateSourceTimelines: () => {},
+      // 補齊 #349 波形控制器最小 stub，維持原有疊影摘要清除斷言不變。
+      waveformTimeline: { setWaveform: () => {}, clearWaveform: () => {} },
     }) as (signal: AbortSignal) => Promise<void>;
 
     await run(new AbortController().signal);

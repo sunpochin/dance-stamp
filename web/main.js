@@ -21,6 +21,7 @@ import { isDefaultLoupe, loupeLabel, normalizeLoupe, presetLoupe } from './zoom-
 import { captureContactSheet, planContactSheetFrames, resolveMaxEight, trackCoversPlan } from './contact-sheet.js';
 import { createFollowUI } from './follow-ui.js';
 import { createDiffHotspotsUI } from './diff-hotspots-ui.js';
+import { createWaveformTimelineUI } from './waveform-timeline.js';
 import { exportExplicitPts } from './export-pts.js';
 import { chooseExportTargetMode } from './pts-plan.js';
 import { autoSyncAudio, refusalMessage } from './audio-sync.js';
@@ -99,6 +100,114 @@ const diffHotspots = createDiffHotspotsUI({
   },
   status,
 });
+/** @type {{ ms: number, scrubValue: string } | null} */
+let waveformDragOrigin = null;
+const waveformTimeline = createWaveformTimelineUI({
+  canvas: $('waveform-timeline-canvas'),
+  statusEl: $('waveform-timeline-status'),
+  onSeek: (nextMs, { commit, snappedTick, cancelled }) => {
+    if (cancelled) {
+      waveformDragOrigin = null;
+      // 取消拖曳只還原未提交的預覽讀數，避免操作鎖啟動時留下停在拖曳終點的畫面。
+      syncFrameReadout(comparisonElapsedMs);
+      return true;
+    }
+    if (disabledByOperation()) {
+      if (waveformDragOrigin) {
+        waveformDragOrigin = null;
+        syncFrameReadout(comparisonElapsedMs);
+      }
+      return false;
+    }
+    const scrub = $('scrub');
+    const currentOrigin = waveformDragOrigin
+      && waveformDragOrigin.ms === comparisonElapsedMs
+      && waveformDragOrigin.scrubValue === scrub.value
+      ? waveformDragOrigin
+      : null;
+    // 在首次未提交預覽記下拖曳前的真實位置，避免 pointermove 或 pointerup 覆蓋成未提交目標。
+    if (!commit) {
+      if (!currentOrigin) waveformDragOrigin = { ms: comparisonElapsedMs, scrubValue: scrub.value };
+      syncFrameReadout(nextMs);
+      return true;
+    }
+    const origin = currentOrigin ?? { ms: comparisonElapsedMs, scrubValue: scrub.value };
+    waveformDragOrigin = null;
+    const restoreOrigin = () => {
+      comparisonElapsedMs = origin.ms;
+      scrub.value = origin.scrubValue;
+      syncFrameReadout(origin.ms);
+    };
+    let taskStarted = false;
+    // 若 operation() 在進入任務前就提早結束或拋錯（如 storageUnconfirmed），也要還原未提交預覽。
+    Promise.resolve(operation(async signal => {
+      taskStarted = true;
+      comparisonElapsedMs = nextMs;
+      scrub.value = String(nextMs / 1000);
+      syncFrameReadout(nextMs);
+      let alignAttempted = false;
+      try {
+        const targetRecipe = recipe();
+        alignAttempted = true;
+        await align(targetRecipe, nextMs, signal);
+      } catch (error) {
+        if (alignAttempted) {
+          /** @type {import('./types').Comparison | null} */
+          let recoveryRecipe = null;
+          try { recoveryRecipe = recipe(); } catch { recoveryRecipe = null; }
+          if (recoveryRecipe) {
+            const targetRecoveryRecipe = recoveryRecipe;
+            const recoveryController = new AbortController();
+            /** @type {ReturnType<typeof setTimeout> | undefined} */
+            let recoveryTimer;
+            try {
+              // 不可沿用已中止的 signal；以獨立短逾時還原媒體影格，並吞掉還原錯誤以保留原始錯誤。
+              const recoveryTask = Promise.resolve()
+                .then(() => align(targetRecoveryRecipe, origin.ms, recoveryController.signal))
+                .catch(() => {});
+              const recoveryTimeout = new Promise(resolve => {
+                recoveryTimer = setTimeout(() => {
+                  recoveryController.abort(new Error('還原位置逾時'));
+                  resolve(undefined);
+                }, 1500);
+              });
+              await Promise.race([recoveryTask, recoveryTimeout]);
+            } finally {
+              if (recoveryTimer !== undefined) clearTimeout(recoveryTimer);
+            }
+          }
+        }
+        restoreOrigin();
+        throw error;
+      }
+      status(snappedTick
+        ? `已跳轉至 ${formatTimecode(nextMs)}（第 ${snappedTick.eight} 組八拍 ${snappedTick.ariaLabel}）。`
+        : `已定位至 ${formatTimecode(nextMs)}。`);
+    })).then(
+      () => { if (!taskStarted) restoreOrigin(); },
+      () => { if (!taskStarted) restoreOrigin(); },
+    );
+    return true;
+  },
+});
+function disabledByOperation() {
+  return !!active || storageUnconfirmed() || $('compare').disabled;
+}
+function syncWaveformTimeline(available) {
+  if (typeof waveformTimeline === 'undefined') return;
+  /** @type {import('./types').Comparison | null} */
+  let currentRecipe = null;
+  if (available) {
+    try { currentRecipe = recipe(); } catch { currentRecipe = null; }
+  }
+  const beatGrid = state && currentVideoId ? (currentVideo()?.beatGrid ?? null) : null;
+  waveformTimeline.sync({
+    recipe: currentRecipe,
+    beatGrid,
+    disabled: !available || !!active || storageUnconfirmed() || $('compare').disabled,
+    currentMs: comparisonElapsedMs,
+  });
+}
 let overlaySources = '';
 let contactSheetReferenceSource = '';
 const overlayLayoutFields = /** @type {const} */ ([
@@ -348,7 +457,10 @@ function clearAutoSyncUndo(resetStatus = false) {
   lastAutoSyncUndo = null;
   $('auto-sync-undo').hidden = true;
   $('auto-sync-undo').disabled = true;
-  if (resetStatus) $('auto-sync-status').textContent = '';
+  if (resetStatus) {
+    $('auto-sync-status').textContent = '';
+    if (typeof waveformTimeline !== 'undefined') waveformTimeline.clearWaveform();
+  }
 }
 function status(message) { $('status').textContent = message; }
 function updateStopControl() {
@@ -527,6 +639,7 @@ function activeComparisonElapsedMs(durationMs) {
 function syncFrameReadout(elapsedMs) {
   const safeMs = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0);
   $('frame-readout').textContent = `${(safeMs / 1000).toFixed(3)} 秒 · 第 ${frameIndexFromSeconds(safeMs / 1000)} 格`;
+  if (typeof waveformTimeline !== 'undefined') waveformTimeline.setPlayhead(safeMs);
 }
 function resetComparisonScrub() {
   // 換片或切換練習段時重設共同時間軸與高精度微秒快取，避免殘留上一段的定位時間。
@@ -574,6 +687,7 @@ function updateOverlayControls() {
   }
   following.update(available);
   diffHotspots.update(available);
+  syncWaveformTimeline(available);
   overlay.hidden = !available; $('overlay-empty').hidden = available;
   $('overlay-opacity').disabled = !available || !!active && !previewing;
   $('overlay-layout').disabled = $('overlay-opacity').disabled;
@@ -749,6 +863,7 @@ async function operation(task) {
   for (const id of /** @type {const} */ (['reference-start', 'reference-end', 'self-start'])) $(id).disabled = true;
   stopPractice();
   $('controls').disabled = true; $('compare').disabled = true;
+  if (typeof waveformTimeline !== 'undefined') waveformTimeline.setDisabled(true);
   $('auto-sync').disabled = true; $('auto-sync-undo').disabled = true;
   reference.controls = false; self.controls = false;
   updateOverlayControls();
@@ -1508,6 +1623,8 @@ function updateIntersection() {
 }
 for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'reference-mirror', 'self-mirror', 'preview-mirror'])) $(id).addEventListener('change', () => {
   if (id !== 'preview-mirror') $('overlay-auto-align-status').textContent = '';
+  // 改變老師片起訖或速度後清除舊範圍的波形快取，避免不同片段殘留過期波形。
+  if (id === 'start' || id === 'end' || id === 'rate') waveformTimeline.clearWaveform();
   mirrors();
   if (selfDurationMs) updateIntersection();
   else updateContactSheetControls(false);
@@ -2012,6 +2129,7 @@ window.addEventListener('pagehide', e => {
   // BFCache 返回後仍沿用同一個控制器、video／音訊來源與事件監聽，不能關掉 context 後再建立第二個來源節點；只有真正離頁才 dispose 並撤銷 URL。
   if (e.persisted) { voiceCue.cancel(); audio?.suspend().catch(() => {}); return; }
   voiceCue.dispose();
+  if (typeof waveformTimeline !== 'undefined') waveformTimeline.dispose();
   audio?.close().catch(() => {});
   revokeQrCardSvgUrl();
   urls.forEach(url => { URL.revokeObjectURL(url); }); urls.clear(); sessionMedia.clear();
@@ -2296,7 +2414,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   }
   if ((activeTakeId && !state.data.takes.some(t => t.id === activeTakeId)) || (pendingTakeId && !state.data.takes.some(t => t.id === pendingTakeId))) {
     clearDeletedPlayer('self', ['self', 'take-download']); $('take-download').hidden = true;
-    activeTakeId = null; pendingTakeId = null; takeBlob = null; selfDurationMs = 0; $('confirm-take').hidden = true; resetComparisonScrub();
+    activeTakeId = null; pendingTakeId = null; takeBlob = null; selfDurationMs = 0; $('confirm-take').hidden = true; resetComparisonScrub(); clearAutoSyncUndo(true);
   }
   if (outputAssetId && !state.data.assets.some(a => a.id === outputAssetId)) {
     clearDeletedPlayer('output', ['output-download']); $('output-download').hidden = true; output.hidden = true;
@@ -2714,7 +2832,7 @@ async function openTakeUnlocked(take, signal) {
       existingMode = true;
       $('start').value = String(take.referenceStartMs / 1000); $('end').value = String(take.referenceEndMs / 1000); $('rate').value = String(take.rate);
       $('offset').value = String(row.offsetMs / 1000); $('reference-mirror').checked = row.referenceMirror; $('self-mirror').checked = row.selfMirror;
-      selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub();
+      selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
       self.removeAttribute('src'); self.load();
       pendingTakeId = take.id;
       // 缺片提示會引導使用者操作右側「選擇練習影片」；必須先退出單片隱藏模式，否則右卡仍看不見。
@@ -4200,6 +4318,7 @@ for (const id of /** @type {const} */ (['start', 'end', 'rate', 'offset', 'refer
 });
 for (const [id, target, video] of /** @type {const} */ ([['reference-start', 'start', reference], ['reference-end', 'end', reference], ['self-start', 'offset', self]])) $(id).addEventListener('click', () => {
   if (target === 'offset') clearAutoSyncUndo(false);
+  else waveformTimeline.clearWaveform();
   const time = video.currentTime.toFixed(3);
   changeComparison(() => { $(target).value = time; });
 });
@@ -4227,11 +4346,16 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
     });
   } catch (caught) {
     const error = caught instanceof Error ? caught : new Error(String(caught));
-    // 取消或 Worker 異常不能污染原有 offset、IndexedDB 與已匯出的 VS。
+    // 取消或 Worker 異常不能污染原有 offset、IndexedDB 與已匯出的 VS；波形退回純刻度尺。
+    waveformTimeline.clearWaveform();
     diagnostics.autoSync = { confident: false, reason: 'unsupported-or-cancelled', offsetMs: null };
     $('auto-sync-status').textContent = refusalMessage('unsupported-or-cancelled');
     throw error;
   }
+
+  // 若 Worker 成功抽出老師音軌的輕量峰值視窗則即時繪製；無音軌或空波形時退回純刻度尺。
+  if (res.diagnostics?.refWaveform) waveformTimeline.setWaveform(res.diagnostics.refWaveform);
+  else waveformTimeline.clearWaveform();
 
   if (!res.confident || res.offsetMs === null) {
     diagnostics.autoSync = {
@@ -4293,9 +4417,10 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
     throw error;
   }
 
-  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 為 0 與對齊起點一致。
+  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 與比較時間快取為 0 與對齊起點一致。
   $('offset').value = (res.offsetMs / 1000).toFixed(3);
-  $('scrub').value = '0';
+  if (typeof resetComparisonScrub === 'function') resetComparisonScrub();
+  else $('scrub').value = '0';
   // 音軌自動對齊會改變時間配對並重設進度，同步清除先前的疊影對齊摘要避免顯示過期結果。
   $('overlay-auto-align-status').textContent = '';
   lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
@@ -4421,6 +4546,7 @@ function renderDemoMarkers() {
       if (marker.endMs !== undefined) {
         $('start').value = String(marker.startMs / 1000);
         $('end').value = String(Math.min(marker.endMs, referenceDurationMs) / 1000);
+        waveformTimeline.clearWaveform();
         resetComparisonScrub();
         await saveCurrentRecipe(recipe(), signal);
         await align(recipe(), 0, signal);
@@ -4666,6 +4792,7 @@ $('demo-loop').addEventListener('click', async () => {
   // 先將片段設為第 1 組八拍，再重用既有的唯一 A–B 循環控制流程。
   $('start').value = '0';
   $('end').value = String(Math.min(3, referenceDurationMs / 1000));
+  waveformTimeline.clearWaveform();
   updateIntersection();
   await toggleLoop();
 });
