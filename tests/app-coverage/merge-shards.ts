@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { appFiles, emptyCoverage, mergeReceipt, root, sourceHashes } from './instrument'
-import { assertCompleteRun, linuxCatalog, linuxShardCatalog, macPtsCatalog, parseLinuxShardMatrix } from './platform-plan'
+import { assertCompleteRun, linuxCatalog, linuxShardCatalog, macPtsCatalog, maxLinuxShards, parseLinuxShardMatrix, VERIFIER_DOWNLOAD_SCENARIOS } from './platform-plan'
 import { writeCoverageReport } from './report-writer'
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -40,7 +40,7 @@ export function mergeLinuxShards(options: MergeLinuxShardsOptions): string {
     requireCleanWorkspace = true,
   } = options
 
-  assert(Number.isSafeInteger(expectedTotalShards) && expectedTotalShards >= 1 && expectedTotalShards <= linuxCatalog.length, '無效的分片總數')
+  assert(Number.isSafeInteger(expectedTotalShards) && expectedTotalShards >= 1 && expectedTotalShards <= maxLinuxShards, '無效的分片總數')
   assert.match(expectedSourceHead, /^[a-f0-9]{40}$/, '無效的 40 碼 sourceHead')
 
   const runFiles = findShardRunFiles(shardsRoot)
@@ -101,25 +101,28 @@ export function mergeLinuxShards(options: MergeLinuxShardsOptions): string {
     const verifierMediaDir = resolve(shardDir, 'verifier-media')
     for (const scenario of structuredClone(shardRun.scenarios) as any[]) {
       assert(!scenarioByName.has(scenario.name), `跨分片出現重複案例：${scenario.name}`)
-      // 將離站下載驗證所需的真實成檔搬入合併目錄 media/ 並重定位路徑，保持與單機執行完全一致的目錄邊界。
-      for (const listKey of ['downloads', 'transferDownloads'] as const) {
-        const list = scenario.result?.[listKey]
-        if (!Array.isArray(list)) continue
-        for (const item of list) {
-          if (typeof item?.path !== 'string' || !shardMediaDir) continue
-          const rel = relative(shardMediaDir, item.path)
-          assert(rel && !rel.startsWith('..') && !rel.includes('..\\'), `非法下載相對路徑：${item.path}`)
-          const stagedSource = existsSync(resolve(verifierMediaDir, rel)) ? resolve(verifierMediaDir, rel) : item.path
-          assert(existsSync(stagedSource), `缺少分片下載成品：${scenario.name} -> ${rel}`)
-          const destPath = resolve(mergedMediaDir, rel)
-          mkdirSync(dirname(destPath), { recursive: true })
-          copyFileSync(stagedSource, destPath)
-          const copiedBytes = readFileSync(destPath)
-          const expectedBytes = item.expected?.bytes ?? item.bytes
-          const expectedSha = item.expected?.sha256 ?? item.sha256
-          if (expectedBytes !== undefined) assert.equal(copiedBytes.length, expectedBytes, `合併下載長度不符：${rel}`)
-          if (expectedSha !== undefined) assert.equal(sha256(copiedBytes), expectedSha, `合併下載指紋不符：${rel}`)
-          item.path = destPath
+      // 僅重定位離站下載驗證器所需的 VERIFIER_DOWNLOAD_SCENARIOS（與 run-app.ts verifier-media 暫存對齊）；
+      // cloud-* 等將下載存於 media/ 旁獨立資料夾的案例不重定位，避免 ../ 相對路徑誤阻擋合併。
+      if (VERIFIER_DOWNLOAD_SCENARIOS.has(scenario.name)) {
+        for (const listKey of ['downloads', 'transferDownloads'] as const) {
+          const list = scenario.result?.[listKey]
+          if (!Array.isArray(list)) continue
+          for (const item of list) {
+            if (typeof item?.path !== 'string' || !shardMediaDir) continue
+            const rel = relative(shardMediaDir, item.path)
+            assert(rel && !rel.startsWith('..') && !rel.includes('..\\'), `非法下載相對路徑：${item.path}`)
+            const stagedSource = existsSync(resolve(verifierMediaDir, rel)) ? resolve(verifierMediaDir, rel) : item.path
+            assert(existsSync(stagedSource), `缺少分片下載成品：${scenario.name} -> ${rel}`)
+            const destPath = resolve(mergedMediaDir, rel)
+            mkdirSync(dirname(destPath), { recursive: true })
+            copyFileSync(stagedSource, destPath)
+            const copiedBytes = readFileSync(destPath)
+            const expectedBytes = item.expected?.bytes ?? item.bytes
+            const expectedSha = item.expected?.sha256 ?? item.sha256
+            if (expectedBytes !== undefined) assert.equal(copiedBytes.length, expectedBytes, `合併下載長度不符：${rel}`)
+            if (expectedSha !== undefined) assert.equal(sha256(copiedBytes), expectedSha, `合併下載指紋不符：${rel}`)
+            item.path = destPath
+          }
         }
       }
       scenarioByName.set(scenario.name, scenario)

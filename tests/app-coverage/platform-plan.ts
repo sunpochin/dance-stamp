@@ -84,11 +84,69 @@ const LINUX_SCENARIO_WEIGHT_MS: Readonly<Record<string, number>> = Object.freeze
   'offline-storage': 11_500,
 })
 
+// 僅這兩條案例的下載成檔會由離站解碼驗證器（verify-storage-version-downloads / verify-follow-runtime-downloads）在 media/ 下重驗；
+// 單一常數供 run-app.ts 與 merge-shards.ts 共用，避免將 cloud-* 等位於 media/ 外的自有目錄下載誤納入重定位。
+export const VERIFIER_DOWNLOAD_SCENARIOS: ReadonlySet<string> = new Set([
+  'storage-version-change',
+  'follow-runtime',
+])
+
+// 跨案例共享磁碟產物的必綁群組（前置案例產出 JSON／MP4 供後置恢復案例讀取），必須分入同一分片並維持原順序：
+// 1. existing-comparison 產出 media-probe/existing-backup.json → comparison-recovery 讀取還原
+// 2. backup-conflicts 產出 media-probe/backup12-original.json 與 backup12-generated-vs.mp4 → backup-recovery 讀取還原
+export const LINUX_CO_LOCATED_GROUPS: ReadonlyArray<readonly string[]> = Object.freeze([
+  Object.freeze(['existing-comparison', 'comparison-recovery']),
+  Object.freeze(['backup-conflicts', 'backup-recovery']),
+])
+
+interface LinuxPackingUnit {
+  readonly orders: readonly number[]
+  readonly firstOrder: number
+  readonly weight: number
+}
+
+const linuxPackingUnits: readonly LinuxPackingUnit[] = (() => {
+  const indexByName = new Map<string, number>(linuxCatalog.map((name, idx) => [name, idx]))
+  const groupedOrders = new Set<number>()
+  const units: LinuxPackingUnit[] = []
+
+  for (const group of LINUX_CO_LOCATED_GROUPS) {
+    const orders = group.map(name => {
+      const idx = indexByName.get(name)
+      assert(idx !== undefined, `LINUX_CO_LOCATED_GROUPS 包含未知案例：${name}`)
+      assert(!groupedOrders.has(idx), `LINUX_CO_LOCATED_GROUPS 重複綁定案例：${name}`)
+      groupedOrders.add(idx)
+      return idx
+    })
+    for (let i = 1; i < orders.length; i++) {
+      assert(orders[i] > orders[i - 1], `同分片綁定群組順序必須符合 linuxCatalog 前後置關係：${group.join(' -> ')}`)
+    }
+    const weight = group.reduce((sum, name) => sum + (LINUX_SCENARIO_WEIGHT_MS[name] ?? DEFAULT_SCENARIO_WEIGHT_MS), 0)
+    units.push(Object.freeze({ orders: Object.freeze(orders), firstOrder: orders[0], weight }))
+  }
+
+  for (let order = 0; order < linuxCatalog.length; order++) {
+    if (groupedOrders.has(order)) continue
+    const name = linuxCatalog[order]
+    units.push(
+      Object.freeze({
+        orders: Object.freeze([order]),
+        firstOrder: order,
+        weight: LINUX_SCENARIO_WEIGHT_MS[name] ?? DEFAULT_SCENARIO_WEIGHT_MS,
+      }),
+    )
+  }
+
+  return Object.freeze(units)
+})()
+
+export const maxLinuxShards = linuxPackingUnits.length
+
 export function parseLinuxShardMatrix(matrix: string): { index: number; total: number } | null {
   const match = /^linux-shard-(\d+)-of-(\d+)$/.exec(matrix)
   if (!match) return null
   const index = Number(match[1]), total = Number(match[2])
-  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || total < 1 || total > linuxCatalog.length || index < 1 || index > total) {
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || total < 1 || total > maxLinuxShards || index < 1 || index > total) {
     return null
   }
   return { index, total }
@@ -99,7 +157,7 @@ export function linuxShardCatalog(shardIndex: number, shardTotal: number): reado
     Number.isSafeInteger(shardIndex) &&
       Number.isSafeInteger(shardTotal) &&
       shardTotal >= 1 &&
-      shardTotal <= linuxCatalog.length &&
+      shardTotal <= maxLinuxShards &&
       shardIndex >= 1 &&
       shardIndex <= shardTotal,
     `無效的 Linux 分片參數：${shardIndex}/${shardTotal}`,
@@ -107,21 +165,16 @@ export function linuxShardCatalog(shardIndex: number, shardTotal: number): reado
   // Shard 1 負責執行一次同來源 Istanbul unit-preload 單元基線，預先計入其耗時讓 6 個分片同時收尾。
   const loads = Array.from({ length: shardTotal }, (_, idx) => (idx === 0 && shardTotal > 1 ? UNIT_BASELINE_WEIGHT_MS : 0))
   const buckets: number[][] = Array.from({ length: shardTotal }, () => [])
-  const indexed = linuxCatalog.map((name, order) => ({
-    name,
-    order,
-    weight: LINUX_SCENARIO_WEIGHT_MS[name] ?? DEFAULT_SCENARIO_WEIGHT_MS,
-  }))
-  indexed.sort((a, b) => b.weight - a.weight || a.order - b.order)
-  for (const item of indexed) {
+  const sortedUnits = [...linuxPackingUnits].sort((a, b) => b.weight - a.weight || a.firstOrder - b.firstOrder)
+  for (const unit of sortedUnits) {
     let best = 0
     for (let i = 1; i < shardTotal; i++) {
       if (loads[i] < loads[best]) best = i
     }
-    buckets[best].push(item.order)
-    loads[best] += item.weight
+    buckets[best].push(...unit.orders)
+    loads[best] += unit.weight
   }
-  // 分片內部仍按原 linuxCatalog 相對順序遞增執行，維持可預測性。
+  // 分片內部仍按原 linuxCatalog 相對順序遞增執行，確保前置產檔先於後置還原執行。
   return Object.freeze(buckets[shardIndex - 1].sort((a, b) => a - b).map(order => linuxCatalog[order]))
 }
 

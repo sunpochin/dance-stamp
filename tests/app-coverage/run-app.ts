@@ -9,7 +9,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { appFiles, emptyCoverage, instrument, mergeReceipt, receipt, root, sourceHashes } from './instrument'
 import { notices, webFiles, webHeaders, webNotice, webAssetBytes, ensureVisionModel } from '../../scripts/web-assets'
 import { fixtureFiles } from './prepare-fixtures'
-import { macPtsCatalog, appPlan, assertCompleteRun, parseLinuxShardMatrix, shouldIncludeUnitBaseline } from './platform-plan'
+import { macPtsCatalog, appPlan, assertCompleteRun, parseLinuxShardMatrix, shouldIncludeUnitBaseline, VERIFIER_DOWNLOAD_SCENARIOS } from './platform-plan'
 import { writeCoverageReport } from './report-writer'
 import { observeKeyboardProtocol } from './keyboard-protocol'
 
@@ -325,7 +325,7 @@ try {
     const verifierMediaDir = resolve(directory, 'verifier-media')
     mkdirSync(verifierMediaDir, { recursive: true })
     for (const scenario of evidence.scenarios) {
-      if (!['storage-version-change', 'follow-runtime'].includes(scenario.name)) continue
+      if (!VERIFIER_DOWNLOAD_SCENARIOS.has(scenario.name)) continue
       for (const listKey of ['downloads', 'transferDownloads'] as const) {
         const list = scenario.result?.[listKey]
         if (!Array.isArray(list)) continue
