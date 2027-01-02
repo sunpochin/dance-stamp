@@ -89,6 +89,14 @@ describe('sanitizeErrorToken 隱私與錯誤代碼淨化', () => {
     expect(sanitizeErrorToken('sk-proj-a1B2c3D4e5F6g7H8i9J0')).toBe('redacted')
     expect(sanitizeErrorToken('sk-ant-api03-a1B2c3D4e5F6g7H8i9J0')).toBe('redacted')
     expect(sanitizeErrorToken('ghu_' + 'a'.repeat(24))).toBe('redacted')
+    // 前段網址／路徑被遮罩後，後方補位的 *Error 單字不可被放行當成錯誤名稱。
+    expect(sanitizeErrorToken('https://example.org/x MyPrivateWordError')).toBe('redacted')
+    expect(sanitizeErrorToken('file:///Users/' + 'alice/My Video (1).mp4 MyPrivateWordError')).toBe('redacted')
+    expect(sanitizeErrorToken('ghp_' + 'x'.repeat(24) + 'Error: detail')).toBe('redacted')
+    expect(sanitizeErrorToken('unsupported-or-cancelled')).toBe('unsupported-or-cancelled')
+    expect(sanitizeErrorToken('RangeError')).toBe('RangeError')
+    expect(sanitizeErrorToken('RangeError: index out of range')).toBe('RangeError')
+    expect(sanitizeErrorToken('Error: /Users/' + 'alice/My Folder/clip (1).mp4')).toBe('Error')
     expect(sanitizeErrorToken(123)).toBe('unknown-error')
     expect(sanitizeErrorToken(true)).toBe('unknown-error')
   })
@@ -271,6 +279,95 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
       viewportBucket: 'mobile',
     })
     expect(fallbackMd).toContain('視窗級距：mobile')
+  })
+
+  test('遮罩含括號／方括號檔名、含空白 file/sftp/smb/POSIX 路徑與複合機密鍵值，且保留正常句子括號', () => {
+    const samples = [
+      { input: '選了 dance (1).mp4 卡住', forbidden: ['dance', '(1)', '.mp4'], keep: ['卡住'] },
+      { input: '選了 舞碼(2026).mp4 卡住', forbidden: ['舞碼', '(2026)', '.mp4'], keep: ['卡住'] },
+      { input: '選了 IMG_1234 (copy).MOV 卡住', forbidden: ['IMG_1234', '(copy)', '.MOV'], keep: ['卡住'] },
+      { input: '選了 take[1].mp4 卡住', forbidden: ['take', '[1]', '.mp4'], keep: ['卡住'] },
+      {
+        input: '選了 My Cool Dance Video (copy 2) [final].wmv 卡住',
+        forbidden: ['My Cool Dance', '(copy 2)', '[final]', '.wmv'],
+        keep: ['卡住'],
+      },
+      {
+        input: '選了 a b c d e f g h i.mp4 卡住',
+        forbidden: ['a b c', 'h i', '.mp4'],
+        keep: ['卡住'],
+      },
+      {
+        input: '選了 報告(終版).docx、影片(備份).flv 卡住',
+        forbidden: ['報告', '(終版)', '.docx', '影片', '(備份)', '.flv'],
+        keep: ['、', '卡住'],
+      },
+      {
+        input: '選了 報告(終版).docx 與 影片(備份).flv 卡住',
+        forbidden: ['報告', '(終版)', '.docx', '影片', '(備份)', '.flv'],
+        keep: ['卡住'],
+      },
+      {
+        input: 'file:///Users/' + 'alice/My Video (1).mp4',
+        forbidden: ['file:', 'alice', 'Video', '(1)', '.mp4'],
+        keep: [],
+      },
+      {
+        input: 'file:///Users/' + 'alice/My Folder/clip (1).mp4',
+        forbidden: ['file:', 'alice', 'My Folder', 'Folder/', 'clip', '(1)', '.mp4'],
+        keep: [],
+      },
+      {
+        input: '/Users/' + 'alice/My Folder/clip (1).mp4',
+        forbidden: ['Users', 'alice', 'My Folder', 'clip', '(1)', '.mp4'],
+        keep: [],
+      },
+      {
+        input: 'sftp://host/My Folder/clip (1).mp4 smb://server/My Share/take[2].mov',
+        forbidden: ['sftp:', 'smb:', 'host', 'server', 'My Folder', 'My Share', 'clip', '(1)', 'take', '[2]', '.mp4', '.mov'],
+        keep: [],
+      },
+      {
+        input: 'sftp://host/noext smb://server/share',
+        forbidden: ['sftp:', 'smb:', 'host', 'server', 'noext', 'share'],
+        keep: [],
+      },
+      {
+        input: '（選片時）dance (1).mp4 卡住',
+        forbidden: ['dance', '(1)', '.mp4'],
+        keep: ['（選片時）', '卡住'],
+      },
+      {
+        input: '已連線 https://example.org 後，選了 dance (1).mp4 卡住',
+        forbidden: ['https:', 'example.org', 'dance', '(1)', '.mp4'],
+        keep: ['後，', '卡住'],
+      },
+      {
+        input: 'client_secret = cs_test_999 refresh_token=rt_abc_888 access_token = at_xyz_777 password = my_pass_666，重新整理後正常',
+        forbidden: ['cs_test_999', 'rt_abc_888', 'at_xyz_777', 'my_pass_666'],
+        keep: ['，重新整理後正常'],
+      },
+      {
+        input: 'client_secret = "quoted secret 555" 後仍失敗',
+        forbidden: ['quoted secret 555'],
+        keep: ['後仍失敗'],
+      },
+    ]
+
+    for (const sample of samples) {
+      const clean = sanitizeUserDescription(sample.input)
+      for (const word of sample.forbidden) {
+        expect(clean).not.toContain(word)
+      }
+      for (const word of sample.keep) {
+        expect(clean).toContain(word)
+      }
+    }
+
+    // 確認外層句意括號不會被吃掉，且無副檔名之正常繁中描述完整保留。
+    expect(sanitizeUserDescription('外層括號 (dance (1).mp4) 與 [take[1].mp4]')).toBe('外層括號 ([redacted]) 與 [[redacted]]')
+    const normalNote = '在（選片時）與 [步驟] 切換慢動作，Chrome / Safari 0.75× 正常'
+    expect(sanitizeUserDescription(normalNote)).toBe(normalNote)
   })
 
   test('產生過程絕不發出任何網路請求', () => {

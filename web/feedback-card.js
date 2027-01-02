@@ -8,9 +8,16 @@ const VALID_AUDIO_PATHS = new Set(['bounded-aac-v1', 'media-element', 'unknown']
 const DEFAULT_MODE_KEYS = /** @type {const} */ (['compare', 'loop', 'mirror', 'ramp']);
 const SENSITIVE_KEY_PATTERN = /(?:file|path|url|uri|name|title|note|email|token|secret|password|key)/i;
 const ERROR_NAME_PATTERN = /^(?:[A-Za-z][A-Za-z0-9_]{0,46}(?:Error|Exception)|Error)$/;
-const FILENAME_BODY_TOKEN = '[^\\s/\\\\"\'<>()[\\]{},，。；;「」『』（）【】《》、：:！？!?]+';
-const FILENAME_EXT_PATTERN = '(?:mp4|mov|m4v|webm|mkv|avi|3gp|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|webp|txt|csv|md|pdf|zip|log|srt|vtt|html|js|ts)';
-const FILENAME_REGEX = new RegExp(`(?:${FILENAME_BODY_TOKEN}[ \\t]+){0,3}${FILENAME_BODY_TOKEN}\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
+// 檔名本體允許成對的短 ASCII 括號／方括號（如 (1)、(copy)、[1]），並排除全形句子括號與 [redacted] 佔位符避免誤吃外層說明。
+const FILENAME_BOUNDARY_CLASS = '\\s/\\\\"\'<>()[\\]{},，。；;「」『』（）【】《》、：:！？!?';
+const FILENAME_BODY_CHAR = `[^${FILENAME_BOUNDARY_CLASS}]`;
+const FILENAME_PAREN_GROUP = '\\([^()[\\]\\r\\n/\\\\"\'<>,，。；;「」『』（）【】《》、：:！？!?]{1,24}\\)';
+const FILENAME_BRACKET_GROUP = '\\[(?!redacted\\])[^()[\\]\\r\\n/\\\\"\'<>,，。；;「」『』（）【】《》、：:！？!?]{1,24}\\]';
+const FILENAME_BODY_TOKEN = `(?:${FILENAME_BODY_CHAR}|${FILENAME_PAREN_GROUP}|${FILENAME_BRACKET_GROUP})+`;
+const FILENAME_EXT_PATTERN = '(?:mp4|mov|m4v|webm|mkv|avi|3gp|wmv|flv|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|webp|txt|csv|md|pdf|docx?|xlsx?|pptx?|zip|log|srt|vtt|html|js|ts)';
+const FILENAME_URI_SPACED_REGEX = new RegExp(`\\b(?:file|sftp|smb):\\/\\/[^\\n"'<>，。；;「」『』（）【】《》、：:！？!?]{0,512}?\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
+// 以 lookbehind 鎖定 token 邊界起點，避免超長無空白字串從每個字元重試造成二次方回溯。
+const FILENAME_REGEX = new RegExp(`(?<=^|[${FILENAME_BOUNDARY_CLASS}])(?:${FILENAME_BODY_TOKEN}[ \\t]+){0,8}${FILENAME_BODY_TOKEN}\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
 
 /**
  * 將 ASCII 控制字元替換為空白（保留或依參數移除換行），避免在 regex 中直接寫入控制碼觸發 lint 警告。
@@ -58,13 +65,15 @@ function truncateSafely(text, maxLength) {
  */
 function sanitizeSensitiveText(text) {
   const current = text
-    // 先移除各類協定網址與行動端媒體 URI，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
-    .replace(/\b(?:https?|blob|file|data|ftp|wss?|mailto|content|ph|assets-library|javascript|vbscript):[^\s]*/gi, ' [redacted] ')
+    // 先移除含空白的本機／遠端檔案 URI（至副檔名止），避免後續僅截到第一個空白而殘留 Folder/clip (1).mp4。
+    .replace(FILENAME_URI_SPACED_REGEX, ' [redacted] ')
+    // 再移除各類協定網址與行動端媒體 URI，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
+    .replace(/\b(?:https?|blob|file|data|ftp|sftp|smb|wss?|mailto|content|ph|assets-library|javascript|vbscript):[^\s]*/gi, ' [redacted] ')
     .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, ' [redacted] ')
-    // 移除 Bearer（含結尾 = 填充）、GitHub 各類 token、雲端／AI 含連字號金鑰與無前導問號之機密鍵值。
+    // 移除 Bearer（含結尾 = 填充）、GitHub 各類 token、雲端／AI 含連字號金鑰與無前導問號之機密鍵值（含複合名稱與等號前後空白）。
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*(?=$|\s|[),.;'"])/gi, ' [redacted] ')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9_]+|sk_test_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|glpat-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9_-]{16,})\b/gi, ' [redacted] ')
-    .replace(/\b(?:token|secret|password|api_?key|access_token|auth)(?:=|[:：]\s*)[^\s&;]+/gi, ' [redacted] ')
+    .replace(/\b(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|client[-_]?secret|session[-_]?token|authorization|auth)(?:\s*=\s*|\s*[:：]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s&;，。；]+)/gi, ' [redacted] ')
     .replace(/[?&][A-Za-z0-9_.-]+=[^\s&]*/g, ' [redacted] ')
     // 清除引號內以路徑根符號開頭之含空白路徑，保留引號外無路徑語意的一般字串。
     .replace(/(["'])(?:[A-Za-z]:\\|\\\\|\/\/|~\/|\/)[^"'\n]+\1/g, '$1[redacted]$1')
@@ -132,10 +141,13 @@ export function sanitizeErrorToken(value) {
 
   if (!cleaned) return 'redacted';
 
-  // 接受 "QuotaExceededError: ..." 與 "Error: ..." 標準例外前綴，且嚴格套用 MAX_ERROR_TOKEN_LENGTH 上限。
-  const errorPrefix = cleaned.match(/^([A-Za-z][A-Za-z0-9_]{0,46}(?:Error|Exception)|Error)(?:\s*:|\s|$)/);
+  // 僅在原始 normalized 字串開頭即為標準 Error/Exception，且前綴本身未觸發 redact 時放行前綴；
+  // 避免前段網址或路徑被剝除後，讓後方的私有字詞補位成錯誤前綴而外洩。
+  const errorPrefix = normalized.match(/^([A-Za-z][A-Za-z0-9_]{0,46}(?:Error|Exception)|Error)(?:\s*:|\s|$)/);
   if (errorPrefix) {
-    return errorPrefix[1].length <= MAX_ERROR_TOKEN_LENGTH ? errorPrefix[1] : 'redacted';
+    if (errorPrefix[1].length > MAX_ERROR_TOKEN_LENGTH) return 'redacted';
+    if (!sanitizeSensitiveText(errorPrefix[1]).changed) return errorPrefix[1];
+    return 'redacted';
   }
 
   // 若剝除敏感片段後仍有殘餘文字（如網址後方附帶雜訊），一律遮罩以免殘餘字詞外洩。
