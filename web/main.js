@@ -28,6 +28,7 @@ import { nextSlowPracticeRate } from './gesture-remote.js';
 import { createGestureRemoteController, stopMediaStream } from './gesture-remote-ui.js';
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
+import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities, selectFeedbackPreview } from './feedback-card.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -4331,3 +4332,129 @@ ready = (async () => {
     refresh: $('check-offline'), persist: $('request-persist'), checkUpdate: $('check-update') }).catch(() => { $('offline-status').textContent = '離線能力暫時無法確認；本機資料保留。'; });
 })().catch(error => { $('storage-status').textContent = `本機儲存無法開啟：${error.message} 沒有重置或刪除舊資料。`; status($('storage-status').textContent); throw error; });
 ready.catch(() => {}); report();
+
+/**
+ * 從操作生命週期狀態機與媒體旗標推導即時階段，避免匯出或錄影中開啟小卡仍誤報 idle。
+ * @returns {string}
+ */
+function feedbackStage() {
+  if (storageUnconfirmed()) return 'storage-unconfirmed';
+  if (exportingVs) return 'exporting';
+  if (camera) return 'camera-capture';
+  if (comparisonPlayback) return 'comparison-preview';
+  if (isRampRunning()) return 'tempo-ramp';
+  if (looping) return 'practice-loop';
+  if (gestureRemote.isActive()) return 'gesture-remote';
+  if (operationMachine.state !== 'idle') return operationMachine.state;
+  if (demoActive) return 'demo';
+  return diagnostics.stage;
+}
+
+function isMediaStoppable() {
+  // 與 updateStopControl() 維持同一判定條件，避免診斷彈窗開啟時漏掉手勢遙控或自動爬坡的停止鍵。
+  return Boolean(active || camera || gestureRemote.isActive() || looping || practiceStarting || isRampRunning() || !reference.paused || !self.paused || following.playing());
+}
+
+/**
+ * 僅收集匿名視窗級距、能力布林、模式旗標與淨化錯誤代碼；嚴禁讀入影片檔名、網址或任何筆記正文。
+ * @returns {import('./feedback-card').FeedbackSnapshot}
+ */
+function collectFeedbackSnapshot() {
+  const rateSource = !selfDurationMs && !comparisonOnly ? $('practice-rate').value : $('rate').value;
+  const parsedRate = Number(rateSource || $('rate').value);
+  const playbackRate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : undefined;
+  const [[followReference], [followSelf]] = following.signature();
+  return {
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    capabilities: detectFeedbackCapabilities(globalThis),
+    playbackRate,
+    modes: {
+      compare: Boolean(referenceDurationMs && selfDurationMs && activeTakeId && !pendingTakeId),
+      comparisonOnly: Boolean(comparisonOnly),
+      loop: Boolean(looping),
+      mirror: Boolean($('reference-mirror').checked || $('self-mirror').checked || $('practice-mirror').checked),
+      referenceMirror: Boolean($('reference-mirror').checked),
+      selfMirror: Boolean($('self-mirror').checked),
+      practiceMirror: Boolean($('practice-mirror').checked),
+      overlay: $('export-layout').value === 'overlay',
+      ramp: Boolean(rampOwnsPlayback()),
+      demo: Boolean(demoActive),
+      gestureRemote: Boolean(gestureRemote.isActive()),
+      followReference: Boolean(followReference),
+      followSelf: Boolean(followSelf),
+      beatGuide: Boolean($('beat-guide').checked),
+      recall: Boolean(recallState?.mode && recallState.mode !== 'off'),
+      loupe: !isDefaultLoupe(loupeState),
+      camera: Boolean(camera),
+    },
+    diagnostics: {
+      stage: feedbackStage(),
+      audioPath: diagnostics.audioPath,
+      lastError: diagnostics.lastError,
+      autoSyncReason: diagnostics.autoSync?.reason ?? null,
+    },
+    userDescription: $('feedback-note').value,
+  };
+}
+function refreshFeedbackPreview() {
+  $('feedback-preview').value = buildFeedbackCardMarkdown(collectFeedbackSnapshot());
+  $('feedback-stop').hidden = !isMediaStoppable();
+}
+function closeFeedbackDialog() {
+  if (!$('feedback-dialog').open) return;
+  $('feedback-dialog').close();
+  focusControl($('open-feedback'));
+}
+$('open-feedback').addEventListener('click', () => {
+  $('feedback-status').textContent = '';
+  refreshFeedbackPreview();
+  $('feedback-dialog').showModal();
+  $('feedback-note').focus();
+});
+$('feedback-note').addEventListener('input', refreshFeedbackPreview);
+$('feedback-stop').addEventListener('click', () => {
+  // 診斷 modal 開啟時外層 #stop 為 inert，提供同等停止鍵避免無法中止錄影或操作。
+  stop();
+  refreshFeedbackPreview();
+  $('feedback-status').textContent = '已要求停止目前媒體操作並保留已取得資料。';
+});
+$('feedback-copy').addEventListener('click', async () => {
+  refreshFeedbackPreview();
+  /** @type {Navigator['clipboard'] | null} */
+  let clipboard = null;
+  // 在嚴格沙盒 iframe 或受限 WebView 下，讀取 navigator.clipboard 本身就可能拋錯。
+  try {
+    clipboard = navigator.clipboard ?? null;
+  } catch {
+    clipboard = null;
+  }
+  const result = await copyFeedbackText({
+    text: $('feedback-preview').value,
+    clipboard,
+    previewElement: $('feedback-preview'),
+  });
+  if (result.copied) {
+    $('feedback-status').textContent = '已複製匿名診斷回饋小卡到剪貼簿（完全本機產生，未上傳任何資料）。';
+  } else if (result.reason === 'clipboard-unavailable') {
+    $('feedback-status').textContent = result.fallbackSelected
+      ? '此瀏覽器目前未提供自動剪貼簿功能。已為你全選上方純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。'
+      : '此瀏覽器目前未提供自動剪貼簿功能。請直接選取上方純文字並手動複製。';
+  } else {
+    $('feedback-status').textContent = result.fallbackSelected
+      ? '瀏覽器未允許自動存取剪貼簿。已為你全選上方純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。'
+      : '瀏覽器未允許自動存取剪貼簿。請直接選取上方純文字並手動複製。';
+  }
+});
+$('feedback-select').addEventListener('click', () => {
+  refreshFeedbackPreview();
+  const previewEl = $('feedback-preview');
+  const selected = selectFeedbackPreview(previewEl, previewEl.value.length);
+  $('feedback-status').textContent = selected
+    ? '已全選診斷小卡純文字，請按 Ctrl+C / Cmd+C（或長按「拷貝」）手動複製。'
+    : '請直接於上方預覽框內手動全選並複製純文字。';
+});
+$('feedback-close').addEventListener('click', closeFeedbackDialog);
+$('feedback-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  closeFeedbackDialog();
+});

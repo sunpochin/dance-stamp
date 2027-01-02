@@ -323,6 +323,15 @@ export interface Elements {
   "diagnostics": HTMLPreElement;
   "beat-guide": HTMLInputElement;
   "beat-guide-status": HTMLParagraphElement;
+  "open-feedback": HTMLButtonElement;
+  "feedback-dialog": HTMLDialogElement;
+  "feedback-note": HTMLTextAreaElement;
+  "feedback-preview": HTMLTextAreaElement;
+  "feedback-status": HTMLParagraphElement;
+  "feedback-copy": HTMLButtonElement;
+  "feedback-select": HTMLButtonElement;
+  "feedback-stop": HTMLButtonElement;
+  "feedback-close": HTMLButtonElement;
   "voice-cue-section": HTMLElement;
   "voice-cue-toggle": HTMLInputElement;
   "voice-cue-privacy": HTMLParagraphElement;
