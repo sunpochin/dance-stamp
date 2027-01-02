@@ -1,7 +1,7 @@
-<!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
-# 技術設計與決策
+<!-- 檔案用途：產品與開發工具的唯讀歷史決策編年紀錄（2026-10 至 2027-01）。所在層：根歷史參考文件。主要關聯：ARCHITECTURE.md、docs/adr/README.md、AGENTS.md。 -->
+# 技術設計與決策（唯讀歷史決策編年紀錄）
 
-> **架構決策紀錄（ADR）薄索引**：長期有效的狀態機邊界、模組分工與 JS → TS 漸進遷移路線請見 [docs/adr/README.md](docs/adr/README.md)（目前最新：[ADR 0001](docs/adr/0001-state-machine-boundaries-and-ts-roadmap.md)）。
+> **開工必讀與零衝突規約（[ADR 0002](docs/adr/0002-live-architecture-and-technical-chronicle-freeze.md)）**：現行系統分層、不變量與模組邊界已移至精簡活體地圖 **[ARCHITECTURE.md](ARCHITECTURE.md)**（即時模組／測試盤點請執行 `bun run state`）；跨模組重大架構決策集中於 **[docs/adr/README.md](docs/adr/README.md)**。本檔完整保留全部既有歷史條目與錨點作為**唯讀歷史決策編年紀錄**——預設不整份載入 AI 上下文（僅於追查歷史議題時按關鍵字檢索），後續 PR 亦**不再往本檔頂部追加流水帳**。
 
 **無伺服器離線「練舞小卡 QR Code」動作筆記分享（[#350](https://github.com/sunpochin/dance-stamp/issues/350)，2027-01-02）**：白話說，下課在教室門口想把「這首舞是 176 BPM、第 1 拍從 2.4 秒開始、第 5 拍要注意收手」傳給旁邊的舞伴，不用註冊帳號、不用開雲端，也不用傳整支大影片！只要點畫面頂端的「離線小卡 QR」，挑好要帶的標記和節拍，手機或電腦就會在完全不上網的情況下，當場畫出一張只含文字和節拍的 QR Code 圖卡（或純文字 JSON）；如果勾太多標記塞不下（超過約 1.8 KB UTF-8），工具會直接提醒你少選幾筆，絕不偷偷把你的筆記砍掉一半。舞伴掃描或貼上後，工具會像檢查陌生包裹一樣嚴格核對每個欄位、不執行任何網址跳轉也不用 `innerHTML`，再把節拍和標記安安全全存成一份新筆記，舞伴接上自己手機裡的影片就能一起練！
 

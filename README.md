@@ -71,7 +71,8 @@ Note: Most detailed internal design specs are maintained in Traditional Chinese 
 | --- | --- |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 10-minute setup, architecture rules, AI disclosure policy, and starter issues |
 | [AGENTS.md](AGENTS.md) & [HARNESS.md](docs/ai/HARNESS.md) | Repository invariants, safety boundaries, and harness checks |
-| [TECHNICAL.md](TECHNICAL.md) | Architecture decisions, rejected alternatives, and verification boundaries |
+| [ARCHITECTURE.md](ARCHITECTURE.md) & [ADRs](docs/adr/README.md) | Live 5-layer architecture map (`<= 16 KiB`), invariants, and architecture decisions (`bun run state`) |
+| [TECHNICAL.md](TECHNICAL.md) | Read-only historical chronicle (2026-10 to 2027-01) and rejected alternatives |
 | [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md) | Target users, P0 scope, and practice workflows |
 | [docs/RECORD_COMPARE.md](docs/RECORD_COMPARE.md) | Recording, sync, audio, and VS export specifications (G1–G7) |
 | [docs/DATA_FORMAT.md](docs/DATA_FORMAT.md) | Local storage schema, backup/restore, and media relinking |

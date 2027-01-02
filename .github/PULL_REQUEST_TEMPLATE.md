@@ -13,7 +13,7 @@
 
 ## 審查與交付 / Review & Disclosure
 
-- 架構／資料格式文件是否同步 / Docs (`TECHNICAL.md`, etc.) synced?:
+- 架構／資料格式文件是否同步 / Docs (`ARCHITECTURE.md`, `docs/adr/`, domain specs) synced?:
 - 資料遺失、媒體外傳、授權或發布影響 / Privacy, data-loss, or license impact:
 - AI 協作揭露 / AI assistance disclosed (tool/model or none):
 - 審查者／reviewed commit（未審就填未審）/ Reviewer & reviewed commit:

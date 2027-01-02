@@ -85,7 +85,7 @@ Web 全數通過時 #16 保持條件式候選，不是必需執行的 P0 子任�
 
 - 有明確範圍、依賴、驗收與不做事項；變更先走新分支與 PR。
 - 測試使用合成或經授權素材；真機結果附裝置、版本、commit、輸出與數據。
-- 影響資料格式／架構時更新 [DATA_FORMAT.md](DATA_FORMAT.md)／[TECHNICAL.md](../TECHNICAL.md)，時間與清理順序用繁體中文註解解釋原因。
+- 影響資料格式／架構時更新 [DATA_FORMAT.md](DATA_FORMAT.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 與 [ADR 索引](adr/README.md)（[TECHNICAL.md](../TECHNICAL.md) 已凍結為唯讀歷史編年紀錄），時間與清理順序用繁體中文註解解釋原因。
 - 檢查差異，完成既有型別／lint／測試，單一任務提交並推送；不能把文件中的目標當成測試成功。
 - PR 合併與使用者流程驗收分開記錄；僅完成規劃不關閉實作 issue。
 

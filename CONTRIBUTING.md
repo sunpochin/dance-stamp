@@ -74,6 +74,6 @@ For reporting bugs, please use the [Bug Report template](.github/ISSUE_TEMPLATE/
 - [ ] Branch created off an up-to-date `main` (`feature/*`, `fix/*`, `docs/*`, or `chore/*`).
 - [ ] Linked to an existing issue (or a new scoped issue following [docs/agents/workflow.md](docs/agents/workflow.md)).
 - [ ] Added/updated unit tests using purely synthetic data.
-- [ ] Updated [TECHNICAL.md](TECHNICAL.md) if changing architecture, formats, or public docs behavior.
+- [ ] Updated [ARCHITECTURE.md](ARCHITECTURE.md) / [docs/adr/](docs/adr/README.md) (or relevant domain spec) if changing architecture, formats, or public docs behavior (`TECHNICAL.md` is frozen as read-only history).
 - [ ] Ran `bun run check` and `git diff --check` after your final edit with zero warnings/failures.
 - [ ] Filled out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), including AI disclosure and unverified limits.

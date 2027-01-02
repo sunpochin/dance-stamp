@@ -10,6 +10,7 @@
     "test:coverage": "bun --no-env-file test --isolate --coverage --coverage-reporter=text --coverage-reporter=lcov ./tests/unit",
     "test:coverage:app": "bun --no-env-file tests/app-coverage/prepare-fixtures.ts && bun --no-env-file tests/app-coverage/run-app.ts",
     "hooks:install": "bun --no-env-file scripts/install-hooks.ts",
+    "state": "bun --no-env-file scripts/project-state.ts",
     "probe": "bun run dev",
     "build": "bun --no-env-file scripts/build-web.ts",
     "preview:check": "bun run build && bun --no-env-file scripts/preview-ready.ts --check",
