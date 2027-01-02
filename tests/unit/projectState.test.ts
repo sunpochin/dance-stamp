@@ -26,17 +26,30 @@ describe('活體架構地圖與即時盤點契約（#362）', () => {
     expect(technical).toContain('56-面試與系統架構全景視覺化')
   })
 
-  test('collectProjectState 完整涵蓋所有 web/* 檔案且執行期檔案 100% 同步於 webFiles 白名單', () => {
+  test('collectProjectState 完整涵蓋所有 web/* 檔案、L1 純邏輯模組零瀏覽器全域副作用，且未知新檔不誤標為純邏輯', () => {
     const state = collectProjectState(root)
     expect(state.architectureDocBytes).toBeLessThanOrEqual(state.architectureDocMaxBytes)
     expect(state.web.unlistedRuntimeFiles).toEqual([])
+    expect(state.web.unclassifiedFiles).toEqual([])
     const categorizedCount =
       state.web.layers.pureAndDomain.length +
       state.web.layers.workersAndSw.length +
       state.web.layers.storageAndCloud.length +
       state.web.layers.mediaAndRender.length +
+      state.web.layers.mixedAndBrowserAdapters.length +
       state.web.layers.controllersAndStatic.length
     expect(categorizedCount).toBe(state.web.totalFiles)
+    expect(state.web.layers.mixedAndBrowserAdapters).toEqual(['web/feedback-card.js', 'web/wave2-genai.js'])
+
+    // 執行式架構契約：L1 pureAndDomain 內每個檔案剝除註解後不得直接存取瀏覽器 DOM／儲存／硬體全域物件
+    const browserSideEffectRe =
+      /\b(document|window|navigator|indexedDB|localStorage|sessionStorage|MediaRecorder|speechSynthesis|caches)\b/
+    for (const relPath of state.web.layers.pureAndDomain) {
+      const raw = readFileSync(resolve(root, relPath), 'utf8')
+      const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+      expect(browserSideEffectRe.test(stripped)).toBe(false)
+    }
+
     expect(state.web.jsModules).toBeGreaterThanOrEqual(50)
     expect(state.tests.unitFiles).toBeGreaterThanOrEqual(70)
     expect(state.adrs).toContain('docs/adr/0001-state-machine-boundaries-and-ts-roadmap.md')
@@ -53,6 +66,7 @@ describe('活體架構地圖與即時盤點契約（#362）', () => {
     const parsed = JSON.parse(jsonRun.stdout.toString())
     expect(parsed.web.totalFiles).toBeGreaterThanOrEqual(55)
     expect(parsed.web.unlistedRuntimeFiles).toEqual([])
+    expect(parsed.web.unclassifiedFiles).toEqual([])
 
     const badRun = Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/project-state.ts', '--unknown-flag'], {
       cwd: root,

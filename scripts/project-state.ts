@@ -19,8 +19,10 @@ export interface ProjectStateSnapshot {
       workersAndSw: string[]
       storageAndCloud: string[]
       mediaAndRender: string[]
+      mixedAndBrowserAdapters: string[]
       controllersAndStatic: string[]
     }
+    unclassifiedFiles: string[]
     unlistedRuntimeFiles: string[]
   }
   tests: {
@@ -31,6 +33,30 @@ export interface ProjectStateSnapshot {
 }
 
 export const ARCHITECTURE_MAX_BYTES = 16 * 1024
+
+// L1 純狀態機與領域計算層採顯式白名單，避免含 DOM／瀏覽器副作用的新檔靜默落入純邏輯分類。
+const PURE_AND_DOMAIN = new Set([
+  'audio-sync-dsp.js',
+  'beats.js',
+  'diff-hotspots.js',
+  'follow.js',
+  'gesture-remote.js',
+  'library.js',
+  'metronome-engine.js',
+  'metronome-shortcuts.js',
+  'operation-lifecycle.js',
+  'overlay-align.js',
+  'practice-dashboard.js',
+  'pts-audio.js',
+  'pts-input.js',
+  'pts-lifecycle.js',
+  'pts-plan.js',
+  'recall-mask.js',
+  'tempo-ramp.js',
+  'tempo.js',
+  'timeline.js',
+  'zoom-loupe.js',
+])
 
 const WORKERS_AND_SW = new Set([
   'sw.js',
@@ -65,6 +91,12 @@ const MEDIA_AND_RENDER = new Set([
   'demo-synth.js',
 ])
 
+// 兼具純資料格式化與瀏覽器 API（如剪貼簿、IndexedDB 狀態彙整、document.modelContext WebMCP 註冊）的混合轉接模組。
+const MIXED_BROWSER_ADAPTERS = new Set([
+  'feedback-card.js',
+  'wave2-genai.js',
+])
+
 const CONTROLLERS_STATIC_EXACT = new Set([
   'main.js',
   'metronome.js',
@@ -93,6 +125,7 @@ export function collectProjectState(rootDir = resolve(import.meta.dir, '..')): P
     workersAndSw: [],
     storageAndCloud: [],
     mediaAndRender: [],
+    mixedAndBrowserAdapters: [],
     controllersAndStatic: [],
   }
 
@@ -101,6 +134,7 @@ export function collectProjectState(rootDir = resolve(import.meta.dir, '..')): P
   const externalAssetSet = new Set([...Object.keys(visionAssets), ...Object.keys(mediabunnyAssets), ...notices])
   const whitelistedWebSet = new Set(webFiles.filter(name => !externalAssetSet.has(name)))
   const unlistedRuntimeFiles: string[] = []
+  const unclassifiedFiles: string[] = []
 
   for (const name of allWebEntries) {
     totalLines += countLines(resolve(webDir, name))
@@ -110,12 +144,16 @@ export function collectProjectState(rootDir = resolve(import.meta.dir, '..')): P
       unlistedRuntimeFiles.push(`web/${name}`)
     }
 
-    if (WORKERS_AND_SW.has(name) || name.endsWith('-worker.js') || name.endsWith('-worklet.js')) {
+    if (PURE_AND_DOMAIN.has(name)) {
+      layers.pureAndDomain.push(`web/${name}`)
+    } else if (WORKERS_AND_SW.has(name) || name.endsWith('-worker.js') || name.endsWith('-worklet.js')) {
       layers.workersAndSw.push(`web/${name}`)
     } else if (STORAGE_AND_CLOUD.has(name)) {
       layers.storageAndCloud.push(`web/${name}`)
     } else if (MEDIA_AND_RENDER.has(name)) {
       layers.mediaAndRender.push(`web/${name}`)
+    } else if (MIXED_BROWSER_ADAPTERS.has(name)) {
+      layers.mixedAndBrowserAdapters.push(`web/${name}`)
     } else if (
       CONTROLLERS_STATIC_EXACT.has(name) ||
       name.endsWith('-ui.js') ||
@@ -125,7 +163,7 @@ export function collectProjectState(rootDir = resolve(import.meta.dir, '..')): P
     ) {
       layers.controllersAndStatic.push(`web/${name}`)
     } else {
-      layers.pureAndDomain.push(`web/${name}`)
+      unclassifiedFiles.push(`web/${name}`)
     }
   }
 
@@ -152,6 +190,7 @@ export function collectProjectState(rootDir = resolve(import.meta.dir, '..')): P
       jsModules,
       totalLines,
       layers,
+      unclassifiedFiles,
       unlistedRuntimeFiles,
     },
     tests: {
@@ -173,14 +212,16 @@ if (import.meta.main) {
   if (args.includes('--json')) {
     console.log(JSON.stringify(state, null, 2))
   } else {
-    console.log(`Dance Stamp 即時架構盤點（唯讀）`)
+    console.log('Dance Stamp 即時架構盤點（唯讀）')
     console.log(`- ARCHITECTURE.md：${state.architectureDocBytes} / ${state.architectureDocMaxBytes} bytes`)
     console.log(`- Web 模組：共 ${state.web.totalFiles} 檔（${state.web.jsModules} 個 JS 模組，${state.web.totalLines} 行）`)
     console.log(`  · L1 純狀態機／領域邏輯：${state.web.layers.pureAndDomain.length} 檔`)
     console.log(`  · L2 Worker／SW／Worklet：${state.web.layers.workersAndSw.length} 檔`)
     console.log(`  · L3 儲存／選用雲端邊界：${state.web.layers.storageAndCloud.length} 檔`)
     console.log(`  · L4 媒體／渲染／匯出層：${state.web.layers.mediaAndRender.length} 檔`)
-    console.log(`  · L5 控制器／HTML／CSS／型別：${state.web.layers.controllersAndStatic.length} 檔`)
+    console.log(`  · L5a 混合瀏覽器轉接模組：${state.web.layers.mixedAndBrowserAdapters.length} 檔`)
+    console.log(`  · L5b 控制器／HTML／CSS／型別：${state.web.layers.controllersAndStatic.length} 檔`)
+    console.log(`- 未分類檔案：${state.web.unclassifiedFiles.length === 0 ? '無（全數顯式歸層）' : state.web.unclassifiedFiles.join(', ')}`)
     console.log(`- 未登錄於 webFiles 的執行期檔案：${state.web.unlistedRuntimeFiles.length === 0 ? '無（同步）' : state.web.unlistedRuntimeFiles.join(', ')}`)
     console.log(`- 測試規模：單元測試 ${state.tests.unitFiles} 檔、瀏覽器情境模組 ${state.tests.browserFiles} 檔`)
     console.log(`- 已採用 ADR（${state.adrs.length}）：${state.adrs.join(', ')}`)

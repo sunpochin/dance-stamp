@@ -24,11 +24,11 @@
 
 | 層級 | 職責與硬性邊界 | 代表核心入口 |
 | --- | --- | --- |
-| **L1 純狀態機與領域計算層** | **零 DOM、零網路、零全域副作用**；輸入純資料回傳純結果，可由 `tests/unit/` 直接匯入快測，為 JS→TS 優先層（[ADR 0001](docs/adr/0001-state-machine-boundaries-and-ts-roadmap.md)）。 | `web/operation-lifecycle.js`、`web/timeline.js`、`web/beats.js`、`web/tempo.js`、`web/metronome-engine.js`、`web/library.js`、`web/audio-sync-dsp.js`、`web/follow.js`、`web/overlay-align.js`、`web/diff-hotspots.js`、`web/pts-plan.js`、`web/wave2-genai.js` |
+| **L1 純狀態機與領域計算層** | **零 DOM、零網路、零全域副作用**；輸入純資料回傳純結果，可由 `tests/unit/` 直接匯入快測，為 JS→TS 優先層（[ADR 0001](docs/adr/0001-state-machine-boundaries-and-ts-roadmap.md)）。 | `web/operation-lifecycle.js`、`web/timeline.js`、`web/beats.js`、`web/tempo.js`、`web/metronome-engine.js`、`web/library.js`、`web/audio-sync-dsp.js`、`web/follow.js`、`web/overlay-align.js`、`web/diff-hotspots.js`、`web/pts-plan.js`、`web/zoom-loupe.js` |
 | **L2 背景執行緒與離線快取層** | 獨立 Worker / AudioWorklet / Service Worker；所有長耗時推論、音軌降採樣與離線合成皆可被 `AbortSignal` / `terminate()` 立即中止並釋放影格。 | `web/sw.js`、`web/person-worker.js`、`web/audio-sync-worker.js`、`web/export-pts-worker.js`、`web/export-pts-core.js`、`web/tempo-worklet.js` |
 | **L3 本機儲存與選用雲端邊界** | IndexedDB 版本化短交易、錄影 chunks 組裝恢復、離線完整性核對，以及使用者主動觸發之 Google Drive OAuth 逐檔快照／唯讀分享。 | `web/storage.js`、`web/offline.js`、`web/google-drive.js`、`web/cloud-auth.js`、`web/cloud-snapshot.js`、`web/cloud-sharing.js` |
 | **L4 瀏覽器媒體、渲染與成檔層** | 相機生命週期、有界 MP4/MOV AAC 抽取（防 Safari 漏音）、雙軌預覽監聽、Canvas 合成與單檔／單側匯出 adapter。 | `web/comparison-renderer.js`、`web/recorder.js`、`web/local-audio.js`、`web/audio-monitor.js`、`web/audio-sync.js`、`web/export-pts.js`、`web/follow-export.js`、`web/demo-synth.js` |
-| **L5 畫面控制器與靜態入口層** | 原生 HTML/CSS 與 DOM 事件接線；透過 `operation()` 單一排隊狀態機協調非同步工作與焦點還原，離頁必釋放硬體資源。 | `web/index.html`、`web/style.css`、`web/main.js`、`web/metronome.html`、`web/metronome.js`、`web/follow-ui.js`、`web/types.d.ts` |
+| **L5 畫面控制器、瀏覽器轉接與靜態入口層** | 原生 HTML/CSS、DOM／剪貼簿／`document.modelContext` 瀏覽器轉接與事件接線；透過 `operation()` 單一排隊狀態機協調非同步工作與焦點還原，離頁必釋放硬體資源。 | `web/index.html`、`web/style.css`、`web/main.js`、`web/metronome.html`、`web/metronome.js`、`web/follow-ui.js`、`web/feedback-card.js`、`web/wave2-genai.js`、`web/types.d.ts` |
 
 ---
 
