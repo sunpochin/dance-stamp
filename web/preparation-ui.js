@@ -9,7 +9,7 @@ export function createPreparationUI(deps) {
   const controls = /** @type {HTMLFieldSetElement} */ (node('preparation-controls'));
   let formVideoId;
   let starting = false;
-  let selectedId = '', formDirty = false, feedbackDirty = false, loadedId = '';
+  let selectedId = '', formDirty = false, feedbackDirty = false, loadedId = '', settingsAppliedId = '';
   const current = () => deps.data()?.preparations.find(p => p.id === selectedId);
   const message = text => { node('preparation-message').textContent = text; deps.status(text); };
   const run = task => deps.operate(async signal => { await task(signal); render(); });
@@ -32,11 +32,16 @@ export function createPreparationUI(deps) {
     node('preparation-summary').textContent = `${p.title}：完整目標 ${p.targetStartMs / 1000}–${p.targetEndMs / 1000} 秒；起步 8 拍 ${p.starterStartMs / 1000}–${p.starterEndMs / 1000} 秒。${p.reason}`;
     input('preparation-reminder').value = `為了「${p.reason}」，開始準備「${p.title}」，先跟跳自選 8 拍一次。收到後開 Dance Stamp → 準備練舞。\n${location.origin}${location.pathname}`;
     if (loadedId !== p.id) {
-      loadedId = p.id; deps.setSettings(p);
+      loadedId = p.id;
       if (!formDirty) /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = false;
       input('preparation-context').value = p.context || 'home'; input('preparation-place').value = p.place;
       input('preparation-danced').checked = false; input('preparation-rating').value = ''; input('preparation-note').value = ''; input('preparation-mastery').checked = false;
       feedbackDirty = false;
+    }
+    // 僅在準備模式實際開啟時套用速度／鏡像，避免背景 renderLibrary() 或退出範例模式後意外覆寫練習設定。
+    if (document.body.hasAttribute('data-preparation-mode') && settingsAppliedId !== p.id) {
+      settingsAppliedId = p.id;
+      deps.setSettings(p);
     }
     node('preparation-context-controls').hidden = p.phase === 'completed';
     node('preparation-step-box').hidden = p.phase !== 'preparing';
@@ -123,7 +128,7 @@ export function createPreparationUI(deps) {
   node('preparation-cancel-feedback').addEventListener('click', () => { /** @type {HTMLFormElement} */ (node('preparation-feedback')).reset(); feedbackDirty = false; message('已清除未保存的回饋，準備進度保留。'); });
   // 退出範例模式時清空選取、表單草稿與渲染狀態，不改寫使用者播放速度或鏡像設定。
   function reset() {
-    selectedId = ''; loadedId = ''; formDirty = false; feedbackDirty = false; formVideoId = undefined; starting = false;
+    selectedId = ''; loadedId = ''; settingsAppliedId = ''; formDirty = false; feedbackDirty = false; formVideoId = undefined; starting = false;
     /** @type {HTMLFormElement} */ (node('preparation-form')).reset();
     /** @type {HTMLFormElement} */ (node('preparation-feedback')).reset();
     selection.replaceChildren(new Option('選擇已保存的準備', ''));

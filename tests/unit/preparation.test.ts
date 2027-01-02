@@ -1,7 +1,10 @@
 /* 檔案用途：驗證本人選段、準備與回報的保存及信任邊界。所在層：純資料回歸。主要關聯：preparation.js、library.js、DATA_FORMAT.md。 */
+import { readFileSync } from 'node:fs'
 import { expect, test } from 'bun:test'
 import { newLibrary, validateBackup, parseBackup, migrateLibrary, planBackupImport, planDeletion, createShare } from '../../web/library.js'
+import { DEMO_IDS, hasDemoRecords, hasUserData, stripDemoRecords } from '../../web/demo-synth.js'
 import { preparationSteps, nextPreparation } from '../../web/preparation.js'
+import { createPreparationUI } from '../../web/preparation-ui.js'
 import { selectedPractice } from '../../web/cloud-snapshot.js'
 function sample() {
   const data = newLibrary(), videoId = crypto.randomUUID()
@@ -112,4 +115,249 @@ test('既有 10 MiB 舊版 v1／v2 無 preparations 備份升級後仍可驗證�
     expect(() => validateBackup(withPrep)).toThrow('10 MiB')
     expect(() => parseBackup(JSON.stringify(withPrep))).toThrow('10 MiB')
   }
+})
+
+test('startPracticeLoop 與 startRamp 清除殘留 practiceOnce，ended 優先交給爬坡換輪', async () => {
+  const mainSource = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const startLoopMatch = mainSource.match(/async function startPracticeLoop\([^]*?\n}\n\/\*\* @param/)
+  const startRampMatch = mainSource.match(/async function startRamp\(\) \{[^]*?\n}\nfunction pauseRamp/)
+  const endedMatch = mainSource.match(/reference\.addEventListener\('ended', async \(\) => \{[^]*?\n\}\);/)
+  expect(startLoopMatch).not.toBeNull()
+  expect(startRampMatch).not.toBeNull()
+  expect(endedMatch).not.toBeNull()
+
+  // 驗證 startPracticeLoop 實際執行時會在進入 playLoopFromA 前把 practiceOnce 清為 null。
+  const loopSrc = startLoopMatch![0].replace(/\n\/\*\* @param$/, '')
+  const loopEvents: Array<string> = []
+  const loopState: {
+    practiceOnce: { a: number; b: number } | null
+    practicePlaybackSession: number
+    practiceController: AbortController | null
+    practiceSeek: Record<string, never>
+    looping: boolean
+    recallState: Record<string, never>
+  } = {
+    practiceOnce: { a: 5, b: 7 },
+    practicePlaybackSession: 0,
+    practiceController: null,
+    practiceSeek: {},
+    looping: false,
+    recallState: {},
+  }
+  const runStartLoop = new Function('ctx', `
+    let { active, storageUnconfirmed, rampOwnsPlayback, stopRampInternal, clearPracticeWatch, resetRecallLoop, $, renderRecallMask, status, voiceCue, stopPractice } = ctx;
+    let practiceOnce = ctx.state.practiceOnce;
+    let practicePlaybackSession = ctx.state.practicePlaybackSession;
+    let practiceController = ctx.state.practiceController;
+    let practiceSeek = ctx.state.practiceSeek;
+    let looping = ctx.state.looping;
+    let recallState = ctx.state.recallState;
+    const playLoopFromA = async () => { ctx.onPlayLoopFromA(practiceOnce); };
+    ${loopSrc}
+    return async (...args) => {
+      const result = await startPracticeLoop(...args);
+      ctx.state.practiceOnce = practiceOnce;
+      ctx.state.looping = looping;
+      return result;
+    };
+  `)
+  const el = { textContent: '' }
+  const startPracticeLoop = runStartLoop({
+    state: loopState,
+    active: null,
+    storageUnconfirmed: () => false,
+    rampOwnsPlayback: () => false,
+    stopRampInternal: () => {},
+    clearPracticeWatch: () => {},
+    resetRecallLoop: (r: unknown) => r,
+    $: () => el,
+    renderRecallMask: () => {},
+    onPlayLoopFromA: (seen: unknown) => { loopEvents.push(`play:${String(seen)}`) },
+    status: () => {},
+    voiceCue: { announceLoop: () => {} },
+    stopPractice: () => { loopEvents.push('stop') },
+  })
+  const loopResult = await startPracticeLoop('重播 A–B')
+  expect(loopResult).toEqual({ ok: true })
+  expect(loopEvents).toEqual(['play:null'])
+  expect(loopState.practiceOnce).toBeNull()
+  expect(loopState.looping).toBe(true)
+
+  // 驗證 startRamp 實際執行時會清掉殘留 practiceOnce 且在 playRampRound 前已完成清理。
+  const rampSrc = startRampMatch![0].replace(/\nfunction pauseRamp$/, '')
+  const rampStateRef: { practiceOnce: { a: number; b: number } | null } = { practiceOnce: { a: 5, b: 7 } }
+  const seenAtPlay: Array<unknown> = []
+  const runStartRamp = new Function('ctx', `
+    let { active, readRampInput, createTempoRampState, practiceRange, status, $, clearPracticeWatch, cancelRampRestAudio, transitionTempoRamp, AudioContext, stopRampCueAudio, renderRampUI, updateStopControl, formatRate, stopPractice } = ctx;
+    let looping = true, practiceOnce = ctx.state.practiceOnce, practiceStarting = false;
+    let rampRestClock = null, rampAdvancing = false, rampNeedsRewind = false, rampCueAudio = null, rampState = null;
+    let practiceController = null, practiceSeek = {};
+    const playRampRound = async () => { ctx.onPlayRampRound(practiceOnce); };
+    ${rampSrc}
+    return async () => {
+      await startRamp();
+      ctx.state.practiceOnce = practiceOnce;
+    };
+  `)
+  const startRamp = runStartRamp({
+    state: rampStateRef,
+    active: null,
+    readRampInput: () => ({ input: { restMode: 'seconds' }, bpm: null }),
+    createTempoRampState: () => ({ config: { restMode: 'seconds' }, schedule: [0.8, 1], currentRate: 0.8 }),
+    practiceRange: () => ({ a: 2, b: 10 }),
+    status: () => {},
+    $: () => ({ textContent: '' }),
+    clearPracticeWatch: () => {},
+    cancelRampRestAudio: () => {},
+    transitionTempoRamp: (s: { config: { restMode: string }; schedule: number[]; currentRate: number }) => ({ ...s, phase: 'playing' }),
+    AudioContext: undefined,
+    stopRampCueAudio: () => {},
+    renderRampUI: () => {},
+    updateStopControl: () => {},
+    formatRate: (r: number) => `${r}x`,
+    onPlayRampRound: (seen: unknown) => { seenAtPlay.push(seen) },
+    stopPractice: () => { throw new Error('不應呼叫 stopPractice') },
+  })
+  await startRamp()
+  expect(seenAtPlay).toEqual([null])
+  expect(rampStateRef.practiceOnce).toBeNull()
+
+  // 驗證 ended 監聽器在爬坡播放中即使意外殘留 practiceOnce，仍優先交給 handleRampRoundEnded。
+  const endedSrc = endedMatch![0]
+  const attachEnded = new Function('ctx', `
+    let handler = null;
+    const reference = { addEventListener: (_name, fn) => { handler = fn; } };
+    let { practiceController, practiceOnce, rampState, active, looping, handleRampRoundEnded, stopPractice, playLoopFromA } = ctx;
+    ${endedSrc}
+    return handler;
+  `)
+  const calls: string[] = []
+  const owner = new AbortController()
+  const rampEndedHandler = attachEnded({
+    practiceController: owner,
+    practiceOnce: { a: 5, b: 7 },
+    rampState: { phase: 'playing' },
+    active: null,
+    looping: true,
+    handleRampRoundEnded: (c: AbortController) => calls.push(c === owner ? 'ramp' : 'wrong-owner'),
+    stopPractice: () => calls.push('stop'),
+    playLoopFromA: async () => calls.push('loop'),
+  })
+  await rampEndedHandler()
+  expect(calls).toEqual(['ramp'])
+
+  const onceCalls: string[] = []
+  const onceEndedHandler = attachEnded({
+    practiceController: owner,
+    practiceOnce: { a: 5, b: 7 },
+    rampState: null,
+    active: null,
+    looping: true,
+    handleRampRoundEnded: () => onceCalls.push('ramp'),
+    stopPractice: () => onceCalls.push('stop'),
+    playLoopFromA: async () => onceCalls.push('loop'),
+  })
+  await onceEndedHandler()
+  expect(onceCalls).toEqual(['stop'])
+})
+
+test('preparation-ui 僅在準備模式開啟時套用速度與鏡像，避免背景 render 覆寫設定', () => {
+  const prevDocument = globalThis.document
+  const prevOption = globalThis.Option
+  const prevLocation = globalThis.location
+  const elements = new Map<string, Record<string, unknown>>()
+  const getEl = (id: string) => {
+    if (!elements.has(id)) {
+      const children: unknown[] = []
+      elements.set(id, {
+        value: '',
+        checked: false,
+        hidden: false,
+        open: false,
+        disabled: false,
+        textContent: '',
+        children,
+        addEventListener: () => {},
+        reset: () => {},
+        replaceChildren(...items: unknown[]) { children.splice(0, children.length, ...items) },
+        add(item: unknown) { children.push(item) },
+      })
+    }
+    return elements.get(id)!
+  }
+  let modeOpen = false
+  const applied: Array<{ id: string; rate: number; mirror: boolean }> = []
+  const data = sample()
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      getElementById: getEl,
+      body: { hasAttribute: (name: string) => name === 'data-preparation-mode' && modeOpen },
+    },
+  })
+  Object.defineProperty(globalThis, 'Option', {
+    configurable: true,
+    value: class FakeOption { constructor(public text: string, public value = '') {} },
+  })
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://example.invalid', pathname: '/' },
+  })
+  try {
+    const ui = createPreparationUI({
+      data: () => data,
+      currentVideo: () => data.videos[0].id,
+      duration: () => 20000,
+      position: () => 0,
+      range: () => ({ a: 0, b: 2 }),
+      setSettings: (p: { id: string; rate: number; mirror: boolean }) => applied.push({ id: p.id, rate: p.rate, mirror: p.mirror }),
+      settings: () => ({ rate: 1, mirror: false }),
+      save: async () => {},
+      operate: async (task: (signal?: AbortSignal) => Promise<void>) => task(),
+      busy: () => false,
+      status: () => {},
+      focus: () => {},
+      stop: () => {},
+      play: async () => {},
+    })
+    // 關閉準備模式時的背景 render（含 reset() 後的 renderLibrary()）不得覆寫練習設定。
+    ui.render()
+    ui.reset()
+    ui.render()
+    expect(applied).toEqual([])
+    // 開啟準備模式後才套用一次，後續同一筆重繪不重複覆蓋使用者微調。
+    modeOpen = true
+    ui.render()
+    ui.render()
+    expect(applied).toEqual([{ id: data.preparations[0].id, rate: 0.75, mirror: false }])
+  } finally {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: prevDocument })
+    Object.defineProperty(globalThis, 'Option', { configurable: true, value: prevOption })
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation })
+  }
+})
+
+test('demo-synth 守門涵蓋 preparations 表：辨識範例／使用者準備紀錄並僅剝離範例 UUID', () => {
+  const userData = sample()
+  expect(hasUserData(userData)).toBe(true)
+  expect(hasDemoRecords(userData)).toBe(false)
+
+  const demoOnly = newLibrary()
+  demoOnly.preparations.push({
+    ...userData.preparations[0],
+    id: DEMO_IDS.videoId,
+  })
+  expect(hasUserData(demoOnly)).toBe(false)
+  expect(hasDemoRecords(demoOnly)).toBe(true)
+
+  const mixed = structuredClone(userData)
+  mixed.preparations.push({
+    ...userData.preparations[0],
+    id: DEMO_IDS.videoId,
+  })
+  expect(hasDemoRecords(mixed)).toBe(true)
+  const cleaned = stripDemoRecords(mixed)
+  expect(cleaned.preparations).toEqual(userData.preparations)
+  expect(hasDemoRecords(cleaned)).toBe(false)
+  expect(hasUserData(cleaned)).toBe(true)
 })

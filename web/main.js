@@ -3452,8 +3452,8 @@ async function startRamp() {
     $('ramp-plan').textContent = error.message;
     return;
   }
-  // 先清掉既有單純 A–B 循環或舊爬坡，確保兩種練習模式互斥不打架。
-  looping = false; practiceStarting = false; clearPracticeWatch();
+  // 先清掉既有單純 A–B 循環、單次起步區間或舊爬坡，確保練習模式互斥不打架。
+  looping = false; practiceOnce = null; practiceStarting = false; clearPracticeWatch();
   cancelRampRestAudio(); rampRestClock = null; rampAdvancing = false; rampNeedsRewind = false;
   practiceController?.abort(); practiceSeek = null;
   $('loop').textContent = '開始 A–B 循環'; $('demo-loop').textContent = 'A–B 循環第 1 組八拍';
@@ -3702,7 +3702,8 @@ async function startPracticeLoop(restartMessage = 'A–B 循環練習中。') {
   // 單純 A–B 循環與自動爬坡互斥，先釋放舊爬坡狀態以免互相改速。
   if (rampOwnsPlayback()) stopRampInternal(false);
   practicePlaybackSession++;
-  // 同步清掉舊回捲 Promise，避免從爬坡切回 A–B 時共用已取消的 seek 而靜默失敗。
+  // 同步清掉單次起步區間與舊回捲 Promise，避免手勢重播 A–B 或爬坡切回時被殘留的 practiceOnce／已取消 seek 劫持。
+  practiceOnce = null;
   clearPracticeWatch(); practiceController?.abort(); practiceSeek = null;
   const controller = new AbortController(); practiceController = controller;
   recallState = resetRecallLoop(recallState);
@@ -3853,11 +3854,12 @@ reference.addEventListener('pause', () => {
 });
 reference.addEventListener('ended', async () => {
   const owner = practiceController;
-  if (practiceOnce) { stopPractice(); return; }
+  // 先處理爬坡自動換輪，避免任何殘留的 practiceOnce 在片尾截斷爬坡流程。
   if (rampState?.phase === 'playing' && !active && owner) {
     void handleRampRoundEnded(owner);
     return;
   }
+  if (practiceOnce && looping) { stopPractice(); return; }
   if (looping && !active && owner) {
     try { await playLoopFromA(owner, true); }
     catch { if (owner === practiceController) stopPractice(); }

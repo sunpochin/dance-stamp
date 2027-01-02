@@ -36,7 +36,7 @@ export const DEMO_SPEC = Object.freeze({
   keyframeInterval: 24,
 });
 
-const TABLES = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves']);
+const TABLES = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves', 'preparations']);
 
 /** @param {string} id */
 export function isDemoId(id) {
@@ -68,6 +68,7 @@ export function stripDemoRecords(library) {
   cleaned.recipes = cleaned.recipes.filter(row => !isDemoId(row.id));
   cleaned.exports = cleaned.exports.filter(row => !isDemoId(row.id));
   cleaned.moves = cleaned.moves.filter(row => !isDemoId(row.id));
+  cleaned.preparations = cleaned.preparations.filter(row => !isDemoId(row.id));
   return cleaned;
 }
 
