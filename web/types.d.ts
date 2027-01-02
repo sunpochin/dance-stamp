@@ -146,6 +146,8 @@ export interface Elements {
   "select-video": HTMLButtonElement;
   "select-self-video": HTMLButtonElement;
   "open-preparation": HTMLButtonElement;
+  "preparation-name": HTMLInputElement;
+  "preparation-danced": HTMLInputElement;
   "open-cloud": HTMLButtonElement;
   "try-demo": HTMLButtonElement;
   "clear-demo": HTMLButtonElement;

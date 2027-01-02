@@ -280,6 +280,10 @@ describe('角色／視角篩選與純邏輯多角度分組（#351）', () => {
     expect(evaluateAngleSwitchGuard({ ...base, markerFormOpen: true, metadataDirty: true }).reason).toBe('marker-dirty')
     expect(evaluateAngleSwitchGuard({ ...base, metadataDirty: true, moveDirty: true }).reason).toBe('metadata-dirty')
     expect(evaluateAngleSwitchGuard({ ...base, moveDirty: true }).reason).toBe('move-dirty')
+    const prepBlocked = evaluateAngleSwitchGuard({ ...base, preparationDirty: true })
+    expect(prepBlocked.action).toBe('blocked')
+    expect(prepBlocked.reason).toBe('preparation-dirty')
+    expect(prepBlocked.message).toContain('準備目標或練後回饋尚未保存')
 
     const missingMedia = evaluateAngleSwitchGuard({ ...base, targetMediaAvailable: false })
     expect(missingMedia.action).toBe('missing-media')
@@ -375,6 +379,8 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       ['beat-bpm', { focus() {} }],
       ['marker-title', { focus() {} }],
       ['move-name', { focus() {} }],
+      ['preparation-name', { focus() {} }],
+      ['preparation-danced', { focus() {} }],
     ])
     const statusLog: string[] = []
     const focusedIds: string[] = []
@@ -398,6 +404,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       demoActive: false,
       beatDirty: true,
       moveDirty: false,
+      preparation: { dirty: () => false, formDirty: () => false },
       recallState: null,
       urls: new Map([['self', 'blob:self']]),
       reference: { pause() {} },
@@ -459,6 +466,16 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(statusLog.at(-1)).toContain('動作欄位尚未保存')
     context.moveDirty = false
+
+    // 準備模式的目標或回饋草稿未儲存時皆須阻擋切換，並依草稿類型導向對應焦點。
+    context.preparation = { dirty: () => true, formDirty: () => true }
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(statusLog.at(-1)).toContain('準備目標或練後回饋尚未保存')
+    expect(focusedIds.at(-1)).toBe('preparation-name')
+    context.preparation = { dirty: () => true, formDirty: () => false }
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(focusedIds.at(-1)).toBe('preparation-danced')
+    context.preparation = { dirty: () => false, formDirty: () => false }
     expect(clearClipTrimCount).toBe(0)
 
     // 2. 缺片時必須保留原角度與比較狀態，顯示既有缺片提示並導向重連對話框。

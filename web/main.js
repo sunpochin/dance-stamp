@@ -2565,7 +2565,9 @@ async function switchReferenceAngle(targetVideoId, signal) {
   const targetAsset = targetVideo ? state.data.assets.find(a => a.videoId === targetVideo.id && a.kind === 'reference') : null;
   const targetLabel = targetVideo ? formatAngleDisplayLabel(targetVideo) : '';
   const metadataDirty = isVideoMetadataDirty();
-  const hasDraftBlock = beatDirty || !$('marker-form').hidden || metadataDirty || moveDirty;
+  // 準備模式會同時顯示 #angle-switcher 與 .move-angle-bar；在讀取 IndexedDB 或切換 currentVideoId 前須先擋下未保存的目標與回饋草稿。
+  const preparationDirty = Boolean(preparation?.dirty());
+  const hasDraftBlock = beatDirty || !$('marker-form').hidden || metadataDirty || moveDirty || preparationDirty;
   // 待重連的舊角度 take（pendingTakeId）也須納入比較確認與清除，避免跨角度殘留導致選自拍失敗。
   const hasActiveComparison = selfDurationMs > 0 || !!takeBlob || !!activeTakeId || !!pendingTakeId;
   // 草稿未保存或同片點擊時直接拒絕，避免多餘的 IndexedDB 讀取。
@@ -2578,6 +2580,7 @@ async function switchReferenceAngle(targetVideoId, signal) {
     markerFormOpen: !$('marker-form').hidden,
     metadataDirty,
     moveDirty,
+    preparationDirty,
     targetHasAsset: !!targetAsset,
     targetMediaAvailable: !!targetBlob,
     hasActiveComparison,
@@ -2595,6 +2598,7 @@ async function switchReferenceAngle(targetVideoId, signal) {
       focusControl($(dirtyField));
     }
     else if (guard.reason === 'move-dirty') focusControl($('move-name'));
+    else if (guard.reason === 'preparation-dirty') focusControl($(preparation?.formDirty() ? 'preparation-name' : 'preparation-danced'));
     return false;
   }
   if (guard.action === 'missing-media') {

@@ -20,6 +20,7 @@
 | --- | --- | --- | --- |
 | [0001](0001-state-machine-boundaries-and-ts-roadmap.md) | 採用 | 純狀態機邊界抽離與 JS → TS 漸進遷移路線 | [#345](https://github.com/sunpochin/dance-stamp/issues/345)、[#330](https://github.com/sunpochin/dance-stamp/issues/330)、PR [#331](https://github.com/sunpochin/dance-stamp/pull/331) |
 | [0002](0002-live-architecture-and-technical-chronicle-freeze.md) | 採用 | 活體架構地圖（`ARCHITECTURE.md`）與 `TECHNICAL.md` 唯讀編年封存 | [#362](https://github.com/sunpochin/dance-stamp/issues/362)、延續 ADR 0001 |
+| [0003](0003-preparation-guidance-and-library-v3.md) | 採用 | 開練逐步準備引導與完整備份 `Library` v3（`preparations`）資料契約 | [#259](https://github.com/sunpochin/dance-stamp/issues/259)、PR [#267](https://github.com/sunpochin/dance-stamp/pull/267) |
 
 ## 新增 ADR 規則
 
