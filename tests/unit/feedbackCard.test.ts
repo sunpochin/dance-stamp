@@ -394,11 +394,38 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
     expect(escapedResult.text).not.toContain('synthetic-escaped-val')
     expect(escapedResult.text).toContain('\\"ok\\":true')
 
-    // 長輸入跳脫引號字串必須維持 O(N) 線性耗時，不得出現 ReDoS。
+    // 驗證雙層 JSON.stringify（含內層跳脫引號 \\\" 與反斜線）及單引號跳脫變體皆不外洩尾段。
+    const doubleJson = JSON.stringify(JSON.stringify({
+      client_secret: 'abc"secret_tail_123',
+      ok: true,
+    }))
+    const doubleJsonResult = sanitizeSensitiveText(doubleJson)
+    expect(doubleJsonResult.changed).toBe(true)
+    expect(doubleJsonResult.text).not.toContain('client_secret')
+    expect(doubleJsonResult.text).not.toContain('secret_tail_123')
+    expect(doubleJsonResult.text).not.toContain('abc')
+    expect(doubleJsonResult.text).toContain('\\"ok\\":true')
+
+    const doubleJsonBackslash = sanitizeSensitiveText(JSON.stringify(JSON.stringify({
+      client_secret: 'a\\b"secret_bs_tail',
+      ok: true,
+    })))
+    expect(doubleJsonBackslash.text).not.toContain('secret_bs_tail')
+    expect(doubleJsonBackslash.text).toContain('\\"ok\\":true')
+
+    const doubleEscapedSingle = sanitizeSensitiveText("{\\'client_secret\\':\\'abc\\\\\\'secret_tail_single\\',\\'ok\\':true}")
+    expect(doubleEscapedSingle.text).not.toContain('secret_tail_single')
+    expect(doubleEscapedSingle.text).toContain("\\'ok\\':true")
+
+    // 長輸入跳脫引號字串（含 50,000 連續反斜線）必須維持 O(N) 線性耗時，不得出現 ReDoS。
     const escapedStart = performance.now()
+    const manyBackslashes = '\\'.repeat(50000)
     expect(sanitizeSensitiveText('{\\"access_token\\":\\"' + '\\\\a'.repeat(5000)).text).toContain('[redacted]')
     expect(sanitizeSensitiveText('{\\"client_secret\\":\\"' + 'a'.repeat(10000)).text).toContain('[redacted]')
-    expect(performance.now() - escapedStart).toBeLessThan(100)
+    expect(sanitizeSensitiveText('{\\"client_secret\\":\\"' + manyBackslashes).text).toContain('[redacted]')
+    expect(sanitizeSensitiveText("{\\'client_secret\\':\\'" + manyBackslashes).text).toContain('[redacted]')
+    expect(sanitizeSensitiveText('{\\"client_secret\\":\\"' + manyBackslashes + '"').text).toContain('[redacted]')
+    expect(performance.now() - escapedStart).toBeLessThan(150)
   })
 
   test('遮罩含冒號／分號之含空白 URI 與無空白 URI 尾段，且保留後續中文說明', () => {

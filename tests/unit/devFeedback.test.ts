@@ -260,8 +260,14 @@ describe('dev-feedback 本機開發回饋快照', () => {
     expect(sanitizePathname('/metronome.html?devFeedback=1&access_token=secret123#state=abc')).toBe('/metronome.html');
     expect(sanitizePathname(`${syntheticHomePath}?secret=1`)).toBe('/[redacted]');
     expect(sanitizePathname('/clips/my-lesson.mp4')).toBe('/[redacted]');
-    expect(sanitizePathname('/clips/私人課程.mp4')).not.toContain('私人課程');
-    expect(sanitizePathname('/clips/My Private Lesson.mov')).not.toContain('Private Lesson');
+    expect(sanitizePathname('/clips/私人課程.mp4')).toBe('/[redacted]');
+    expect(sanitizePathname('/clips/My Private Lesson.mov')).toBe('/[redacted]');
+    // 單層非白名單路徑（Unicode、百分比編碼、含空白尾詞與反引號）一律遮罩為 /[redacted]，防止路徑內容或 Markdown 圍欄外洩。
+    expect(sanitizePathname('/私人課程筆記')).toBe('/[redacted]');
+    expect(sanitizePathname('/%E7%A7%81%E4%BA%BA%E8%AA%B2%E7%A8%8B')).toBe('/[redacted]');
+    expect(sanitizePathname('/My%20Private%20Lesson')).toBe('/[redacted]');
+    expect(sanitizePathname('/clips/My Private Lesson')).toBe('/[redacted]');
+    expect(sanitizePathname('/route`injected`')).toBe('/[redacted]');
 
     const dirtyError = [
       'DecodeError on blob:http://localhost:4174/550e8400-e29b-41d4-a716-446655440000',
@@ -359,9 +365,59 @@ describe('dev-feedback 本機開發回饋快照', () => {
     expect(stringifiedClientSecret).not.toContain('synthetic-escaped-secret');
     expect(stringifiedClientSecret).toContain('\\"ok\\":true');
 
+    // 涵蓋 path/query/hash 含冒號 URL 與句末標點邊界，不可因冒號提早截斷而外洩尾段機密。
+    const colonUrlError = sanitizeErrorText([
+      'p=https://example.test/path/with:colon/secret_path_tail',
+      'q=https://example.test/view?redirect=urn:secret_query_tail',
+      'h=https://example.test/view#section:secret_hash_tail',
+      'local=http://localhost:4174/main.js?redirect=urn:secret_val',
+      'localPathColon=http://localhost:4174/path:colon/main.js:1:2',
+      'at [http://localhost:4174/main.js:142:8], and (https://example.test/a:b?c=urn:punct_tail).',
+    ].join(' '));
+    expect(colonUrlError).not.toContain('with:colon');
+    expect(colonUrlError).not.toContain('secret_path_tail');
+    expect(colonUrlError).not.toContain('secret_query_tail');
+    expect(colonUrlError).not.toContain('secret_hash_tail');
+    expect(colonUrlError).not.toContain('urn:');
+    expect(colonUrlError).not.toContain('secret_val');
+    expect(colonUrlError).not.toContain('path:colon');
+    expect(colonUrlError).not.toContain('a:b');
+    expect(colonUrlError).not.toContain('punct_tail');
+    expect(colonUrlError).toContain('local=/main.js');
+    expect(colonUrlError).toContain('[/main.js:142:8],');
+    expect(colonUrlError).toContain(').');
+
     const stringifiedSingleQuote = sanitizeErrorText("{\\'code\\':\\'oauth_secret_single\\',\\'ok\\':true}");
     expect(stringifiedSingleQuote).not.toContain('oauth_secret_single');
     expect(stringifiedSingleQuote).toContain("\\'ok\\':true");
+
+    // 涵蓋雙層 JSON.stringify（值內含跳脫引號 \\\" 與反斜線）及單引號跳脫變體，避免內層引號提早結束比對而外洩尾段。
+    const doubleJson = JSON.stringify(JSON.stringify({
+      client_secret: 'abc"secret_tail_123',
+      code: 'oauth"code_tail_456',
+      ok: true,
+    }));
+    const cleanedDoubleJson = sanitizeErrorText(doubleJson);
+    expect(cleanedDoubleJson).not.toContain('client_secret');
+    expect(cleanedDoubleJson).not.toContain('secret_tail_123');
+    expect(cleanedDoubleJson).not.toContain('code_tail_456');
+    expect(cleanedDoubleJson).not.toContain('oauth');
+    expect(cleanedDoubleJson).toContain('\\"ok\\":true');
+
+    const doubleJsonWithBackslash = JSON.stringify(JSON.stringify({
+      client_secret: 'a\\b"secret_bs_tail',
+      code: 'oauth\\b"code_bs_tail',
+      ok: true,
+    }));
+    const cleanedDoubleJsonBs = sanitizeErrorText(doubleJsonWithBackslash);
+    expect(cleanedDoubleJsonBs).not.toContain('secret_bs_tail');
+    expect(cleanedDoubleJsonBs).not.toContain('code_bs_tail');
+    expect(cleanedDoubleJsonBs).toContain('\\"ok\\":true');
+
+    const doubleEscapedSingle = sanitizeErrorText("{\\'client_secret\\':\\'abc\\\\\\'secret_tail_single\\',\\'code\\':\\'oauth\\\\\\'code_tail_single\\',\\'ok\\':true}");
+    expect(doubleEscapedSingle).not.toContain('secret_tail_single');
+    expect(doubleEscapedSingle).not.toContain('code_tail_single');
+    expect(doubleEscapedSingle).toContain("\\'ok\\':true");
 
     const spoofedIpv6 = sanitizeErrorText('at http://[::1]evil.com/main.js:1:2');
     expect(spoofedIpv6).not.toContain('evil.com');
@@ -397,13 +453,17 @@ describe('dev-feedback 本機開發回饋快照', () => {
     expect(markdown).not.toContain('synthetic-value');
     expect(markdown).not.toContain('私人課程');
 
-    // 確保重複括號鏈與長跳脫引號字串維持 O(N) 線性耗時（無 ReDoS）。
+    // 確保重複括號鏈與長跳脫引號字串（含 50,000 連續反斜線）維持 O(N) 線性耗時（無 ReDoS）。
     const start = performance.now();
     expect(sanitizeErrorText('(a)'.repeat(5000) + '.mp4')).toBe('[redacted]');
     expect(sanitizeErrorText('{"access_token":"' + '\\a'.repeat(5000))).toContain('[redacted]');
     expect(sanitizeErrorText('{\\"access_token\\":\\"' + '\\\\a'.repeat(5000))).toContain('[redacted]');
     expect(sanitizeErrorText('{\\"code\\":\\"' + '\\\\a'.repeat(5000))).toContain('[redacted]');
-    expect(performance.now() - start).toBeLessThan(100);
+    const manyBackslashes = '\\'.repeat(50000);
+    expect(sanitizeErrorText('{\\"client_secret\\":\\"' + manyBackslashes)).toContain('[redacted]');
+    expect(sanitizeErrorText('{\\"code\\":\\"' + manyBackslashes)).toContain('[redacted]');
+    expect(sanitizeErrorText('{\\"code\\":\\"' + manyBackslashes + '"')).toContain('[redacted]');
+    expect(performance.now() - start).toBeLessThan(150);
   });
 
   test('審查回歸（LKoXV）：main.js 的 loupePreset 正確區分 upper-frame 與 footwork', () => {
@@ -652,6 +712,40 @@ describe('dev-feedback 本機開發回饋快照', () => {
         mounted?.dispose();
         expect(winListeners.size).toBe(0);
         expect(console.error).toBe(silenceConsole);
+
+        // 受限瀏覽器環境中讀取 navigator.clipboard getter 若拋錯，必須攔截並退回全選文字框而不中斷流程。
+        const getterDoc = new FakeDocument();
+        const throwingNav = {};
+        Object.defineProperty(throwingNav, 'clipboard', {
+          get() {
+            throw new Error('Clipboard getter blocked');
+          },
+        });
+        const getterWin: FakeWindow = {
+          location: { hostname: 'localhost', pathname: '/', search: '' },
+          innerWidth: 1280,
+          innerHeight: 720,
+          devicePixelRatio: 1,
+          performance: { now: () => 500 },
+          navigator: throwingNav,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        const getterMounted = mountWithFakeDom({
+          getState: () => ({ screen: 'workspace' }),
+          windowObject: getterWin,
+          documentObject: getterDoc,
+        });
+        expect(getterMounted).not.toBeNull();
+        const getterCopyBtn = getterDoc.getElementById('dev-feedback-copy')!;
+        const getterOutput = getterDoc.getElementById('dev-feedback-output')!;
+        const getterStatus = getterDoc.getElementById('dev-feedback-status')!;
+        await getterDoc.getElementById('dev-feedback-open')!.dispatch('click');
+        await getterCopyBtn.dispatch('click');
+        expect(getterOutput.selected).toBe(true);
+        expect(getterDoc.activeElement).toBe(getterOutput);
+        expect(getterStatus.textContent).toContain('全選');
+        getterMounted?.dispose();
       } finally {
         restoreHtmlElement();
       }

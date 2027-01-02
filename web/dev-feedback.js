@@ -29,13 +29,14 @@ const ALLOWED_ACCENT_MODES = new Set(['standard', 'on1', 'on2', 'none']);
 const ALLOWED_CLAVE_PATTERNS = new Set(['none', '2-3', '3-2']);
 const ALLOWED_ERROR_SOURCES = new Set(['console.error', 'window.error', 'unhandledrejection']);
 
-const NETWORK_URL_PATTERN = /\bhttps?:\/\/([^\s/?#)'"`<>]+)(\/[^\s?#)'"`<>:]*)?(?:\?[^\s#)'"`<>:]*)?(?:#[^\s)'"`<>:]*)?((?::\d+){1,2})?/gi;
+// 完整捕捉以空白或常見定界符為界的 http(s) URL，避免 path/query/hash 含冒號時提早截斷而外洩尾段機密。
+const NETWORK_URL_PATTERN = /\bhttps?:\/\/[^\s)'"`<>]+/gi;
 const SCHEME_AUTHORITY_PREFIX = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i;
 const LOCAL_BUNDLE_PATH_PATTERN = /^\/[a-z0-9._-]+\.(?:js|mjs|html|css|wasm)$/i;
 const STANDALONE_BUNDLE_LOC_PATTERN = /(?<=^|[\s(`=])(\/[a-z0-9._-]+\.(?:js|mjs|html|css|wasm)(?::\d+){1,2})(?=$|[\s)`'",;])/gi;
 const SAFE_ROUTE_PATH_PATTERN = /^\/(?:[a-z0-9_-]+\.html)?$/i;
-// 開發快照額外遮罩 OAuth code 鍵值（含 JSON 一般與跳脫引號格式），各分支首字元互斥且無巢狀量詞，避免影響一般診斷短代碼與 ReDoS。
-const CODE_SECRET_PATTERN = /(?:"code"|'code'|\\"code\\"|\\'code\\'|\bcode\b)(?:\s*=\s*|\s*[:：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:\\\\|\\[^"\\\n]|[^"\\\n])*\\"|\\'(?:\\\\|\\[^'\\\n]|[^'\\\n])*\\'|[^\s&;,，。；}\]]+)/gi;
+// 開發快照額外遮罩 OAuth code 鍵值（含單層與雙層 JSON.stringify 跳脫引號格式），各分支首字元／前綴兩兩互斥以維持 O(N) 線性耗時並避免 ReDoS。
+const CODE_SECRET_PATTERN = /(?:"code"|'code'|\\"code\\"|\\'code\\'|\bcode\b)(?:\s*=\s*|\s*[:：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:\\\\\\\\|\\\\\\"|\\\\[^"\\\n]|\\[^"\\\n]|[^"\\\n])*\\"|\\'(?:\\\\\\\\|\\\\\\'|\\\\[^'\\\n]|\\[^'\\\n]|[^'\\\n])*\\'|[^\s&;,，。；}\]]+)/gi;
 
 /**
  * @typedef {'general' | 'visual-layout' | 'audio-sync' | 'beat-grid' | 'playback-export' | 'a11y-keyboard'} FeedbackCategory
@@ -145,13 +146,11 @@ export function sanitizePathname(rawPathname) {
   const hashIndex = cleaned.indexOf('#');
   if (hashIndex !== -1) cleaned = cleaned.slice(0, hashIndex);
   if (!cleaned.startsWith('/')) cleaned = `/${cleaned}`;
-  // 單層合法靜態頁面（如 / 或 /metronome.html）直接保留；其餘路徑統一交由線性遮罩淨化。
+  // 嚴格採用白名單放行單層合法靜態頁面（如 / 或 /metronome.html）；其餘路徑一律遮罩為 /[redacted]，避免 Unicode、編碼、空白尾詞或反引號外洩。
   if (SAFE_ROUTE_PATH_PATTERN.test(cleaned)) {
     return truncateCodePoints(cleaned, MAX_PATH_CHARS);
   }
-  const redacted = redactLine(cleaned).replace(/\s+/g, ' ').trim();
-  const normalized = redacted.startsWith('/') ? redacted : `/${redacted}`;
-  return truncateCodePoints(normalized, MAX_PATH_CHARS);
+  return '/[redacted]';
 }
 
 /**
@@ -170,18 +169,47 @@ export function sanitizeErrorText(rawText) {
   while (collapsed.includes(markerPrefix)) markerPrefix += 'X';
   /** @type {string[]} */
   const preservedLocations = [];
-  const withUrlPlaceholders = collapsed.replace(NETWORK_URL_PATTERN, (_full, host, pathPart, lineCol, offset) => {
-    const candidateHost = typeof host === 'string' ? host : '';
-    const candidatePath = typeof pathPart === 'string' ? pathPart : '';
-    const suffix = typeof lineCol === 'string' ? lineCol : '';
+  const withUrlPlaceholders = collapsed.replace(NETWORK_URL_PATTERN, (fullUrl, offset) => {
     const prevChar = offset > 0 ? collapsed[offset - 1] : '';
-    if (prevChar !== ':' && isLoopbackHost(candidateHost) && LOCAL_BUNDLE_PATH_PATTERN.test(candidatePath)) {
-      const token = `${markerPrefix}${preservedLocations.length}END`;
-      preservedLocations.push(`${candidatePath}${suffix}`);
-      return token;
+    // 剝除句末常見標點（如 . , ; ]），避免行文標點影響本機 bundle 行號比對或無故消失。
+    let trimEnd = fullUrl.length;
+    while (trimEnd > 0) {
+      const last = fullUrl[trimEnd - 1];
+      if (last === '.' || last === ',' || last === ';' || last === ']') trimEnd -= 1;
+      else break;
     }
-    // 非 loopback 網址或包覆於 blob:/file: 等協定內的網址立即遮罩，避免後續冪等掃描誤留路徑。
-    return ' [redacted] ';
+    const urlBody = fullUrl.slice(0, trimEnd);
+    const trailingPunct = fullUrl.slice(trimEnd);
+    const schemeSepIdx = urlBody.indexOf('://');
+    if (schemeSepIdx !== -1 && prevChar !== ':') {
+      const schemeEnd = schemeSepIdx + 3;
+      let tailStart = urlBody.length;
+      for (let i = schemeEnd; i < urlBody.length; i++) {
+        const ch = urlBody[i];
+        if (ch === '/' || ch === '?' || ch === '#') {
+          tailStart = i;
+          break;
+        }
+      }
+      const host = urlBody.slice(schemeEnd, tailStart);
+      const tail = urlBody.slice(tailStart);
+      const suffixMatch = tail.match(/((?::\d+){1,2})$/);
+      const suffix = suffixMatch ? suffixMatch[1] : '';
+      const tailWithoutSuffix = suffix ? tail.slice(0, -suffix.length) : tail;
+      let pathEnd = tailWithoutSuffix.length;
+      const queryIdx = tailWithoutSuffix.indexOf('?');
+      const hashIdx = tailWithoutSuffix.indexOf('#');
+      if (queryIdx !== -1 && queryIdx < pathEnd) pathEnd = queryIdx;
+      if (hashIdx !== -1 && hashIdx < pathEnd) pathEnd = hashIdx;
+      const candidatePath = tailWithoutSuffix.slice(0, pathEnd);
+      if (isLoopbackHost(host) && LOCAL_BUNDLE_PATH_PATTERN.test(candidatePath)) {
+        const token = `${markerPrefix}${preservedLocations.length}END`;
+        preservedLocations.push(`${candidatePath}${suffix}`);
+        return `${token}${trailingPunct}`;
+      }
+    }
+    // 非 loopback 網址、含冒號非單層路徑或包覆於 blob:/file: 等協定內的網址整段遮罩，避免尾段外洩或後續冪等掃描誤留路徑。
+    return ` [redacted] ${trailingPunct}`;
   });
   // 對已淨化的純單層靜態 bundle 行號保持冪等（例如 buildDevFeedbackSnapshot 二次驗證緩衝區訊息）。
   const withPlaceholders = withUrlPlaceholders.replace(STANDALONE_BUNDLE_LOC_PATTERN, match => {
@@ -744,12 +772,21 @@ export function mountDevFeedback(options) {
   copyButton.addEventListener('click', async () => {
     const markdown = renderOutput();
     statusLine.textContent = '正在複製回饋卡…';
-    const clipboard = win.navigator?.clipboard;
-    if (clipboard && typeof clipboard.writeText === 'function') {
+    /** @type {Clipboard | null} */
+    let clipboard = null;
+    try {
+      // 部分受限環境存取 navigator.clipboard getter 本身即會拋錯，先攔截並退回 null 以順利降級為全選文字框。
+      clipboard = win.navigator?.clipboard ?? null;
+    } catch {
+      clipboard = null;
+    }
+    if (clipboard) {
       try {
-        await clipboard.writeText(markdown);
-        statusLine.textContent = '已複製 Markdown 回饋卡到剪貼簿。';
-        return;
+        if (typeof clipboard.writeText === 'function') {
+          await clipboard.writeText(markdown);
+          statusLine.textContent = '已複製 Markdown 回饋卡到剪貼簿。';
+          return;
+        }
       } catch {
         /* 剪貼簿遭拒或不安全環境時自動退回全選文字框。 */
       }
