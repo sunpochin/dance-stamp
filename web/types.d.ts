@@ -332,6 +332,10 @@ export interface Elements {
   "feedback-select": HTMLButtonElement;
   "feedback-stop": HTMLButtonElement;
   "feedback-close": HTMLButtonElement;
+  "voice-cue-section": HTMLElement;
+  "voice-cue-toggle": HTMLInputElement;
+  "voice-cue-privacy": HTMLParagraphElement;
+  "voice-cue-status": HTMLParagraphElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export type TempoRampMode = 'step' | 'rounds';
