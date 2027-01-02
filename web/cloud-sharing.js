@@ -1,7 +1,12 @@
 /* 檔案用途：獨立成品的唯讀觀看連結、權限收據與撤銷。所在層：Web 雲端分享邊界。主要關聯：google-drive.js、cloud-share-ui.js、CLOUD_SYNC_SHARING.md。 */
 import { chunkHashes, driveId } from './google-drive.js';
+// 擋掉 C0/C1 控制字元與 Unicode 雙向控制符（如 RLO），避免分享檔名在視覺上偽裝副檔名；改用碼位檢查避開 regex 控制字元規則。
+const hasUnsafeShareNameChar = name => [...name].some(c => {
+  const code = c.charCodeAt(0);
+  return code < 32 || (code >= 0x7f && code <= 0x9f) || code === 0x061c || code === 0x200e || code === 0x200f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+});
 export async function prepareVideoShare(drive, blob, name, signal) {
-  if (!(blob instanceof Blob) || !blob.type.startsWith('video/') || typeof name !== 'string' || !name.trim() || name.length > 250 || /[/\\]/.test(name) || [...name].some(c => c.charCodeAt(0) < 32)) throw new Error('請選擇已完成的影片並核對分享檔名。');
+  if (!(blob instanceof Blob) || !blob.type.startsWith('video/') || typeof name !== 'string' || !name.trim() || name.length > 250 || /[/\\]/.test(name) || hasUnsafeShareNameChar(name)) throw new Error('請選擇已完成的影片並核對分享檔名。');
   const account = drive.binding(), hashes = await chunkHashes(blob, signal), id = await drive.newId(signal);
   return { account, root: null, id, operation: crypto.randomUUID(), kind: 'shared-video-v1', name, size: blob.size, hashes, intent: false, permissionId: null };
 }
@@ -70,5 +75,11 @@ export async function stopVideoShare(drive, job, persist, signal) {
 }
 export async function listVideoShares(drive, signal) {
   const account = drive.binding(), rows = await drive.list("trashed = false and appProperties has { key='dsKind' and value='shared-video-v1' }", signal);
-  return rows.map(file => ({ account, root: null, id: driveId(file.id), operation: file.appProperties.dsOperation, kind: 'shared-video-v1', name: file.name, size: Number(file.size), permissionId: file.appProperties.dsPermission || null, intent: !!file.appProperties.dsPermission }));
+  return rows.map(file => {
+    // 單筆遠端物件缺少 appProperties 時不可讓整份分享清單拋出 TypeError。
+    const props = file.appProperties && typeof file.appProperties === 'object' ? file.appProperties : null;
+    const operation = typeof props?.dsOperation === 'string' ? props.dsOperation : null;
+    const permissionId = typeof props?.dsPermission === 'string' ? props.dsPermission : null;
+    return { account, root: null, id: driveId(file.id), operation, kind: 'shared-video-v1', name: file.name, size: Number(file.size), permissionId, intent: !!permissionId };
+  });
 }

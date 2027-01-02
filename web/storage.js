@@ -140,11 +140,13 @@ export async function writeLibrary(next, expectedRevision, mediaChange, signal, 
 /** @param {string} id @returns {Promise<Blob | undefined>} */
 export async function readMedia(id) { const db = await openStore(); return request(db.transaction('media').objectStore('media').get(id)); }
 export async function readMediaKeys() { const db = await openStore(); return request(db.transaction('media').objectStore('media').getAllKeys()); }
+const cloudWorkUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export async function readCloudWork(id) {
+  if (typeof id !== 'string' || !cloudWorkUuid.test(id)) return undefined;
   const db = await openStore(); return request(db.transaction('metadata').objectStore('metadata').get(`cloud-work:${id}`));
 }
 export async function saveCloudWork(id, work, signal) {
-  if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('雲端工作識別無效。');
+  if (typeof id !== 'string' || !cloudWorkUuid.test(id)) throw new Error('雲端工作識別無效。');
   const db = await openStore(); signal?.throwIfAborted();
   const tx = db.transaction('metadata', 'readwrite'), { done } = completed(tx, signal);
   // 工作採新增且不可改寫，另一分頁不會把已開始的快照改成不同來源；保留中斷工作供明確重試。

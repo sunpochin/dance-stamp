@@ -30,6 +30,7 @@ import { createGestureRemoteController, stopMediaStream } from './gesture-remote
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
 import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities, selectFeedbackPreview } from './feedback-card.js';
+import { formatClipBytes, guardClipTrim, parseClipRangeSeconds, planClipTrim, trimClipBlob } from './clip-trimmer.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -485,7 +486,7 @@ function updateControls() {
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = !!active;
   if (storageUnconfirmed()) {
     // 停止接受可能改寫或換掉當次影片的操作；原生下載連結及救援備份在 fieldset 外，仍可使用。
-    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
+    for (const id of /** @type {const} */ (['controls', 'clip-trim-controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
     for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = el.id !== 'backup' || !!active;
     showStorageRecovery();
   }
@@ -494,6 +495,7 @@ function updateControls() {
   updateOverlayControls(); updateSourceTimelines(); updateStopControl();
   // storageCompletion 測試會單獨抽出本函式進 VM 執行，未載入模組底部初始化，須先判斷 dashboard 是否存在。
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
+  if (typeof syncClipTrimState === 'function') syncClipTrimState();
 }
 function currentComparisonDurationMs() {
   try { return comparison(recipe()).durationMs; } catch { return 0; }
@@ -727,6 +729,7 @@ async function operation(task) {
   updateOverlayControls();
   $('practice').disabled = true;
   $('ramp-controls').disabled = true;
+  $('clip-trim-controls').disabled = true;
   $('beat-guide').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
@@ -1072,6 +1075,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   if (!selected) return;
   stopBeatGuide({ close: true });
   stopRampCueAudio({ close: true });
+  clearClipTrimResult();
   clearMarkerEditor(); referenceDurationMs = selected.duration; currentReferenceFile = selected.file;
   download('reference-download', selected.file, 'dance-reference'); updateAudioStatus();
   if (pendingLinkId) {
@@ -2240,6 +2244,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   if (currentVideoId && !state.data.videos.some(v => v.id === currentVideoId)) {
     clearDeletedPlayer('reference', ['reference', 'reference-download']); $('reference-download').hidden = true;
     currentVideoId = null; pendingLinkId = null; referenceDurationMs = 0; currentReferenceFile = null; $('confirm-link').hidden = true;
+    clearClipTrimResult();
     clearMarkerEditor(); $('video-title').value = '';
     recallState = resetRecallLoop(recallState); renderRecallMask();
   }
@@ -2539,7 +2544,7 @@ async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
   releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
-  $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
+  $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor(); clearClipTrimResult();
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
   referenceDurationMs = 0; currentReferenceFile = null;
@@ -4192,6 +4197,7 @@ async function exitDemoMode(message) {
   clearMarkerEditor();
   clearAutoSyncUndo(true);
   clearContactSheetOutput();
+  clearClipTrimResult();
   // 清除範例時同步重設動作表單草稿，避免殘留 moveDirty / moveEditingId 卡住離開後的真實動作編輯或再次試用範例。
   moveEditingId = null;
   moveDirty = false;
@@ -4339,6 +4345,7 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
 
   clearAutoSyncUndo(true);
   clearContactSheetOutput();
+  clearClipTrimResult();
   savedUserState = userSnapshot;
   demoActive = true;
   existingMode = true;
@@ -4556,3 +4563,254 @@ $('feedback-dialog').addEventListener('cancel', event => {
   event.preventDefault();
   closeFeedbackDialog();
 });
+
+// 課後快剪狀態僅存活於當次分頁記憶體，預設另存新副本，絕不自動覆蓋或刪除原長片。
+/** @type {Blob | null} */
+let trimmedClipBlob = null;
+let trimmedClipDurationMs = 0;
+let trimmedClipSourceKey = '';
+let trimmedClipRunning = false;
+
+function clearClipTrimResult() {
+  trimmedClipBlob = null;
+  trimmedClipDurationMs = 0;
+  const previousUrl = urls.get('clip-trim-download');
+  if (previousUrl) {
+    URL.revokeObjectURL(previousUrl);
+    urls.delete('clip-trim-download');
+  }
+  const link = $('clip-trim-download');
+  link.href = '#clip-trim-panel';
+  link.download = 'dance-clip.mp4';
+  $('clip-trim-result-summary').textContent = '';
+  $('clip-trim-result').hidden = true;
+  $('clip-trim-use-reference').disabled = true;
+  $('clip-trim-progress').hidden = true;
+  $('clip-trim-progress').value = 0;
+}
+
+function refreshClipTrimPlan() {
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: !!active,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  if (!guard.ok && guard.code !== 'busy') {
+    $('clip-trim-plan').textContent = '全程本機處理、零上傳、不帶入原檔名、不打分數；實際檔案大小於裁切完成後顯示。';
+    return;
+  }
+  try {
+    const range = parseClipRangeSeconds($('clip-trim-start').value, $('clip-trim-end').value, referenceDurationMs);
+    const plan = planClipTrim({
+      sourceDurationMs: referenceDurationMs,
+      startMs: range.startMs,
+      endMs: range.endMs,
+      sourceBytes: currentReferenceFile?.size ?? null,
+      preferRemux: $('clip-trim-prefer-remux').checked,
+    });
+    const removedPercent = (plan.trimmedDurationRatio * 100).toFixed(0);
+    const streamNote = plan.targetMode === 'fragmented'
+      ? '超過 60 秒改用分塊串流防爆記憶體'
+      : '60 秒內使用標準緩衝';
+    const compareNote = plan.withinComparisonLimit
+      ? '可再載入雙片比較'
+      : '長度仍超過雙片比較 5 分鐘上限，建議再剪短一些';
+    $('clip-trim-plan').textContent = `預計片段 ${plan.durationSec.toFixed(1)} 秒（剪掉 ${removedPercent}% 片長，${compareNote}；${streamNote}）。不預估壓縮後體積，完成後顯示實際大小。`;
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('clip-trim-plan').textContent = error.message;
+  }
+}
+
+function syncClipTrimState() {
+  const currentKey = !demoActive && currentReferenceFile && referenceDurationMs > 0
+    ? `${urls.get('reference') || ''}:${referenceDurationMs}:${currentReferenceFile.size}`
+    : '';
+  // 僅在切換到不同真實原片時重設起訖為完整長度，避免覆蓋使用者手動微調的秒數。
+  if (currentKey && currentKey !== trimmedClipSourceKey) {
+    trimmedClipSourceKey = currentKey;
+    $('clip-trim-start').value = '0';
+    $('clip-trim-end').value = String(referenceDurationMs / 1000);
+    $('clip-trim-status').textContent = '請設定精華片段的開始與結束秒數，預設另存新副本不覆蓋原長片。';
+  } else if (!currentKey && trimmedClipSourceKey) {
+    trimmedClipSourceKey = '';
+  }
+
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: !!active,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  const canEdit = guard.ok;
+  $('clip-trim-controls').disabled = !canEdit;
+  for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end', 'clip-trim-from-segment', 'clip-trim-set-start', 'clip-trim-set-end', 'clip-trim-prefer-remux', 'clip-trim-run'])) {
+    $(id).disabled = !canEdit;
+  }
+  const canCancel = trimmedClipRunning;
+  $('clip-trim-cancel').hidden = !trimmedClipRunning;
+  $('clip-trim-cancel').disabled = !canCancel;
+  $('clip-trim-use-reference').disabled = !canEdit || !trimmedClipBlob;
+
+  if (storageUnconfirmed()) {
+    $('clip-trim-source-info').textContent = '保存狀態未確認，已暫停課後快剪；請先另存原片與筆記。';
+  } else if (demoActive) {
+    $('clip-trim-source-info').textContent = '目前為內建範例模式，無法裁切範例影片；請先按「清除範例」並選取自己的影片。';
+  } else if (referenceDurationMs > 0 && currentReferenceFile) {
+    $('clip-trim-source-info').textContent = `目前原長片：${(referenceDurationMs / 1000).toFixed(1)} 秒 · ${formatClipBytes(currentReferenceFile.size)}（全程留在裝置，原檔不會被覆蓋）。`;
+  } else {
+    $('clip-trim-source-info').textContent = '尚未載入示範影片。載入後可在本機剪下想反覆練習的精華片段，預設另存新副本，原長片不會被覆蓋或刪除。';
+  }
+  refreshClipTrimPlan();
+}
+
+for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end'])) {
+  $(id).addEventListener('input', refreshClipTrimPlan);
+}
+$('clip-trim-prefer-remux').addEventListener('change', refreshClipTrimPlan);
+$('clip-trim-from-segment').addEventListener('click', () => {
+  if (!referenceDurationMs || demoActive || active) return;
+  $('clip-trim-start').value = $('start').value || '0';
+  $('clip-trim-end').value = $('end').value || String(referenceDurationMs / 1000);
+  refreshClipTrimPlan();
+  $('clip-trim-status').textContent = '已套用上方片段起訖，尚未開始裁切。';
+});
+$('clip-trim-set-start').addEventListener('click', () => {
+  if (!referenceDurationMs || demoActive || active) return;
+  $('clip-trim-start').value = reference.currentTime.toFixed(3);
+  refreshClipTrimPlan();
+});
+$('clip-trim-set-end').addEventListener('click', () => {
+  if (!referenceDurationMs || demoActive || active) return;
+  $('clip-trim-end').value = reference.currentTime.toFixed(3);
+  refreshClipTrimPlan();
+});
+$('clip-trim-cancel').addEventListener('click', () => {
+  stop();
+  $('clip-trim-status').textContent = '已要求停止裁切，原長片與既有筆記均保留。';
+});
+$('clip-trim-discard').addEventListener('click', () => {
+  clearClipTrimResult();
+  $('clip-trim-status').textContent = '已清除預覽副本；原長片與既有筆記均保留。';
+  syncClipTrimState();
+});
+$('clip-trim-run').addEventListener('click', () => operation(async signal => {
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: false,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  if (!guard.ok) throw new Error(guard.message);
+  if (!currentReferenceFile) throw new Error('請先選取示範影片。');
+  const range = parseClipRangeSeconds($('clip-trim-start').value, $('clip-trim-end').value, referenceDurationMs);
+  const plan = planClipTrim({
+    sourceDurationMs: referenceDurationMs,
+    startMs: range.startMs,
+    endMs: range.endMs,
+    sourceBytes: currentReferenceFile.size,
+    preferRemux: $('clip-trim-prefer-remux').checked,
+  });
+  trimmedClipRunning = true;
+  $('clip-trim-progress').hidden = false;
+  $('clip-trim-progress').value = 0;
+  $('clip-trim-status').textContent = '正在本機裁切精華片段（請保持頁面在前景，可隨時按「停止」）…';
+  syncClipTrimState();
+  try {
+    const result = await trimClipBlob({
+      file: currentReferenceFile,
+      plan,
+      signal,
+      progress: ({ stage, fraction }) => {
+        $('clip-trim-progress').value = fraction;
+        const pct = Math.round(fraction * 100);
+        const label = stage === 'input' ? '讀取本機容器索引' : stage === 'finalizing' ? '封裝精華副本' : '本機裁切中';
+        $('clip-trim-status').textContent = `${label}：${pct}%（原長片保留，可隨時停止）`;
+      },
+    });
+    signal.throwIfAborted();
+    // 新副本成功產生後才替換前一次預覽，確保取消或失敗時仍保留上一次成功的精華副本。
+    clearClipTrimResult();
+    trimmedClipBlob = result.blob;
+    trimmedClipDurationMs = plan.durationMs;
+    const url = urlFor('clip-trim-download', result.blob);
+    const link = $('clip-trim-download');
+    link.href = url;
+    link.download = result.summary.filename;
+    const sizeText = formatClipBytes(result.summary.actualBytes);
+    const savingsText = result.summary.savedBytes === null || result.summary.savedRatio === null
+      ? ''
+      : result.summary.sizeIncreased
+        ? `（比原片多 ${formatClipBytes(Math.abs(result.summary.savedBytes))}，建議視需要保留原長片）`
+        : `（實際省下 ${formatClipBytes(result.summary.savedBytes)}，減少 ${(result.summary.savedRatio * 100).toFixed(1)}%）`;
+    const audioText = result.summary.hadSourceAudio ? '已保留原音訊軌' : '原片無音訊軌';
+    const elapsedText = result.summary.elapsedMs !== null ? ` · 耗時 ${(result.summary.elapsedMs / 1000).toFixed(1)} 秒` : '';
+    $('clip-trim-result-summary').textContent = `精華副本已完成：${sizeText}${savingsText} · ${audioText}${elapsedText}。原長片未被覆蓋。`;
+    $('clip-trim-result').hidden = false;
+    $('clip-trim-status').textContent = '已完成本機快剪，請先下載副本或自行決定是否載入為新的示範影片。';
+    status('已完成本機精華片段裁切（已另存新副本，原長片保留）。');
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('clip-trim-status').textContent = error.name === 'AbortError'
+      ? '已停止裁切，原長片與既有筆記均保留。'
+      : `裁切未完成：${error.message} 原長片仍保留。`;
+    throw error;
+  } finally {
+    trimmedClipRunning = false;
+    $('clip-trim-progress').hidden = true;
+    $('clip-trim-cancel').hidden = true;
+    $('clip-trim-cancel').disabled = true;
+  }
+}));
+$('clip-trim-use-reference').addEventListener('click', () => operation(async signal => {
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: false,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  if (!guard.ok) throw new Error(guard.message);
+  if (!trimmedClipBlob) throw new Error('尚未產生可載入的精華片段副本。');
+  if (pendingLinkId) throw new Error('目前正在重連既有筆記影片，請先確認或取消重連後再載入精華副本。');
+  if (keepMarkerDraft()) return;
+  if (takeBlob && !pendingLinkId && !confirm('載入精華副本作為新示範影片前，請確認已下載原長片與目前的 VS。原長片檔案不會被刪除，確定載入？')) return;
+  releaseCamera();
+  const clipBlob = trimmedClipBlob;
+  const clipDuration = trimmedClipDurationMs;
+  const videoId = crypto.randomUUID(), assetId = crypto.randomUUID();
+  const duration = await loadCandidate(clipBlob, reference, 'reference', signal, async candidate => {
+    await saveData(data => {
+      data.videos.push({ id: videoId, title: `精華片段 ${data.videos.length + 1}`, durationMs: candidate.duration, revision: 1 });
+      data.assets.push({ id: assetId, videoId, kind: 'reference', byteLength: candidate.file.size, mimeType: candidate.file.type, durationMs: candidate.duration, mediaIncluded: false, state: 'session-only', storageKind: 'session' });
+    }, undefined, signal);
+  });
+  stopBeatGuide({ close: true });
+  stopRampCueAudio({ close: true });
+  clearMarkerEditor();
+  clearClipTrimResult();
+  referenceDurationMs = duration || clipDuration;
+  currentReferenceFile = clipBlob;
+  download('reference-download', clipBlob, 'dance-clip');
+  updateAudioStatus();
+  $('start').value = '0';
+  $('end').value = String(referenceDurationMs / 1000);
+  $('offset').value = '0';
+  $('rate').value = '1';
+  resetComparisonScrub();
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; clearAutoSyncUndo(true);
+  if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔仍保留，新片請重新對齊及匯出。';
+  self.pause(); self.removeAttribute('src'); self.load();
+  const previousSelf = urls.get('self'); if (previousSelf) URL.revokeObjectURL(previousSelf); urls.delete('self');
+  currentVideoId = videoId;
+  sessionMedia.set(assetId, clipBlob);
+  recallState = resetRecallLoop(recallState); renderRecallMask();
+  $('video-title').value = requireCurrentVideo().title; renderLibrary();
+  $('clip-trim-status').textContent = '已將精華副本載入為新的示範影片；原本的長片檔案未被覆蓋或刪除。';
+  status(`已載入精華副本作為示範影片：${(referenceDurationMs / 1000).toFixed(1)} 秒。原本的長片仍保留在你的裝置上。`);
+}));
+syncClipTrimState();

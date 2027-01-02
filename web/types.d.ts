@@ -339,6 +339,25 @@ export interface Elements {
   "voice-cue-toggle": HTMLInputElement;
   "voice-cue-privacy": HTMLParagraphElement;
   "voice-cue-status": HTMLParagraphElement;
+  "clip-trim-panel": HTMLDetailsElement;
+  "clip-trim-controls": HTMLFieldSetElement;
+  "clip-trim-source-info": HTMLParagraphElement;
+  "clip-trim-start": HTMLInputElement;
+  "clip-trim-end": HTMLInputElement;
+  "clip-trim-from-segment": HTMLButtonElement;
+  "clip-trim-set-start": HTMLButtonElement;
+  "clip-trim-set-end": HTMLButtonElement;
+  "clip-trim-prefer-remux": HTMLInputElement;
+  "clip-trim-plan": HTMLParagraphElement;
+  "clip-trim-run": HTMLButtonElement;
+  "clip-trim-cancel": HTMLButtonElement;
+  "clip-trim-progress": HTMLProgressElement;
+  "clip-trim-status": HTMLParagraphElement;
+  "clip-trim-result": HTMLDivElement;
+  "clip-trim-result-summary": HTMLParagraphElement;
+  "clip-trim-download": HTMLAnchorElement;
+  "clip-trim-use-reference": HTMLButtonElement;
+  "clip-trim-discard": HTMLButtonElement;
 }
 export interface BeatGrid { bpm: number; firstBeatMs: number; countInBeats: number }
 export type TempoRampMode = 'step' | 'rounds';

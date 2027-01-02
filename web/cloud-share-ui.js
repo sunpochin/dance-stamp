@@ -2,6 +2,29 @@
 import { prepareVideoShare, publishVideoShare, videoShareState, stopVideoShare, listVideoShares } from './cloud-sharing.js';
 import { parseStoredJson } from './cloud-practice-ui.js';
 import { extension } from './recorder.js';
+const shareIdPattern = /^[a-zA-Z0-9_-]{1,200}$/;
+const sha256Pattern = /^[a-f0-9]{64}$/;
+/** @param {Map<string, any>} known @param {unknown} rawLocal @param {string} key @param {string} prefix @param {string} account */
+export function mergeLocalShareJob(known, rawLocal, key, prefix, account) {
+  if (!rawLocal || typeof rawLocal !== 'object' || Array.isArray(rawLocal)) return;
+  const local = /** @type {Record<string, any>} */ (rawLocal);
+  if (local.account !== account || typeof local.id !== 'string' || !shareIdPattern.test(local.id) || key !== prefix + local.id) return;
+  if (local.kind !== 'shared-video-v1' || local.root !== null || typeof local.name !== 'string') return;
+  if (local.size !== undefined && (!Number.isSafeInteger(local.size) || local.size < 0)) return;
+  if (local.permissionId !== undefined && local.permissionId !== null && (typeof local.permissionId !== 'string' || !shareIdPattern.test(local.permissionId))) return;
+  if (local.intent !== undefined && typeof local.intent !== 'boolean') return;
+  if (local.hashes !== undefined && (!Array.isArray(local.hashes) || local.hashes.some(h => typeof h !== 'string' || !sha256Pattern.test(h)))) return;
+  const remote = known.get(local.id);
+  if (!remote) { known.set(local.id, { account, root: null, id: local.id, kind: 'shared-video-v1', name: local.name, ...(local.size !== undefined ? { size: local.size } : {}), ...(typeof local.operation === 'string' ? { operation: local.operation } : {}), ...(local.hashes ? { hashes: local.hashes } : {}), permissionId: local.permissionId ?? null, intent: !!local.intent }); return; }
+  // 遠端欄位為權威來源；本機暫存僅在 operation 與 size 吻合時補回傳輸核對資訊及未送達的收據，防止竄改覆寫遠端狀態。
+  const sameUpload = typeof local.operation === 'string' && remote.operation === local.operation && remote.size === local.size;
+  known.set(local.id, {
+    ...remote,
+    ...(sameUpload && local.hashes ? { hashes: local.hashes } : {}),
+    ...(sameUpload && !remote.permissionId && local.permissionId ? { permissionId: local.permissionId } : {}),
+    ...(sameUpload ? { intent: !!remote.intent || !!local.intent } : {}),
+  });
+}
 export function createCloudShareUI({ drive, run, message, hooks }) {
   const $ = id => /** @type {any} */ (document.getElementById(id));
   let entries = [], draft, selectedJob, url;
@@ -48,8 +71,7 @@ export function createCloudShareUI({ drive, run, message, hooks }) {
     const rows = await listVideoShares(drive, signal), select = $('cloud-shares'), known = new Map(rows.map(row => [row.id, row]));
     // 遠端尚未完成的本機工作也列出；不把 404 當成可悄悄再開新副本。
     for (const key of Object.keys(localStorage).filter(key => key.startsWith(prefix()))) {
-      const local = parseStoredJson(localStorage.getItem(key));
-      if (local?.account === drive.binding() && typeof local.id === 'string') known.set(local.id, { ...known.get(local.id), ...local });
+      mergeLocalShareJob(known, parseStoredJson(localStorage.getItem(key)), key, prefix(), drive.binding());
     }
     select.replaceChildren(new Option('請選擇成品副本', ''));
     for (const row of known.values()) { select.add(new Option(`${row.name} · ${row.id.slice(-8)}`, row.id)); }
