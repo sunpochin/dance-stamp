@@ -167,6 +167,69 @@ class FakeDocument {
   }
 }
 
+interface FakeWindow {
+  location: { hostname: string; pathname: string; search: string };
+  innerWidth: number;
+  innerHeight: number;
+  devicePixelRatio: number;
+  performance: { now: () => number };
+  navigator?: {
+    clipboard?: {
+      writeText: (text: string) => Promise<void>;
+    };
+  };
+  addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void;
+  removeEventListener: (type: string) => void;
+}
+
+type DevFeedbackHandle = NonNullable<ReturnType<typeof mountDevFeedback>>;
+
+function isDevFeedbackHandle(value: unknown): value is DevFeedbackHandle {
+  if (value === null || typeof value !== 'object') return false;
+  return (
+    typeof Reflect.get(value, 'open') === 'function'
+    && typeof Reflect.get(value, 'close') === 'function'
+    && typeof Reflect.get(value, 'refresh') === 'function'
+    && typeof Reflect.get(value, 'getSnapshot') === 'function'
+    && typeof Reflect.get(value, 'getMarkdown') === 'function'
+    && typeof Reflect.get(value, 'dispose') === 'function'
+  );
+}
+
+// 以具型別轉接器隔離精簡 FakeWindow／FakeDocument，避免在測試中散布 as unknown as Document 強制轉型。
+function mountWithFakeDom(options: {
+  getState: () => Record<string, unknown>;
+  windowObject: FakeWindow;
+  documentObject: FakeDocument;
+  maxErrors?: number;
+}): DevFeedbackHandle | null {
+  const result: unknown = Reflect.apply(mountDevFeedback, undefined, [options]);
+  if (result === null) return null;
+  if (!isDevFeedbackHandle(result)) {
+    throw new Error('mountDevFeedback returned an unexpected handle shape');
+  }
+  return result;
+}
+
+// 以 descriptor 暫存並還原 globalThis 屬性，避免留下多餘的 undefined 自身屬性或使用 as any。
+function replaceGlobal(name: 'Option' | 'HTMLElement', value: unknown): () => void {
+  const hadOwn = Object.prototype.hasOwnProperty.call(globalThis, name);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, {
+    value,
+    configurable: true,
+    writable: true,
+    enumerable: descriptor?.enumerable ?? false,
+  });
+  return () => {
+    if (hadOwn && descriptor) {
+      Object.defineProperty(globalThis, name, descriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, name);
+    }
+  };
+}
+
 describe('dev-feedback 本機開發回饋快照', () => {
   test('主機與 query 啟用閘門：僅開放 loopback、*.localhost 或 ?devFeedback=1', () => {
     expect(isDevFeedbackEnabled({ hostname: 'localhost', search: '' })).toBe(true);
@@ -280,6 +343,34 @@ describe('dev-feedback 本機開發回饋快照', () => {
     expect(escapedJson).not.toContain('def');
     expect(escapedJson).not.toContain('oauth_synthetic');
 
+    // 涵蓋字串化／跳脫引號 JSON 鍵值與偽造 IPv6 loopback 主機（[::1]evil.com）。
+    const stringifiedToken = sanitizeErrorText('{\\"access_token\\":\\"synthetic-escaped-val\\",\\"ok\\":true}');
+    expect(stringifiedToken).not.toContain('access_token');
+    expect(stringifiedToken).not.toContain('synthetic-escaped-val');
+    expect(stringifiedToken).toContain('\\"ok\\":true');
+
+    const stringifiedCode = sanitizeErrorText('{\\"code\\":\\"oauth_secret\\",\\"ok\\":true}');
+    expect(stringifiedCode).not.toContain('oauth_secret');
+    expect(stringifiedCode).not.toContain('\\"code\\"');
+    expect(stringifiedCode).toContain('\\"ok\\":true');
+
+    const stringifiedClientSecret = sanitizeErrorText('{\\"client_secret\\":\\"synthetic-escaped-secret\\",\\"ok\\":true}');
+    expect(stringifiedClientSecret).not.toContain('client_secret');
+    expect(stringifiedClientSecret).not.toContain('synthetic-escaped-secret');
+    expect(stringifiedClientSecret).toContain('\\"ok\\":true');
+
+    const stringifiedSingleQuote = sanitizeErrorText("{\\'code\\':\\'oauth_secret_single\\',\\'ok\\':true}");
+    expect(stringifiedSingleQuote).not.toContain('oauth_secret_single');
+    expect(stringifiedSingleQuote).toContain("\\'ok\\':true");
+
+    const spoofedIpv6 = sanitizeErrorText('at http://[::1]evil.com/main.js:1:2');
+    expect(spoofedIpv6).not.toContain('evil.com');
+    expect(spoofedIpv6).not.toContain('/main.js');
+    expect(spoofedIpv6).toContain('[redacted]');
+
+    const validIpv6 = sanitizeErrorText('at http://[::1]:4174/main.js:1:2');
+    expect(validIpv6).toContain('/main.js:1:2');
+
     // 涵蓋 LKoXN、LKpG5：多行測試者筆記必須保留換行，並逐行遮罩檔名、signed URL、email 與 JSON 機密。
     const multiLineNote = [
       'Cannot open private-lesson.mp4',
@@ -310,6 +401,8 @@ describe('dev-feedback 本機開發回饋快照', () => {
     const start = performance.now();
     expect(sanitizeErrorText('(a)'.repeat(5000) + '.mp4')).toBe('[redacted]');
     expect(sanitizeErrorText('{"access_token":"' + '\\a'.repeat(5000))).toContain('[redacted]');
+    expect(sanitizeErrorText('{\\"access_token\\":\\"' + '\\\\a'.repeat(5000))).toContain('[redacted]');
+    expect(sanitizeErrorText('{\\"code\\":\\"' + '\\\\a'.repeat(5000))).toContain('[redacted]');
     expect(performance.now() - start).toBeLessThan(100);
   });
 
@@ -434,20 +527,22 @@ describe('dev-feedback 本機開發回饋快照', () => {
 
   test('正式網域零開銷，本機掛載支援 Escape 關閉、焦點歸還、剪貼簿複製與全選退路', async () => {
     const originalConsoleError = console.error;
-    const originalOption = (globalThis as any).Option;
-    (globalThis as any).Option = class {
-      text: string;
-      value: string;
-      constructor(text: string, value: string) {
-        this.text = text;
-        this.value = value;
-      }
-    };
+    const restoreOption = replaceGlobal(
+      'Option',
+      class {
+        text: string;
+        value: string;
+        constructor(text: string, value: string) {
+          this.text = text;
+          this.value = value;
+        }
+      },
+    );
 
     try {
       const prodDoc = new FakeDocument();
       const prodListeners: string[] = [];
-      const prodWin: any = {
+      const prodWin: FakeWindow = {
         location: { hostname: 'dance-stamp.example.com', pathname: '/', search: '' },
         innerWidth: 1280,
         innerHeight: 800,
@@ -459,10 +554,10 @@ describe('dev-feedback 本機開發回饋快照', () => {
         removeEventListener() {},
       };
 
-      const inert = mountDevFeedback({
+      const inert = mountWithFakeDom({
         getState: () => ({ screen: 'workspace' }),
         windowObject: prodWin,
-        documentObject: prodDoc as unknown as Document,
+        documentObject: prodDoc,
       });
       expect(inert).toBeNull();
       expect(prodListeners).toEqual([]);
@@ -472,10 +567,10 @@ describe('dev-feedback 本機開發回饋快照', () => {
 
       // 本機環境啟用與完整互動生命週期
       const devDoc = new FakeDocument();
-      const winListeners = new Map<string, (event: any) => void>();
+      const winListeners = new Map<string, (event: Record<string, unknown>) => void>();
       let copiedText = '';
       let shouldFailClipboard = false;
-      const devWin: any = {
+      const devWin: FakeWindow = {
         location: { hostname: 'localhost', pathname: '/', search: '' },
         innerWidth: 1280,
         innerHeight: 720,
@@ -489,7 +584,7 @@ describe('dev-feedback 本機開發回饋快照', () => {
             },
           },
         },
-        addEventListener(type: string, fn: (event: any) => void) {
+        addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
           winListeners.set(type, fn);
         },
         removeEventListener(type: string) {
@@ -497,13 +592,12 @@ describe('dev-feedback 本機開發回饋快照', () => {
         },
       };
 
-      const previousHtmlElement = (globalThis as any).HTMLElement;
-      (globalThis as any).HTMLElement = FakeElement;
+      const restoreHtmlElement = replaceGlobal('HTMLElement', FakeElement);
       const silenceConsole = (..._args: unknown[]) => {};
       console.error = silenceConsole;
 
       try {
-        const mounted = mountDevFeedback({
+        const mounted = mountWithFakeDom({
           getState: () => ({
             screen: 'workspace',
             uiMode: 'comparison-only',
@@ -511,7 +605,7 @@ describe('dev-feedback 本機開發回饋快照', () => {
             audioPath: 'media-element',
           }),
           windowObject: devWin,
-          documentObject: devDoc as unknown as Document,
+          documentObject: devDoc,
           maxErrors: 5,
         });
         expect(mounted).not.toBeNull();
@@ -559,11 +653,11 @@ describe('dev-feedback 本機開發回饋快照', () => {
         expect(winListeners.size).toBe(0);
         expect(console.error).toBe(silenceConsole);
       } finally {
-        (globalThis as any).HTMLElement = previousHtmlElement;
+        restoreHtmlElement();
       }
     } finally {
       console.error = originalConsoleError;
-      (globalThis as any).Option = originalOption;
+      restoreOption();
     }
   });
 

@@ -15,9 +15,9 @@ const FILENAME_BOUNDARY_CHAR_REGEX = /[\s/\\"'<>()[\]{},，。；;「」『』�
 const FILENAME_GROUP_FORBIDDEN_CHAR_REGEX = /[()[\]\r\n/\\"'<>,，。；;「」『』（）【】《》、：:！？!?]/;
 const FILENAME_EXT_PATTERN = '(?:mp4|mov|m4v|webm|mkv|avi|3gp|wmv|flv|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|gif|webp|txt|csv|md|pdf|docx?|xlsx?|pptx?|zip|log|srt|vtt|html|js|ts)';
 const SECRET_KEY_NAMES = 'token|secret|password|passwd|pwd|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|client[-_]?secret|session[-_]?token|authorization|auth';
-// 支援 JSON 雙引號／單引號鍵名、跳脫引號值與前一步已生成的 [redacted] 佔位符，維持 O(N) 線性耗時並避免殘留孤立 ']'。
+// 支援 JSON 雙引號／單引號／跳脫引號（\" 與 \'）鍵名與值，以及前一步已生成的 [redacted] 佔位符；各分支首字元互斥、無巢狀量詞，維持 O(N) 線性耗時並避免殘留孤立 ']'。
 const KEY_VALUE_SECRET_REGEX = new RegExp(
-  `(?:"(?:${SECRET_KEY_NAMES})"|'(?:${SECRET_KEY_NAMES})'|\\b(?:${SECRET_KEY_NAMES})\\b)(?:\\s*=\\s*|\\s*[:：]\\s*)(?:\\[redacted\\]|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|[^\\s&;,，。；}\\]]+)`,
+  `(?:"(?:${SECRET_KEY_NAMES})"|'(?:${SECRET_KEY_NAMES})'|\\\\"(?:${SECRET_KEY_NAMES})\\\\"|\\\\'(?:${SECRET_KEY_NAMES})\\\\'|\\b(?:${SECRET_KEY_NAMES})\\b)(?:\\s*=\\s*|\\s*[:：]\\s*)(?:\\[redacted\\]|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\\\\"(?:\\\\\\\\|\\\\[^"\\\\\\n]|[^"\\\\\\n])*\\\\"|\\\\'(?:\\\\\\\\|\\\\[^'\\\\\\n]|[^'\\\\\\n])*\\\\'|[^\\s&;,，。；}\\]]+)`,
   'gi',
 );
 const FILENAME_EXT_REGEX = new RegExp(`\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');

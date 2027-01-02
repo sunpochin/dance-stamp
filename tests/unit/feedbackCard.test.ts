@@ -10,6 +10,7 @@ import {
   copyFeedbackText,
   detectFeedbackCapabilities,
   sanitizeErrorToken,
+  sanitizeSensitiveText,
   sanitizeUserDescription,
 } from '../../web/feedback-card.js'
 import { webFiles } from '../../scripts/web-assets.ts'
@@ -357,6 +358,16 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
         forbidden: ['access_token', 'synthetic-json-token', 'client_secret', 'abc', 'def'],
         keep: ['"ok":true'],
       },
+      {
+        input: '{\\"access_token\\":\\"synthetic-escaped-val\\",\\"client_secret\\":\\"synthetic-escaped-secret\\",\\"ok\\":true}',
+        forbidden: ['access_token', 'synthetic-escaped-val', 'client_secret', 'synthetic-escaped-secret'],
+        keep: ['\\"ok\\":true'],
+      },
+      {
+        input: "{\\'access_token\\':\\'synthetic-escaped-single\\',\\'ok\\':true}",
+        forbidden: ['access_token', 'synthetic-escaped-single'],
+        keep: ["\\'ok\\':true"],
+      },
     ]
 
     for (const sample of samples) {
@@ -375,6 +386,19 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
     expect(sanitizeUserDescription('選了 [redacted] dance (1).mp4')).toBe('選了 [redacted] [redacted]')
     const normalNote = '在（選片時）與 [步驟] 切換慢動作，Chrome / Safari 0.75× 正常'
     expect(sanitizeUserDescription(normalNote)).toBe(normalNote)
+
+    // 直接驗證 sanitizeSensitiveText 對跳脫引號 JSON 鍵值之遮罩與保留非機密欄位行為。
+    const escapedResult = sanitizeSensitiveText('{\\"access_token\\":\\"synthetic-escaped-val\\",\\"ok\\":true}')
+    expect(escapedResult.changed).toBe(true)
+    expect(escapedResult.text).not.toContain('access_token')
+    expect(escapedResult.text).not.toContain('synthetic-escaped-val')
+    expect(escapedResult.text).toContain('\\"ok\\":true')
+
+    // 長輸入跳脫引號字串必須維持 O(N) 線性耗時，不得出現 ReDoS。
+    const escapedStart = performance.now()
+    expect(sanitizeSensitiveText('{\\"access_token\\":\\"' + '\\\\a'.repeat(5000)).text).toContain('[redacted]')
+    expect(sanitizeSensitiveText('{\\"client_secret\\":\\"' + 'a'.repeat(10000)).text).toContain('[redacted]')
+    expect(performance.now() - escapedStart).toBeLessThan(100)
   })
 
   test('遮罩含冒號／分號之含空白 URI 與無空白 URI 尾段，且保留後續中文說明', () => {

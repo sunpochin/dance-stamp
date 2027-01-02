@@ -34,8 +34,8 @@ const SCHEME_AUTHORITY_PREFIX = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i;
 const LOCAL_BUNDLE_PATH_PATTERN = /^\/[a-z0-9._-]+\.(?:js|mjs|html|css|wasm)$/i;
 const STANDALONE_BUNDLE_LOC_PATTERN = /(?<=^|[\s(`=])(\/[a-z0-9._-]+\.(?:js|mjs|html|css|wasm)(?::\d+){1,2})(?=$|[\s)`'",;])/gi;
 const SAFE_ROUTE_PATH_PATTERN = /^\/(?:[a-z0-9_-]+\.html)?$/i;
-// 開發快照額外遮罩 OAuth code 鍵值（含 JSON 引號格式），維持線性互斥分支避免影響一般診斷短代碼。
-const CODE_SECRET_PATTERN = /(?:"code"|'code'|\bcode\b)(?:\s*=\s*|\s*[:：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s&;,，。；}\]]+)/gi;
+// 開發快照額外遮罩 OAuth code 鍵值（含 JSON 一般與跳脫引號格式），各分支首字元互斥且無巢狀量詞，避免影響一般診斷短代碼與 ReDoS。
+const CODE_SECRET_PATTERN = /(?:"code"|'code'|\\"code\\"|\\'code\\'|\bcode\b)(?:\s*=\s*|\s*[:：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:\\\\|\\[^"\\\n]|[^"\\\n])*\\"|\\'(?:\\\\|\\[^'\\\n]|[^'\\\n])*\\'|[^\s&;,，。；}\]]+)/gi;
 
 /**
  * @typedef {'general' | 'visual-layout' | 'audio-sync' | 'beat-grid' | 'playback-export' | 'a11y-keyboard'} FeedbackCategory
@@ -93,9 +93,17 @@ function truncateCodePoints(value, maxCodePoints) {
  */
 function isLoopbackHost(rawHost) {
   const normalized = rawHost.trim().toLowerCase();
-  const hostOnly = normalized.startsWith('[')
-    ? normalized.slice(0, normalized.indexOf(']') + 1)
-    : normalized.replace(/:\d+$/, '');
+  let hostOnly = '';
+  if (normalized.startsWith('[')) {
+    const closeIdx = normalized.indexOf(']');
+    if (closeIdx === -1) return false;
+    // IPv6 字面值結尾 ']' 後方只允許空字串或合法連接埠，避免 [::1]evil.com 被誤判為本機。
+    const afterBracket = normalized.slice(closeIdx + 1);
+    if (afterBracket && !/^:\d+$/.test(afterBracket)) return false;
+    hostOnly = normalized.slice(0, closeIdx + 1);
+  } else {
+    hostOnly = normalized.replace(/:\d+$/, '');
+  }
   return hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '[::1]' || /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.localhost$/.test(hostOnly);
 }
 
