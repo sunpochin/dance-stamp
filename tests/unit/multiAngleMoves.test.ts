@@ -380,6 +380,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     let confirmResult = false
     let loadImpl: (blob: Blob) => Promise<number> = async () => 40_000
     let renderCount = 0
+    let clearClipTrimCount = 0
     const context: any = {
       state: { revision: 1, data },
       currentVideoId: leadVideoId,
@@ -414,6 +415,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       releaseCamera() {},
       stopPractice() {},
       clearMarkerEditor() {},
+      clearClipTrimResult: () => { clearClipTrimCount++ },
       clearAutoSyncUndo() {},
       resetComparisonScrub() {},
       download() {},
@@ -454,12 +456,14 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(statusLog.at(-1)).toContain('動作欄位尚未保存')
     context.moveDirty = false
+    expect(clearClipTrimCount).toBe(0)
 
     // 2. 缺片時必須保留原角度與比較狀態，顯示既有缺片提示並導向重連對話框。
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(context.currentVideoId).toBe(leadVideoId)
     expect(context.activeTakeId).toBe('take-1')
     expect(context.selfDurationMs).toBe(25_000)
+    expect(clearClipTrimCount).toBe(0)
     expect(statusLog.at(-1)).toContain('缺片，需要另選原檔')
     expect(relinkCalls).toEqual([{ assetId: followAssetId, owner: data.videos[1].title }])
 
@@ -506,6 +510,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(context.activeTakeId).toBe('take-1')
     expect(context.pendingTakeId).toBe('pending-take-1')
     expect(context.selfDurationMs).toBe(25_000)
+    expect(clearClipTrimCount).toBe(0)
 
     // 5. 成功切換：保留 offset／rate／mirrors、夾限區間至新片長 40s、解除舊 take 綁定與舊輸出摘要並保留原角度拍點。
     loadImpl = async () => 40_000
@@ -527,6 +532,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(elements.get('output-status').textContent).toContain('上一組比較的 VS')
     expect(data.videos[0].beatGrid).toEqual(leadBeatBefore)
     expect(renderCount).toBe(1)
+    expect(clearClipTrimCount).toBe(1)
   })
 
   test('hasUnsavedWork 與 isVideoMetadataDirty 正規化空白並偵測角色／視角未保存修改', () => {

@@ -2378,6 +2378,8 @@ async function switchReferenceAngle(targetVideoId, signal) {
   const prevRate = Number($('rate').value || '1');
   const nextRange = clampComparisonRangeForAngle({ startMs: prevStartMs, endMs: prevEndMs, rate: prevRate }, nextDuration);
   releaseCamera(); stopPractice(); clearMarkerEditor();
+  // 須在 loadCandidate 成功後才清除舊角度快剪結果，避免失敗或中止時誤刪原結果，或切換後殘留舊角度副本可供下載與載入。
+  clearClipTrimResult();
   // 切換角度一律清除舊角度待重連的 take，避免後續選自拍誤走重連流程。
   pendingTakeId = null; $('confirm-take').hidden = true;
   if (hasActiveComparison) {
