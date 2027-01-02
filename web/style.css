@@ -236,7 +236,7 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) :is(#con
 .qr-card-marker-list { display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
 .qr-card-marker-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .qr-card-quick-add { margin: 0; padding: 10px 12px; }
-.qr-card-svg-box { width: min(100%, 280px); margin: 4px auto; padding: 8px; border-radius: 8px; background: #ffffff; }
+.qr-card-svg-box { width: min(100%, 420px); box-sizing: border-box; margin: 4px auto; padding: 8px; border-radius: 8px; background: #ffffff; }
 .qr-card-svg-box svg { display: block; width: 100%; height: auto; }
 #qr-card-payload-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; overflow-wrap: anywhere; }
 .qr-card-import-readable { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: #1b272c; }

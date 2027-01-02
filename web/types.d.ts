@@ -361,6 +361,7 @@ export interface Elements {
   "qr-card-import-status": HTMLParagraphElement;
   "qr-card-import-readable": HTMLDivElement;
   "qr-card-import-confirm": HTMLButtonElement;
+  "qr-card-stop": HTMLButtonElement;
   "qr-card-close": HTMLButtonElement;
 }
 export interface QrNoteCardMarker { startMs: number; endMs?: number; title: string; note?: string }

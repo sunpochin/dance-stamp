@@ -625,7 +625,7 @@
         </div>
         <p id="qr-card-status" class="hint" role="status" aria-live="polite">填寫節拍或勾選標記後即可離線產生 QR Code（安全上限 1,800 bytes UTF-8）。</p>
         <div id="qr-card-svg-box" class="qr-card-svg-box" hidden></div>
-        <details><summary>檢視小卡純文字內容（JSON）</summary><textarea id="qr-card-payload-preview" rows="5" readonly></textarea></details>
+        <details><summary>檢視小卡純文字內容（JSON）</summary><textarea id="qr-card-payload-preview" rows="5" readonly aria-label="練舞小卡純文字 JSON 預覽"></textarea></details>
       </section>
       <section class="qr-card-section" aria-labelledby="qr-card-import-title">
         <h3 id="qr-card-import-title">掃描／貼上舞伴的練舞小卡</h3>
@@ -642,7 +642,10 @@
         <div id="qr-card-import-readable" class="qr-card-import-readable"></div>
       </section>
     </div>
-    <div class="actions"><button type="button" id="qr-card-close">關閉</button></div>
+    <div class="actions">
+      <button type="button" id="qr-card-stop" class="stop" hidden>停止／取消目前媒體操作</button>
+      <button type="button" id="qr-card-close">關閉</button>
+    </div>
   </dialog>
   <footer data-deferred>免費 · 非商用 · 影片預設留在裝置</footer>
 </main></body></html>

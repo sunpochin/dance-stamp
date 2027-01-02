@@ -24,8 +24,6 @@ const ALLOWED_USER_LINK_ORIGINS = [
   'https://myaccount.google.com',
 ] as const
 
-const SVG_XML_NAMESPACE = 'http://www.w3.org/2000/svg'
-
 const VENDOR_SCRIPT_FILES = new Set(['vision-bundle.js', 'vision-wasm.js', 'vision-simd.js', 'mediabunny.js'])
 const MEDIAPIPE_DORMANT_LOG_URL = 'https://odml.pa.googleapis.com/v1/log'
 const MEDIAPIPE_DORMANT_LOG_ORIGIN = 'https://odml.pa.googleapis.com'
@@ -2873,12 +2871,11 @@ export function auditExternalUrls(
   }
   if (file.endsWith('.js')) {
     const allowedOrigins = [...ALLOWED_OPT_IN_ORIGINS, ...ALLOWED_USER_LINK_ORIGINS]
-    for (const url of extractJsExternalUrls(content)) {
-      // W3C SVG XML 命名空間字串為本機 DOM／SVG 必備常數，不觸發網路請求；仍封鎖其他 w3.org 路徑及 fetch/script 呼叫。
-      const isExactSvgNs = url === SVG_XML_NAMESPACE || url === `${SVG_XML_NAMESPACE}"` || url === `${SVG_XML_NAMESPACE}'`
-      if (isExactSvgNs && !/(?:fetch|open|sendBeacon|XMLHttpRequest)\s*\([^)]*http:\/\/www\.w3\.org\/2000\/svg|<script[^>]+http:\/\/www\.w3\.org\/2000\/svg/i.test(content)) {
-        continue
-      }
+    // 僅放行明確的 SVG xmlns 屬性或 createElementNS 命名空間參數；先自掃描副本剝除這兩種安全語境後再抽取 URL，避免透過變數、WebSocket、location 或 dynamic import 夾帶。
+    const safeSvgNsContextRe =
+      /(?:xmlns\s*=\s*(?:\\?["'])http:\/\/www\.w3\.org\/2000\/svg(?:\\?["'])|\.createElementNS\s*\(\s*["']http:\/\/www\.w3\.org\/2000\/svg["'])/g
+    const strippedSafeSvgNs = content.replace(safeSvgNsContextRe, '')
+    for (const url of extractJsExternalUrls(strippedSafeSvgNs)) {
       const origin = originOf(url)
       if (!origin || !allowedOrigins.some(allowed => allowed === origin)) {
         errors.push(`${file}: 包含未核准外部網址：${url}`)

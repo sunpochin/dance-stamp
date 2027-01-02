@@ -756,6 +756,52 @@ function buildSvgPathData(modules, size, quietZone) {
   return parts.join('');
 }
 
+/** @param {string} value @returns {string} */
+function escapeXmlAttr(value) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/** @param {number | undefined} value @returns {number} */
+function normalizeQuietZone(value) {
+  // ISO/IEC 18004 規定 QR Code 四周靜區至少須保留 4 個模組寬度。
+  return typeof value === 'number' && Number.isInteger(value) && value >= 4 ? value : 4;
+}
+
+/** @param {number} totalSize @param {string} pathData @param {string} label */
+function formatQrSvgString(totalSize, pathData, label) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalSize} ${totalSize}" shape-rendering="crispEdges" role="img" aria-label="${escapeXmlAttr(label)}"><rect width="${totalSize}" height="${totalSize}" fill="#ffffff"/><path d="${pathData}" fill="#000000"/></svg>`;
+}
+
+/** @param {Document} doc @param {string} tag */
+function createSvgElement(doc, tag) {
+  return doc.createElementNS('http://www.w3.org/2000/svg', tag);
+}
+
+/** @param {Document} doc @param {number} totalSize @param {string} pathData @param {string} label */
+function buildQrSvgDomElement(doc, totalSize, pathData, label) {
+  const svgEl = createSvgElement(doc, 'svg');
+  svgEl.setAttribute('viewBox', `0 0 ${totalSize} ${totalSize}`);
+  svgEl.setAttribute('shape-rendering', 'crispEdges');
+  svgEl.setAttribute('role', 'img');
+  svgEl.setAttribute('aria-label', label);
+
+  const bg = createSvgElement(doc, 'rect');
+  bg.setAttribute('width', String(totalSize));
+  bg.setAttribute('height', String(totalSize));
+  bg.setAttribute('fill', '#ffffff');
+
+  const path = createSvgElement(doc, 'path');
+  path.setAttribute('d', pathData);
+  path.setAttribute('fill', '#000000');
+
+  svgEl.append(bg, path);
+  return svgEl;
+}
+
 /**
  * 離線產生純 SVG 字串（無外部網路、無腳本元素、無 HTML 注入）。
  * @param {string} text
@@ -763,13 +809,12 @@ function buildSvgPathData(modules, size, quietZone) {
  */
 export function renderQrCodeSvg(text, options = {}) {
   const ecc = options.ecc ?? 'M';
-  const quietZone = typeof options.quietZone === 'number' && Number.isInteger(options.quietZone) && options.quietZone >= 2
-    ? options.quietZone
-    : 4;
+  const quietZone = normalizeQuietZone(options.quietZone);
   const qr = encodeQrMatrix(text, ecc);
   const totalSize = qr.size + quietZone * 2;
   const pathData = buildSvgPathData(qr.modules, qr.size, quietZone);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalSize} ${totalSize}" shape-rendering="crispEdges" role="img" aria-label="練舞小卡 QR Code"><rect width="${totalSize}" height="${totalSize}" fill="#ffffff"/><path d="${pathData}" fill="#000000"/></svg>`;
+  const label = options.label || '練舞小卡 QR Code';
+  const svg = formatQrSvgString(totalSize, pathData, label);
   return { svg, version: qr.version, size: qr.size, totalSize, byteLength: qr.byteLength, ecc: qr.ecc, mask: qr.mask };
 }
 
@@ -781,44 +826,32 @@ export function renderQrCodeSvg(text, options = {}) {
  */
 export function createQrCodeSvgElement(doc, text, options = {}) {
   const ecc = options.ecc ?? 'M';
-  const quietZone = typeof options.quietZone === 'number' && Number.isInteger(options.quietZone) && options.quietZone >= 2
-    ? options.quietZone
-    : 4;
+  const quietZone = normalizeQuietZone(options.quietZone);
   const qr = encodeQrMatrix(text, ecc);
   const totalSize = qr.size + quietZone * 2;
-  const ns = 'http://www.w3.org/2000/svg';
-  const svgEl = doc.createElementNS(ns, 'svg');
-  svgEl.setAttribute('viewBox', `0 0 ${totalSize} ${totalSize}`);
-  svgEl.setAttribute('shape-rendering', 'crispEdges');
-  svgEl.setAttribute('role', 'img');
-  svgEl.setAttribute('aria-label', options.label || '練舞小卡 QR Code');
-
-  const bg = doc.createElementNS(ns, 'rect');
-  bg.setAttribute('width', String(totalSize));
-  bg.setAttribute('height', String(totalSize));
-  bg.setAttribute('fill', '#ffffff');
-
-  const path = doc.createElementNS(ns, 'path');
-  path.setAttribute('d', buildSvgPathData(qr.modules, qr.size, quietZone));
-  path.setAttribute('fill', '#000000');
-
-  svgEl.append(bg, path);
-  return { element: svgEl, version: qr.version, size: qr.size, totalSize, byteLength: qr.byteLength, ecc: qr.ecc, mask: qr.mask };
+  const pathData = buildSvgPathData(qr.modules, qr.size, quietZone);
+  const label = options.label || '練舞小卡 QR Code';
+  const svgEl = buildQrSvgDomElement(doc, totalSize, pathData, label);
+  const svg = formatQrSvgString(totalSize, pathData, label);
+  return { element: svgEl, svg, version: qr.version, size: qr.size, totalSize, byteLength: qr.byteLength, ecc: qr.ecc, mask: qr.mask };
 }
 
 /**
  * 一步編碼練舞小卡並產出離線 SVG 字串。
  * @param {import('./types').QrNoteCardInput} input
- * @param {{ ecc?: 'L' | 'M', quietZone?: number }} [options]
+ * @param {{ ecc?: 'L' | 'M', quietZone?: number, label?: string }} [options]
  */
 export function buildQrNoteCardSvg(input, options = {}) {
   const encoded = encodeQrNoteCard(input);
-  const rendered = renderQrCodeSvg(encoded.json, options);
+  const rendered = renderQrCodeSvg(encoded.json, {
+    ...options,
+    label: options.label || `練舞小卡 QR Code：${encoded.payload.title}`,
+  });
   return { ...encoded, ...rendered };
 }
 
 /**
- * 一步編碼練舞小卡並透過 createElementNS 產出 SVG DOM 節點。
+ * 一步編碼練舞小卡並透過 createElementNS 產出 SVG DOM 節點與同步 SVG 字串（避免重複編碼矩陣）。
  * @param {Document} doc
  * @param {import('./types').QrNoteCardInput} input
  * @param {{ ecc?: 'L' | 'M', quietZone?: number, label?: string }} [options]
