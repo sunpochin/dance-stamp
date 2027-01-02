@@ -1,6 +1,5 @@
 /* 檔案用途：專用 Worker 的本機裁切執行引擎，以 BlobSource 分塊讀取與 Mediabunny Conversion 優先快速重封裝並保留音訊軌。所在層：獨立編解碼 Worker 純邏輯。主要關聯：clip-trimmer.js、clip-trimmer-worker.js、pts-input.js、Mediabunny1.65.0。 */
-import { chooseExportTargetMode } from './pts-plan.js';
-import { CLIP_COPY_BOUNDARY_TOLERANCE_SEC, validateClipRange } from './clip-trimmer.js';
+import { CLIP_COPY_BOUNDARY_TOLERANCE_SEC, chooseClipTargetMode, validateClipRange } from './clip-trimmer.js';
 
 /**
  * @typedef {{
@@ -33,7 +32,12 @@ export async function trimClipCore(request, signal, progress, deps) {
     throw new Error('請提供有效的本機影片，原長片保留。');
   }
   const range = validateClipRange(plan.startMs, plan.endMs, plan.sourceDurationMs);
-  const targetMode = chooseExportTargetMode(range.durationMs);
+  const sourceBytes = plan.sourceBytes ?? (Number.isSafeInteger(file.size) && file.size > 0 ? file.size : null);
+  const targetMode = chooseClipTargetMode({
+    durationMs: range.durationMs,
+    sourceDurationMs: plan.sourceDurationMs,
+    sourceBytes,
+  });
   const startSec = range.startMs / 1000;
   const endSec = range.endMs / 1000;
 
@@ -45,7 +49,7 @@ export async function trimClipCore(request, signal, progress, deps) {
     plannedStartMs: range.startMs,
     plannedEndMs: range.endMs,
     plannedDurationMs: range.durationMs,
-    sourceBytes: plan.sourceBytes ?? (Number.isSafeInteger(file.size) && file.size > 0 ? file.size : null),
+    sourceBytes,
     hadSourceAudio: false,
     preservedAudio: false,
     output: { mime: 'video/mp4', bytes: 0, targetMode, encodedChunks: 0 },
@@ -134,8 +138,10 @@ export async function trimClipCore(request, signal, progress, deps) {
     // 僅以 BlobSource 分塊讀取本機容器，絕不呼叫 file.arrayBuffer() 整檔載入記憶體。
     input = new deps.Input({ source: new deps.BlobSource(file), formats: /** @type {any} */ (deps.formats) });
     const format = await checked(() => input.getFormat());
+    progress({ stage: 'input', fraction: 0 });
     const edits = await deps.auditEdits(file, signal, format === deps.MP4 || format === deps.QTFF);
     check();
+    progress({ stage: 'input', fraction: 0 });
 
     const videoTrack = await checked(() => input.getPrimaryVideoTrack());
     if (!videoTrack) {
@@ -146,12 +152,31 @@ export async function trimClipCore(request, signal, progress, deps) {
     const rawVideoEnd = await checked(() => videoTrack.computeDuration());
     const availStart = Math.max(rawVideoStart, videoEdit?.start ?? -Infinity);
     const availEnd = Math.min(rawVideoEnd, videoEdit?.end ?? Infinity);
-    if (!Number.isFinite(availStart) || !Number.isFinite(availEnd) || startSec < availStart - 0.05 || endSec > availEnd + 0.05) {
-      throw new Error('裁切範圍超出原片可確認的視訊區間，原長片保留。');
-    }
 
     const audioTrack = await checked(() => input.getPrimaryAudioTrack());
     diagnostics.hadSourceAudio = Boolean(audioTrack);
+    let audioAvailStart = -Infinity;
+    let audioAvailEnd = Infinity;
+    if (audioTrack) {
+      const audioEdit = edits.trackBounds?.[audioTrack.id];
+      const rawAudioStart = await checked(() => audioTrack.getFirstTimestamp());
+      const rawAudioEnd = await checked(() => audioTrack.computeDuration());
+      audioAvailStart = Math.max(rawAudioStart, audioEdit?.start ?? -Infinity);
+      audioAvailEnd = Math.min(rawAudioEnd, audioEdit?.end ?? Infinity);
+      if (!Number.isFinite(audioAvailStart) || !Number.isFinite(audioAvailEnd) || audioAvailEnd < audioAvailStart) {
+        throw new Error('無法確認原音訊軌有效時間區間，原長片保留。');
+      }
+      if (Math.max(audioAvailStart, startSec) >= Math.min(audioAvailEnd, endSec)) {
+        throw new Error('裁切範圍未涵蓋原音訊軌有效區間，已停止裁切並保留原長片。');
+      }
+    }
+
+    // 手機錄影的音軌偶爾比最後視訊格長 80–200ms；允許尾端延伸至最長有效軌，但起點必須落在視訊軌內。
+    const maxEndSec = audioTrack ? Math.max(availEnd, audioAvailEnd) : availEnd;
+    if (!Number.isFinite(availStart) || !Number.isFinite(availEnd) || startSec < availStart - 0.05 || startSec >= availEnd || endSec > maxEndSec + 0.05) {
+      throw new Error('裁切範圍超出原片可確認的視訊區間，原長片保留。');
+    }
+    progress({ stage: 'input', fraction: 0 });
 
     /** @type {Uint8Array<ArrayBuffer>[]} */
     const parts = [];
@@ -181,11 +206,12 @@ export async function trimClipCore(request, signal, progress, deps) {
           diagnostics.strategy === 'remux-preferred'
             ? { mode: 'preferred', boundaryPolicy: 'expand', boundaryTolerance: CLIP_COPY_BOUNDARY_TOLERANCE_SEC }
             : false,
-        // 剝除原始容器 metadata 標籤，避免位置、裝置或原檔名等私人資訊跟著精華副本流出。
-        tags: {},
+        // 剝除原始容器 metadata 標籤並將 creationTime 設為 null，避免位置、裝置、原檔名或裁切當下時間戳流出。
+        tags: { creationTime: null },
         showWarnings: false,
       }),
     );
+    progress({ stage: 'input', fraction: 0 });
 
     if (!conversion.isValid) {
       throw new Error('此瀏覽器目前無法裁切這個影片編碼，原長片保留。');

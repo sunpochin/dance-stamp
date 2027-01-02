@@ -403,7 +403,7 @@ function updateControls() {
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = !!active;
   if (storageUnconfirmed()) {
     // 停止接受可能改寫或換掉當次影片的操作；原生下載連結及救援備份在 fieldset 外，仍可使用。
-    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
+    for (const id of /** @type {const} */ (['controls', 'clip-trim-controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
     for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = el.id !== 'backup' || !!active;
     showStorageRecovery();
   }
@@ -643,6 +643,7 @@ async function operation(task) {
   updateOverlayControls();
   $('practice').disabled = true;
   $('ramp-controls').disabled = true;
+  $('clip-trim-controls').disabled = true;
   $('beat-guide').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
@@ -2154,6 +2155,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   if (currentVideoId && !state.data.videos.some(v => v.id === currentVideoId)) {
     clearDeletedPlayer('reference', ['reference', 'reference-download']); $('reference-download').hidden = true;
     currentVideoId = null; pendingLinkId = null; referenceDurationMs = 0; currentReferenceFile = null; $('confirm-link').hidden = true;
+    clearClipTrimResult();
     clearMarkerEditor(); $('video-title').value = '';
     recallState = resetRecallLoop(recallState); renderRecallMask();
   }
@@ -2453,7 +2455,7 @@ async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
   releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
-  $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
+  $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor(); clearClipTrimResult();
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
   referenceDurationMs = 0; currentReferenceFile = null;
@@ -4546,12 +4548,13 @@ function syncClipTrimState() {
     hasSourceFile: !!currentReferenceFile,
   });
   const canEdit = guard.ok;
-  $('clip-trim-controls').disabled = !canEdit && !trimmedClipRunning;
+  $('clip-trim-controls').disabled = !canEdit;
   for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end', 'clip-trim-from-segment', 'clip-trim-set-start', 'clip-trim-set-end', 'clip-trim-prefer-remux', 'clip-trim-run'])) {
     $(id).disabled = !canEdit;
   }
+  const canCancel = trimmedClipRunning;
   $('clip-trim-cancel').hidden = !trimmedClipRunning;
-  $('clip-trim-cancel').disabled = !trimmedClipRunning;
+  $('clip-trim-cancel').disabled = !canCancel;
   $('clip-trim-use-reference').disabled = !canEdit || !trimmedClipBlob;
 
   if (storageUnconfirmed()) {
@@ -4566,10 +4569,10 @@ function syncClipTrimState() {
   refreshClipTrimPlan();
 }
 
-for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end', 'clip-trim-prefer-remux'])) {
+for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end'])) {
   $(id).addEventListener('input', refreshClipTrimPlan);
-  $(id).addEventListener('change', refreshClipTrimPlan);
 }
+$('clip-trim-prefer-remux').addEventListener('change', refreshClipTrimPlan);
 $('clip-trim-from-segment').addEventListener('click', () => {
   if (!referenceDurationMs || demoActive || active) return;
   $('clip-trim-start').value = $('start').value || '0';
@@ -4661,7 +4664,8 @@ $('clip-trim-run').addEventListener('click', () => operation(async signal => {
   } finally {
     trimmedClipRunning = false;
     $('clip-trim-progress').hidden = true;
-    syncClipTrimState();
+    $('clip-trim-cancel').hidden = true;
+    $('clip-trim-cancel').disabled = true;
   }
 }));
 $('clip-trim-use-reference').addEventListener('click', () => operation(async signal => {
@@ -4701,6 +4705,7 @@ $('clip-trim-use-reference').addEventListener('click', () => operation(async sig
   $('rate').value = '1';
   resetComparisonScrub();
   selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; clearAutoSyncUndo(true);
+  if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔仍保留，新片請重新對齊及匯出。';
   self.pause(); self.removeAttribute('src'); self.load();
   const previousSelf = urls.get('self'); if (previousSelf) URL.revokeObjectURL(previousSelf); urls.delete('self');
   currentVideoId = videoId;

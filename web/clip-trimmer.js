@@ -5,9 +5,29 @@ import { FRAGMENTED_TARGET_THRESHOLD_MS, chooseExportTargetMode } from './pts-pl
 export const MIN_CLIP_DURATION_MS = 500;
 export const MAX_CLIP_DURATION_MS = MAX_COMPARISON_MS;
 export const CLIP_FRAGMENTED_THRESHOLD_MS = FRAGMENTED_TARGET_THRESHOLD_MS;
-export const CLIP_WATCHDOG_TIMEOUT_MS = 15_000;
+// 內部記憶體安全門檻（約等於 1280×720 4 Mbps × 60 秒）；不作為對使用者顯示的預估檔大小。
+export const CLIP_BUFFER_MAX_ESTIMATED_BYTES = 30 * 1024 * 1024;
+export const CLIP_WATCHDOG_TIMEOUT_MS = 30_000;
 export const CLIP_DEFAULT_OUTPUT_BASENAME = 'dance-clip';
 export const CLIP_COPY_BOUNDARY_TOLERANCE_SEC = 0.5;
+
+/**
+ * 依片段長度與來源平均位元率挑選輸出緩衝策略，避免短秒數 4K 高碼率直接重封裝時撐爆連續 ArrayBuffer。
+ * 僅供內部記憶體分流判斷，絕不當成壓縮後檔案大小對使用者預估。
+ * @param {{ durationMs: number, sourceDurationMs: number, sourceBytes?: number | null }} input
+ * @returns {ClipTargetMode}
+ */
+export function chooseClipTargetMode({ durationMs, sourceDurationMs, sourceBytes = null }) {
+  if (chooseExportTargetMode(durationMs) === 'fragmented') return 'fragmented';
+  if (typeof sourceBytes !== 'number' || !Number.isSafeInteger(sourceBytes) || sourceBytes <= 0) {
+    return 'fragmented';
+  }
+  if (!Number.isSafeInteger(sourceDurationMs) || sourceDurationMs <= 0) {
+    return 'fragmented';
+  }
+  const estimatedCopiedBytes = (sourceBytes * durationMs) / sourceDurationMs;
+  return estimatedCopiedBytes > CLIP_BUFFER_MAX_ESTIMATED_BYTES ? 'fragmented' : 'buffer';
+}
 
 /**
  * @typedef {'remux-preferred' | 'transcode-pts'} ClipStrategy
@@ -241,8 +261,12 @@ export function planClipTrim(input) {
       ? input.sourceBytes
       : null;
 
-  // 超過 60 秒沿用 pts-plan.js 的分塊串流策略，避免 iOS Safari 連續配置大 ArrayBuffer。
-  const targetMode = chooseExportTargetMode(range.durationMs);
+  // 超過 60 秒或來源等比拷貝量超過 30 MiB（或未知大小）時切換分塊 fMP4，避免 iOS Safari 連續配置大 ArrayBuffer。
+  const targetMode = chooseClipTargetMode({
+    durationMs: range.durationMs,
+    sourceDurationMs: input.sourceDurationMs,
+    sourceBytes,
+  });
   return Object.freeze({
     sourceDurationMs: input.sourceDurationMs,
     startMs: range.startMs,

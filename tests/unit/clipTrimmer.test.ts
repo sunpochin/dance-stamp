@@ -5,9 +5,11 @@ import { resolve } from 'node:path'
 import { webFiles } from '../../scripts/web-assets.ts'
 import { trimClipCore } from '../../web/clip-trimmer-core.js'
 import {
+  CLIP_BUFFER_MAX_ESTIMATED_BYTES,
   CLIP_COPY_BOUNDARY_TOLERANCE_SEC,
   MIN_CLIP_DURATION_MS,
   buildTrimmedFilename,
+  chooseClipTargetMode,
   clampClipRange,
   formatClipBytes,
   guardClipTrim,
@@ -181,6 +183,11 @@ describe('課後快剪規劃、守衛、摘要與匿名檔名', () => {
     expect(shortPlan.uploadAllowed).toBe(false)
     expect(shortPlan.privacy).toEqual({ localOnly: true, stripsOriginalFilename: true, aiScoring: false })
     expect(Object.isFrozen(shortPlan)).toBe(true)
+
+    // 短秒數但高碼率 4K 等比超過 30 MiB 時仍必須切換分塊串流，避免撐爆連續 ArrayBuffer。
+    expect(chooseClipTargetMode({ durationMs: 45_000, sourceDurationMs: 60_000, sourceBytes: 200 * 1024 * 1024 })).toBe('fragmented')
+    expect(chooseClipTargetMode({ durationMs: 10_000, sourceDurationMs: 60_000, sourceBytes: null })).toBe('fragmented')
+    expect(chooseClipTargetMode({ durationMs: 15_000, sourceDurationMs: 60_000, sourceBytes: CLIP_BUFFER_MAX_ESTIMATED_BYTES })).toBe('buffer')
 
     const longPlan = planClipTrim({
       sourceDurationMs: 400_000,
@@ -475,10 +482,12 @@ describe('trimClipCore 執行引擎與資源清理合約', () => {
     onOutputFormat: (options: any) => void,
     onWriteChunk: (bytes: Uint8Array) => void,
     videoRange: [number, number],
+    audioRange: [number, number],
   }> = {}) {
     const events: string[] = []
     let capturedTarget: any = null
     const videoRange = overrides.videoRange ?? [0, 120]
+    const audioRange = overrides.audioRange ?? [0, 120]
 
     class MockBlobSource {
       blob: Blob
@@ -526,7 +535,13 @@ describe('trimClipCore 執行引擎與資源清理合約', () => {
         }
       }
       async getPrimaryAudioTrack() {
-        return overrides.hasAudio === false ? null : { id: 2 }
+        return overrides.hasAudio === false
+          ? null
+          : {
+              id: 2,
+              getFirstTimestamp: async () => audioRange[0],
+              computeDuration: async () => audioRange[1],
+            }
       }
       dispose() {
         events.push('input.dispose')
@@ -609,12 +624,13 @@ describe('trimClipCore 執行引擎與資源清理合約', () => {
       boundaryPolicy: 'expand',
       boundaryTolerance: CLIP_COPY_BOUNDARY_TOLERANCE_SEC,
     })
-    expect(initOptions.tags).toEqual({})
+    expect(initOptions.tags).toEqual({ creationTime: null })
     expect(result.diagnostics.preservedAudio).toBe(true)
     expect(result.diagnostics.memoryPolicy.wholeFileArrayBufferAvoided).toBe(true)
     expect(result.diagnostics.cleanupCallsCompleted).toBe(true)
     expect(mock.events).toContain('input.dispose')
-    expect(progressEvents.length).toBeGreaterThanOrEqual(2)
+    // 前置讀取、auditEdits、軌檢、Conversion.init 與執行皆回報心跳，避免誤觸 watchdog。
+    expect(progressEvents.length).toBeGreaterThanOrEqual(5)
   })
 
   test('超過 60 秒切換 AppendOnlyStreamTarget 分塊 fMP4，避免連續 BufferTarget 配置', async () => {
@@ -643,7 +659,7 @@ describe('trimClipCore 執行引擎與資源清理合約', () => {
     expect(mock.events).toContain('output.cancel')
   })
 
-  test('超出 edit list 邊界與取消執行時完整釋放資源且只呼叫一次 output.cancel()', async () => {
+  test('超出 edit list 邊界、未涵蓋音訊區間與取消執行時完整釋放資源，且容許尾端微幅音軌延伸', async () => {
     const file = new Blob(['edited-video'], { type: 'video/mp4' })
     const editMock = createMockDeps({ editBounds: { 1: { start: 5, end: 20 } } })
     const outPlan = planClipTrim({ sourceDurationMs: 60_000, startMs: 0, endMs: 10_000, sourceBytes: file.size })
@@ -651,6 +667,19 @@ describe('trimClipCore 執行引擎與資源清理合約', () => {
       trimClipCore({ file, plan: outPlan }, new AbortController().signal, () => {}, editMock.deps),
     ).rejects.toThrow('超出原片可確認的視訊區間')
     expect(editMock.events).toContain('input.dispose')
+
+    // 音訊 edit list 未涵蓋裁切區間時必須拒絕，不能靜默產出無聲片。
+    const audioOutMock = createMockDeps({ editBounds: { 2: { start: 30, end: 60 } } })
+    await expect(
+      trimClipCore({ file, plan: outPlan }, new AbortController().signal, () => {}, audioOutMock.deps),
+    ).rejects.toThrow('未涵蓋原音訊軌有效區間')
+    expect(audioOutMock.events).toContain('input.dispose')
+
+    // 手機錄影常見尾端音軌比視訊長 150ms：預設全段裁切不得誤拒。
+    const trailingAudioMock = createMockDeps({ videoRange: [0, 29.85], audioRange: [0, 30] })
+    const trailingPlan = planClipTrim({ sourceDurationMs: 30_000, startMs: 0, endMs: 30_000, sourceBytes: file.size })
+    const trailingResult = await trimClipCore({ file, plan: trailingPlan }, new AbortController().signal, () => {}, trailingAudioMock.deps)
+    expect(trailingResult.diagnostics.preservedAudio).toBe(true)
 
     const controller = new AbortController()
     const abortMock = createMockDeps({
@@ -680,17 +709,34 @@ describe('課後快剪靜態白名單、隱私與 DOM 可見性合約', () => {
     }
   })
 
-  test('clip-trim-panel 置於 #controls 內且未被 [data-deferred] 或 #compare 包住', () => {
+  test('clip-trim-panel 獨立於 #controls／#compare／[data-deferred] 之外，且停止鈕不被 #clip-trim-controls 繼承停用', () => {
     const html = readFileSync(resolve(root, 'web/index.html'), 'utf8')
-    const panelStart = html.indexOf('<details id="clip-trim-panel"')
-    const controlsStart = html.indexOf('<fieldset id="controls"')
+    const mainJs = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+    const controlsEnd = html.indexOf('</fieldset>', html.indexOf('<fieldset id="controls"'))
     const compareStart = html.indexOf('<fieldset id="compare"')
-    const cameraStart = html.indexOf('<details id="camera-tools"')
-    expect(panelStart).toBeGreaterThan(controlsStart)
+    const panelStart = html.indexOf('<details id="clip-trim-panel"')
+    const panelEnd = html.indexOf('</details>', panelStart)
+    const clipFieldsetStart = html.indexOf('<fieldset id="clip-trim-controls"', panelStart)
+    const clipFieldsetEnd = html.indexOf('</fieldset>', clipFieldsetStart)
+    const cancelIndex = html.indexOf('id="clip-trim-cancel"', panelStart)
+    // #controls 內含 .segment-settings 子 fieldset，改找緊接在 #clip-trim-panel 之前的 </fieldset>。
+    const controlsClose = html.lastIndexOf('</fieldset>', panelStart)
+    expect(controlsClose).toBeGreaterThan(controlsEnd)
+    expect(panelStart).toBeGreaterThan(controlsClose)
+    expect(panelEnd).toBeLessThan(compareStart)
     expect(panelStart).toBeLessThan(compareStart)
-    expect(panelStart).toBeLessThan(cameraStart)
-    const panelBlock = html.slice(panelStart, html.indexOf('</details>', panelStart))
+    expect(cancelIndex).toBeGreaterThan(clipFieldsetEnd)
+    expect(cancelIndex).toBeLessThan(panelEnd)
+    const panelBlock = html.slice(panelStart, panelEnd)
     expect(panelBlock).not.toContain('data-deferred')
     expect(panelBlock).not.toContain('name="original"')
+
+    // 確認切換影片筆記、刪除目前影片與載入副本後舊 VS 警示都已接線。
+    const openNotesBlock = mainJs.slice(mainJs.indexOf('async function openVideoNotes('), mainJs.indexOf('$(\'open-library\').addEventListener'))
+    expect(openNotesBlock).toContain('clearClipTrimResult()')
+    const deleteBlock = mainJs.slice(mainJs.indexOf('if (currentVideoId && !state.data.videos.some('), mainJs.indexOf('if ((activeTakeId && !state.data.takes.some('))
+    expect(deleteBlock).toContain('clearClipTrimResult()')
+    const useRefBlock = mainJs.slice(mainJs.indexOf("$('clip-trim-use-reference').addEventListener"), mainJs.lastIndexOf('syncClipTrimState();'))
+    expect(useRefBlock).toContain('這是上一組比較的 VS')
   })
 })
