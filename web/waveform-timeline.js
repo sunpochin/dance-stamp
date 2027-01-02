@@ -1,5 +1,5 @@
 /* 檔案用途：節奏波形與 8 拍刻度視覺時間軸（固定 240–480 bins 正規化、Salsa 1／5 拍重拍區分、鍵盤微調與無音軌刻度降級）。所在層：純繪圖與時間軸互動。主要關聯：audio-sync-dsp.js、beats.js、timeline.js、main.js。 */
-import { salsaBeatMeta } from './beats.js';
+import { beatPosition, salsaBeatMeta } from './beats.js';
 import { comparison } from './timeline.js';
 
 export const MIN_WAVEFORM_BINS = 240;
@@ -70,7 +70,10 @@ export const WAVEFORM_PALETTE = Object.freeze({
  *   ticks: BeatTick[],
  *   rulerTicks: RulerTick[],
  *   durationMs: number,
+ *   startMs: number,
+ *   lowerMs: number,
  *   rate: number,
+ *   beatGrid: import('./types').BeatGrid | null,
  *   accentStyle: SalsaAccentStyle,
  * }} WaveformTimelineModel
  */
@@ -376,12 +379,15 @@ export function buildWaveformTimelineModel(input) {
     && (input.waveformWindow.startMs > windowStartSourceMs + 100 || input.waveformWindow.endMs < windowEndSourceMs - 100)
   );
   const accentStyle = input.accentStyle === 'on2' || input.accentStyle === 'standard' ? input.accentStyle : 'on1';
+  const usableBeatGrid = isUsableBeatGrid(input.beatGrid)
+    ? { bpm: input.beatGrid.bpm, firstBeatMs: input.beatGrid.firstBeatMs, countInBeats: input.beatGrid.countInBeats }
+    : null;
   const ticks = buildBeatTicks({
     durationMs,
     startMs,
     lowerMs,
     rate,
-    beatGrid: input.beatGrid,
+    beatGrid: usableBeatGrid,
     accentStyle,
     maxTicks: input.maxTicks,
   });
@@ -397,7 +403,10 @@ export function buildWaveformTimelineModel(input) {
     ticks,
     rulerTicks,
     durationMs,
+    startMs,
+    lowerMs,
     rate,
+    beatGrid: usableBeatGrid,
     accentStyle,
   };
 }
@@ -476,7 +485,14 @@ export function formatTimelineAriaValueText(model, currentMs) {
     if (model.ticks[i].timeMs <= safeMs + BEAT_MATCH_EPSILON_MS) currentTick = model.ticks[i];
     else break;
   }
-  if (!currentTick) return `${secondsText}，第一拍之前`;
+  if (!currentTick) {
+    // 比較區間可能從歌曲拍與拍之間開始，須回推原片時間以播報實際進行中的拍號，避免誤報「第一拍之前」。
+    const sourceMs = (model.startMs ?? 0) + (model.rate ?? 1) * ((model.lowerMs ?? 0) + safeMs);
+    const inProgress = model.beatGrid ? beatPosition(model.beatGrid, sourceMs) : null;
+    if (!inProgress) return `${secondsText}，第一拍之前`;
+    const meta = salsaBeatMeta(inProgress.beat, model.accentStyle, 8);
+    return `${secondsText}，第 ${inProgress.eight} 組八拍 ${meta.ariaLabel}`;
+  }
   return `${secondsText}，第 ${currentTick.eight} 組八拍 ${currentTick.ariaLabel}`;
 }
 
@@ -536,7 +552,8 @@ export function stepTimelineByKeyboard(model, currentMs, key, modifiers = {}) {
         const nearestPos = ticks.indexOf(nearest);
         const targetPos = clamp(nearestPos + direction * 8, 0, ticks.length - 1);
         const target = ticks[targetPos];
-        if (target && Math.abs(target.timeMs - safeMs) > BEAT_MATCH_EPSILON_MS) {
+        // 僅允許朝要求方向移動，避免播放頭位於首拍前或尾拍後時反而反向跳轉或於端點震盪。
+        if (target && direction * (target.timeMs - safeMs) > BEAT_MATCH_EPSILON_MS) {
           return { nextMs: target.timeMs, snappedTick: target, stopPropagation: true };
         }
       }

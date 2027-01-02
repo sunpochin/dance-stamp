@@ -403,6 +403,17 @@ describe('waveform-timeline 點擊吸附、鍵盤微調與讀屏文字', () => {
     expect(stepTimelineByKeyboard(on2Model, 0, ']')?.nextMs).toBeCloseTo(500, 5);
     expect(stepTimelineByKeyboard(on2Model, 500, ']')?.nextMs).toBeCloseTo(2500, 5);
 
+    // 播放頭在首拍前或尾拍後時，PageUp／PageDown 須停在對應端點，不可反向跳轉震盪。
+    const edgeBeatModel = buildWaveformTimelineModel({
+      durationMs: 4000,
+      beatGrid: { bpm: 120, firstBeatMs: 250, countInBeats: 0 },
+    });
+    expect(stepTimelineByKeyboard(edgeBeatModel, 100, 'PageUp')).toMatchObject({ nextMs: 0, snappedTick: null });
+    expect(stepTimelineByKeyboard(edgeBeatModel, 3900, 'PageDown')).toMatchObject({ nextMs: 4000, snappedTick: null });
+    expect(stepTimelineByKeyboard(edgeBeatModel, 4000, 'PageDown')).toMatchObject({ nextMs: 4000, snappedTick: null });
+    expect(stepTimelineByKeyboard(edgeBeatModel, 3700, 'PageDown')?.nextMs).toBeCloseTo(3750, 5);
+    expect(stepTimelineByKeyboard(edgeBeatModel, 300, 'PageUp')?.nextMs).toBeCloseTo(250, 5);
+
     // 無 BeatGrid 時左右鍵微調 ±0.1 秒，[／] 不攔截。
     expect(stepTimelineByKeyboard(secondsModel, 1000, 'ArrowRight')?.nextMs).toBeCloseTo(1100, 5);
     expect(stepTimelineByKeyboard(secondsModel, 1000, 'ArrowLeft')?.nextMs).toBeCloseTo(900, 5);
@@ -417,6 +428,23 @@ describe('waveform-timeline 點擊吸附、鍵盤微調與讀屏文字', () => {
       beatGrid: { bpm: 120, firstBeatMs: 1000, countInBeats: 0 },
     });
     expect(formatTimelineAriaValueText(offsetModel, 500)).toBe('0.500 秒，第一拍之前');
+
+    // 從拍與拍之間開播時，須依原片時間回報已在進行中的拍號，不可誤報「第一拍之前」。
+    const midStartModel = buildWaveformTimelineModel({
+      durationMs: 4000,
+      startMs: 1250,
+      beatGrid: { bpm: 120, firstBeatMs: 0, countInBeats: 0 },
+    });
+    expect(formatTimelineAriaValueText(midStartModel, 0)).toBe('0.000 秒，第 1 組八拍 第 3 拍（踏步拍）');
+    expect(formatTimelineAriaValueText(midStartModel, 250)).toBe('0.250 秒，第 1 組八拍 第 4 拍（休止拍）');
+    const slowedMidStartModel = buildWaveformTimelineModel({
+      durationMs: 4000,
+      startMs: 1250,
+      lowerMs: 250,
+      rate: 0.5,
+      beatGrid: { bpm: 120, firstBeatMs: 0, countInBeats: 0 },
+    });
+    expect(formatTimelineAriaValueText(slowedMidStartModel, 0)).toBe('0.000 秒，第 1 組八拍 第 3 拍（踏步拍）');
   });
 });
 
