@@ -10,7 +10,7 @@ import {
   isPracticeWindowLongEnough,
   alignAudioPcm,
 } from './audio-sync-dsp.js';
-import { DEFAULT_WAVEFORM_BINS, binWaveformEnvelope } from './waveform-timeline.js';
+import { DEFAULT_WAVEFORM_BINS, binWaveformEnvelope, computeWaveformWindowBounds } from './waveform-timeline.js';
 
 let started = false;
 
@@ -22,10 +22,10 @@ let started = false;
 function summarizeRefWaveform(refRes) {
   const binned = binWaveformEnvelope(refRes.pcm, { bins: DEFAULT_WAVEFORM_BINS, valueMode: 'abs' });
   if (!binned.hasWaveform) return null;
-  const startMs = Math.round(refRes.effStartSec * 1000);
-  const endMs = Math.round(refRes.effEndSec * 1000);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
-  return { bins: binned.bins, startMs, endMs };
+  // 以實際解碼長度夾住尾端，避免音軌提前結束時把波形拉長而與拍點刻度漂移。
+  const bounds = computeWaveformWindowBounds(refRes.effStartSec, refRes.effEndSec, refRes.pcm.length, TARGET_SAMPLE_RATE);
+  if (!bounds) return null;
+  return { bins: binned.bins, startMs: bounds.startMs, endMs: bounds.endMs };
 }
 
 /**

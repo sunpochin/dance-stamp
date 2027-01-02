@@ -10,7 +10,7 @@ const KEYBOARD_FALLBACK_STEP_MS = 100;
 const KEYBOARD_FINE_STEP_MS = 10;
 const BEAT_MATCH_EPSILON_MS = 1;
 
-// 深色背景 #0e1519 上各色對比度皆達 WCAG AA（文字 ≥ 4.5:1、UI 刻度 ≥ 3:1），且另以高度與虛線區分拍種避免單靠顏色。
+// 深色背景 #0e1519 上所有前景波形、刻度與文字皆達 WCAG AA ≥ 4.5:1（baseline 屬裝飾性中線，對比度 2.28:1）；另以高度與虛線區分拍種避免單靠顏色。
 export const WAVEFORM_PALETTE = Object.freeze({
   background: '#0e1519',
   barPlayed: '#70ba9c',
@@ -62,6 +62,7 @@ export const WAVEFORM_PALETTE = Object.freeze({
  * @typedef {{
  *   mode: 'beats' | 'seconds',
  *   hasWaveform: boolean,
+ *   isPartialWaveform: boolean,
  *   isSilent: boolean,
  *   binCount: number,
  *   bins: Float32Array,
@@ -146,15 +147,34 @@ export function binWaveformEnvelope(envelope, options = {}) {
 }
 
 /**
+ * 計算已抽取單聲道 PCM 對應的老師原片毫秒邊界，避免音軌提前結束時把波形拉長漂移。
+ * @param {number} effStartSec
+ * @param {number} effEndSec
+ * @param {number} pcmLength
+ * @param {number} sampleRate
+ * @returns {{ startMs: number, endMs: number } | null}
+ */
+export function computeWaveformWindowBounds(effStartSec, effEndSec, pcmLength, sampleRate) {
+  if (!Number.isFinite(effStartSec) || !Number.isFinite(effEndSec) || !Number.isFinite(sampleRate) || sampleRate <= 0) return null;
+  if (!Number.isFinite(pcmLength) || pcmLength <= 0) return null;
+  const startMs = Math.round(effStartSec * 1000);
+  const decodedEndMs = Math.round(effStartSec * 1000 + (pcmLength / sampleRate) * 1000);
+  const endMs = Math.min(Math.round(effEndSec * 1000), decodedEndMs);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+  return { startMs, endMs };
+}
+
+/**
  * 依目前比較區間對應的老師原片毫秒範圍，從已抽取的輕量波形視窗切片重取樣。
- * 當微調 offsetMs 改變重疊開頭或尾端時，波形仍會精準鎖定原片音訊與拍點刻度。
+ * 預設保留既有正規化振幅比例，避免切片落在安靜區時將背景雜訊放大為滿格假鼓點。
  * @param {WaveformWindow | null | undefined} waveform
  * @param {number} windowStartMs
  * @param {number} windowEndMs
  * @param {number} [bins]
+ * @param {{ renormalize?: boolean }} [options]
  * @returns {BinnedWaveform}
  */
-export function sliceWaveformBinsToWindow(waveform, windowStartMs, windowEndMs, bins = DEFAULT_WAVEFORM_BINS) {
+export function sliceWaveformBinsToWindow(waveform, windowStartMs, windowEndMs, bins = DEFAULT_WAVEFORM_BINS, options = {}) {
   const binCount = clampWaveformBins(bins);
   const out = new Float32Array(binCount);
   if (!waveform || !(waveform.bins instanceof Float32Array) || waveform.bins.length === 0) {
@@ -183,15 +203,18 @@ export function sliceWaveformBinsToWindow(waveform, windowStartMs, windowEndMs, 
       const value = waveform.bins[j];
       if (Number.isFinite(value) && value > peak) peak = value;
     }
-    out[i] = peak;
-    if (peak > maxPeak) maxPeak = peak;
+    const clampedPeak = clamp(peak, 0, 1);
+    out[i] = clampedPeak;
+    if (clampedPeak > maxPeak) maxPeak = clampedPeak;
   }
 
   if (!(maxPeak > 0) || !Number.isFinite(maxPeak)) {
     out.fill(0);
     return { bins: out, binCount, peak: 0, hasWaveform: false, isSilent: true, sourceLength: srcLen };
   }
-  for (let i = 0; i < binCount; i++) out[i] = clamp(out[i] / maxPeak, 0, 1);
+  if (options.renormalize === true) {
+    for (let i = 0; i < binCount; i++) out[i] = clamp(out[i] / maxPeak, 0, 1);
+  }
   return { bins: out, binCount, peak: maxPeak, hasWaveform: true, isSilent: false, sourceLength: srcLen };
 }
 
@@ -346,6 +369,12 @@ export function buildWaveformTimelineModel(input) {
     ? sliceWaveformBinsToWindow(input.waveformWindow, windowStartSourceMs, windowEndSourceMs, binCount)
     : binWaveformEnvelope(input.envelope, { bins: binCount, valueMode: input.valueMode });
 
+  const isPartialWaveform = !!(
+    input.waveformWindow
+    && durationMs > 0
+    && binned.hasWaveform
+    && (input.waveformWindow.startMs > windowStartSourceMs + 100 || input.waveformWindow.endMs < windowEndSourceMs - 100)
+  );
   const accentStyle = input.accentStyle === 'on2' || input.accentStyle === 'standard' ? input.accentStyle : 'on1';
   const ticks = buildBeatTicks({
     durationMs,
@@ -360,6 +389,7 @@ export function buildWaveformTimelineModel(input) {
   return {
     mode: ticks.length > 0 ? 'beats' : 'seconds',
     hasWaveform: durationMs > 0 && binned.hasWaveform,
+    isPartialWaveform,
     isSilent: binned.isSilent,
     binCount: binned.binCount,
     bins: binned.bins,
@@ -615,7 +645,8 @@ export function renderWaveformTimeline(canvas, model, options = {}) {
     /** @type {{ left: number, right: number }[]} */
     const placedLabels = [];
     const canPlace = (/** @type {number} */ x, /** @type {string} */ text, /** @type {'left' | 'center' | 'right'} */ align) => {
-      const w = Math.max(text.length * 7, 10) + 4;
+      const measured = typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 7;
+      const w = Math.max(measured, 10) + 4;
       const left = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
       const right = left + w;
       if (left < 0 || right > cssWidth) return false;
@@ -626,22 +657,42 @@ export function renderWaveformTimeline(canvas, model, options = {}) {
       return true;
     };
 
-    // 先繪製所有拍點垂直刻度線：第 1 拍最長粗線、第 5 拍次高金色、4/8 休止拍虛線。
+    const isOn2 = model.accentStyle === 'on2';
+    // 先繪製所有拍點垂直刻度線：On1 強調第 1／5 拍，On2 強調第 2／6 拍，4／8 休止拍統一虛線。
     for (let i = 0; i < model.ticks.length; i++) {
       const tick = model.ticks[i];
       const x = tick.ratio * cssWidth;
       ctx.save();
-      if (tick.isBarStart) {
+      if (isOn2 && tick.isBreak) {
+        const isFirstBreak = tick.beat === 2;
+        ctx.strokeStyle = isFirstBreak ? WAVEFORM_PALETTE.beatOne : WAVEFORM_PALETTE.beatFive;
+        ctx.lineWidth = isFirstBreak ? 2 : 1.75;
+        ctx.beginPath();
+        ctx.moveTo(x, isFirstBreak ? plotTop - 2 : plotTop + 2);
+        ctx.lineTo(x, isFirstBreak ? plotBottom : plotTop + plotHeight * 0.8);
+        ctx.stroke();
+        if (isFirstBreak) {
+          ctx.fillStyle = WAVEFORM_PALETTE.beatOne;
+          ctx.fillRect(clamp(x - 3, 0, Math.max(0, cssWidth - 6)), plotTop - 4, 6, 4);
+        }
+      } else if (isOn2 && tick.isBarStart) {
+        ctx.strokeStyle = WAVEFORM_PALETTE.beatRest;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(x, plotTop + 2);
+        ctx.lineTo(x, plotTop + plotHeight * 0.56);
+        ctx.stroke();
+      } else if (!isOn2 && tick.isBarStart) {
         ctx.strokeStyle = WAVEFORM_PALETTE.beatOne;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(x, plotTop - 2);
         ctx.lineTo(x, plotBottom);
         ctx.stroke();
-        // 頂端小方塊標示八拍起點，非彩色辨識也能一眼區分第 1 拍與第 5 拍。
+        // 頂端小方塊標示八拍起點，非彩色辨識也能一眼區分第 1 拍與第 5 拍；邊界內縮避免 x=0 裁半格。
         ctx.fillStyle = WAVEFORM_PALETTE.beatOne;
-        ctx.fillRect(x - 3, plotTop - 4, 6, 4);
-      } else if (tick.isHalfBarAccent) {
+        ctx.fillRect(clamp(x - 3, 0, Math.max(0, cssWidth - 6)), plotTop - 4, 6, 4);
+      } else if (!isOn2 && tick.isHalfBarAccent) {
         ctx.strokeStyle = WAVEFORM_PALETTE.beatFive;
         ctx.lineWidth = 1.75;
         ctx.beginPath();
@@ -674,26 +725,34 @@ export function renderWaveformTimeline(canvas, model, options = {}) {
       ctx.restore();
     }
 
-    const tiers = [
-      (/** @type {BeatTick} */ tick) => tick.isBarStart,
-      (/** @type {BeatTick} */ tick) => tick.isHalfBarAccent,
-      (/** @type {BeatTick} */ tick) => !tick.isBarStart && !tick.isHalfBarAccent,
-    ];
+    const tiers = isOn2
+      ? [
+        (/** @type {BeatTick} */ tick) => tick.isBreak && tick.beat === 2,
+        (/** @type {BeatTick} */ tick) => tick.isBreak && tick.beat === 6,
+        (/** @type {BeatTick} */ tick) => !tick.isBreak,
+      ]
+      : [
+        (/** @type {BeatTick} */ tick) => tick.isBarStart,
+        (/** @type {BeatTick} */ tick) => tick.isHalfBarAccent,
+        (/** @type {BeatTick} */ tick) => !tick.isBarStart && !tick.isHalfBarAccent,
+      ];
     for (let t = 0; t < tiers.length; t++) {
       const matcher = tiers[t];
       for (let i = 0; i < model.ticks.length; i++) {
         const tick = model.ticks[i];
         if (!matcher(tick)) continue;
         const x = tick.ratio * cssWidth;
-        const text = tick.isBarStart ? `8×${tick.eight}·1` : tick.label;
+        const primaryPhraseMark = isOn2 ? (tick.isBreak && tick.beat === 2) : tick.isBarStart;
+        const secondaryBreakMark = isOn2 ? (tick.isBreak && tick.beat === 6) : tick.isHalfBarAccent;
+        const text = primaryPhraseMark ? `8×${tick.eight}·${tick.beat}` : tick.label;
         const align = x < 24 ? 'left' : x > cssWidth - 24 ? 'right' : 'center';
-        const fallbackText = tick.isBarStart ? '1' : text;
-        const label = canPlace(x, text, align) ? text : (tick.isBarStart && canPlace(x, fallbackText, align) ? fallbackText : null);
+        const fallbackText = primaryPhraseMark ? String(tick.beat) : text;
+        const label = canPlace(x, text, align) ? text : (primaryPhraseMark && canPlace(x, fallbackText, align) ? fallbackText : null);
         if (!label) continue;
         ctx.textAlign = align;
-        ctx.fillStyle = tick.isBarStart
+        ctx.fillStyle = primaryPhraseMark
           ? WAVEFORM_PALETTE.labelPrimary
-          : tick.isHalfBarAccent
+          : secondaryBreakMark
             ? WAVEFORM_PALETTE.labelAccentFive
             : WAVEFORM_PALETTE.labelSecondary;
         ctx.fillText(label, x, 4);
@@ -745,7 +804,7 @@ export function renderWaveformTimeline(canvas, model, options = {}) {
  * @param {{
  *   canvas: Pick<HTMLCanvasElement, 'width' | 'height' | 'clientWidth' | 'clientHeight' | 'tabIndex' | 'getContext' | 'getBoundingClientRect' | 'setAttribute' | 'getAttribute' | 'addEventListener' | 'removeEventListener' | 'setPointerCapture' | 'releasePointerCapture' | 'focus'>,
  *   statusEl: { textContent: string | null },
- *   onSeek: (nextMs: number, options: { commit: boolean, snappedTick: BeatTick | null }) => void,
+ *   onSeek: (nextMs: number, options: { commit: boolean, snappedTick: BeatTick | null }) => boolean | void,
  *   accentStyle?: SalsaAccentStyle,
  * }} options
  */
@@ -764,6 +823,7 @@ export function createWaveformTimelineUI(options) {
   let dragging = false;
   /** @type {number | null} */
   let activePointerId = null;
+  let dragStartMs = 0;
   let lastDrawWidth = -1;
   let lastPlayheadPx = -1;
   /** @type {string} */
@@ -788,6 +848,10 @@ export function createWaveformTimelineUI(options) {
     let text;
     if (model.durationMs <= 0) {
       text = '載入老師與練習影片後顯示刻度尺；執行音軌自動對齊後會補上本機波形。';
+    } else if (model.hasWaveform && model.isPartialWaveform && model.mode === 'beats') {
+      text = '已顯示部分區間本機波形（最長 60 秒練習視窗）與八拍刻度（尾段留白非靜音）；方向鍵跳拍、Shift+方向鍵微調 0.01 秒、[／] 跳主重拍。';
+    } else if (model.hasWaveform && model.isPartialWaveform) {
+      text = '已顯示部分區間本機波形（最長 60 秒練習視窗）與秒數尺（尾段留白非靜音）；方向鍵微調 0.1 秒、Shift+方向鍵微調 0.01 秒。';
     } else if (model.hasWaveform && model.mode === 'beats') {
       text = '已顯示本機波形與 Salsa 八拍刻度（1／5 拍主重拍）；拖曳或按方向鍵跳拍、Shift+方向鍵微調 0.01 秒、[／] 跳主重拍。';
     } else if (model.hasWaveform) {
@@ -818,7 +882,7 @@ export function createWaveformTimelineUI(options) {
       waveformWindow = null;
     }
     if (model.bins.length > 0) model.bins.fill(0);
-    model = { ...model, hasWaveform: false, isSilent: true };
+    model = { ...model, hasWaveform: false, isPartialWaveform: false, isSilent: true, peak: 0 };
   };
 
   /** @param {PointerEvent} event */
@@ -835,17 +899,31 @@ export function createWaveformTimelineUI(options) {
     // 按住 Alt 點擊或放開時吸附到最近拍點，一般拖曳則保持連續精細定位。
     const snapped = event.altKey && model.mode === 'beats' ? findNearestBeatTick(model, rawMs) : null;
     const nextMs = snapped ? snapped.timeMs : rawMs;
+    // 先問宿主是否接受定位，避免儲存未確認或操作鎖拒收時出現畫布與影片不同步。
+    if (onSeek(nextMs, { commit, snappedTick: snapped }) === false) return;
     currentMs = nextMs;
     syncAria();
     draw(false);
-    onSeek(nextMs, { commit, snappedTick: snapped });
+  };
+
+  const cancelActiveDrag = () => {
+    const prevMs = currentMs;
+    dragging = false;
+    activePointerId = null;
+    if (Math.abs(dragStartMs - prevMs) >= 0.5) {
+      currentMs = dragStartMs;
+      onSeek(dragStartMs, { commit: false, snappedTick: null });
+      syncAria();
+      draw(false);
+    }
   };
 
   /** @param {PointerEvent} event */
   const onPointerDown = event => {
-    if (disabled || model.durationMs <= 0 || event.button !== 0) return;
+    if (disabled || model.durationMs <= 0 || event.button !== 0 || event.isPrimary === false || dragging) return;
     dragging = true;
     activePointerId = event.pointerId;
+    dragStartMs = currentMs;
     try { canvas.setPointerCapture(event.pointerId); } catch { /* 測試或合成事件可能不支援 capture。 */ }
     canvas.focus({ preventScroll: true });
     handlePointerSeek(event, false);
@@ -860,6 +938,7 @@ export function createWaveformTimelineUI(options) {
   /** @param {PointerEvent} event */
   const onPointerUp = event => {
     if (!dragging || event.pointerId !== activePointerId) return;
+    // 必須在 releasePointerCapture 之前解除 dragging，避免同步觸發的 lostpointercapture 誤還原已提交拖曳。
     dragging = false;
     activePointerId = null;
     try { canvas.releasePointerCapture(event.pointerId); } catch { /* 忽略已釋放狀態。 */ }
@@ -868,22 +947,36 @@ export function createWaveformTimelineUI(options) {
 
   /** @param {PointerEvent} event */
   const onPointerCancel = event => {
-    if (event.pointerId !== activePointerId) return;
-    dragging = false;
-    activePointerId = null;
+    if (!dragging || event.pointerId !== activePointerId) return;
+    cancelActiveDrag();
+  };
+
+  /** @param {PointerEvent} event */
+  const onLostPointerCapture = event => {
+    if (!dragging || event.pointerId !== activePointerId) return;
+    cancelActiveDrag();
   };
 
   /** @param {KeyboardEvent} event */
   const onKeyDown = event => {
-    if (disabled || model.durationMs <= 0) return;
+    if (
+      disabled
+      || model.durationMs <= 0
+      || event.defaultPrevented
+      || event.isComposing
+      || event.keyCode === 229
+      || event.ctrlKey
+      || event.metaKey
+      || event.altKey
+    ) return;
     const step = stepTimelineByKeyboard(model, currentMs, event.key, { shiftKey: event.shiftKey });
     if (!step) return;
     event.preventDefault();
     if (step.stopPropagation) event.stopPropagation();
+    if (onSeek(step.nextMs, { commit: true, snappedTick: step.snappedTick }) === false) return;
     currentMs = step.nextMs;
     syncAria();
     draw(false);
-    onSeek(step.nextMs, { commit: true, snappedTick: step.snappedTick });
   };
 
   const onResize = () => draw(true);
@@ -898,6 +991,7 @@ export function createWaveformTimelineUI(options) {
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerCancel);
+  canvas.addEventListener('lostpointercapture', onLostPointerCapture);
   canvas.addEventListener('keydown', onKeyDown);
 
   syncAria();
@@ -988,7 +1082,10 @@ export function createWaveformTimelineUI(options) {
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerCancel);
+      canvas.removeEventListener('lostpointercapture', onLostPointerCapture);
       canvas.removeEventListener('keydown', onKeyDown);
+      canvas.setAttribute('aria-disabled', 'true');
+      canvas.tabIndex = -1;
       clearWaveformBuffer();
       const ctx = canvas.getContext?.('2d');
       if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);

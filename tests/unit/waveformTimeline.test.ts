@@ -15,6 +15,7 @@ import {
   buildSecondsRulerTicks,
   buildWaveformTimelineModel,
   clampWaveformBins,
+  computeWaveformWindowBounds,
   createWaveformTimelineUI,
   findNearestBeatTick,
   formatTimelineAriaValueText,
@@ -240,9 +241,26 @@ describe('waveform-timeline 分桶正規化與安全防護', () => {
     // 10000ms 之後超出已抽取範圍，應補零。
     expect(sliced.bins[220]).toBe(0);
 
+    // 預設保留既有正規化比例，避免安靜區底噪在切片後被放大成滿格假鼓點。
+    const quietBins = new Float32Array(240);
+    quietBins[10] = 1.0;
+    quietBins[180] = 0.01;
+    const preserved = sliceWaveformBinsToWindow({ bins: quietBins, startMs: 0, endMs: 10_000 }, 5_000, 10_000, 240);
+    expect(preserved.hasWaveform).toBe(true);
+    expect(preserved.bins[120]).toBeCloseTo(0.01, 5);
+    const renormalized = sliceWaveformBinsToWindow({ bins: quietBins, startMs: 0, endMs: 10_000 }, 5_000, 10_000, 240, { renormalize: true });
+    expect(renormalized.bins[120]).toBeCloseTo(1.0, 5);
+
     const disjoint = sliceWaveformBinsToWindow(windowData, 15_000, 20_000, 240);
     expect(disjoint.hasWaveform).toBe(false);
     expect(disjoint.isSilent).toBe(true);
+  });
+
+  test('computeWaveformWindowBounds 依實際解碼樣本夾住尾端，防止短音軌波形拉長漂移', () => {
+    expect(computeWaveformWindowBounds(1, 11, 40_000, 8000)).toEqual({ startMs: 1000, endMs: 6000 });
+    expect(computeWaveformWindowBounds(1, 5, 80_000, 8000)).toEqual({ startMs: 1000, endMs: 5000 });
+    expect(computeWaveformWindowBounds(1, 5, 0, 8000)).toBeNull();
+    expect(computeWaveformWindowBounds(5, 5, 8000, 8000)).toBeNull();
   });
 });
 
@@ -323,12 +341,24 @@ describe('waveform-timeline 變速刻度對齊與無 BeatGrid 回退', () => {
     expect(buildSecondsRulerTicks(0)).toEqual([]);
   });
 
-  test('超高速 300 BPM 5 分鐘長片刻度數受 MAX_BEAT_TICKS 上限保護', () => {
+  test('超高速 300 BPM 長片刻度數真正觸發 MAX_BEAT_TICKS 上限保護', () => {
     const ticks = buildBeatTicks({
-      durationMs: 300_000,
+      durationMs: 500_000,
       beatGrid: { bpm: 300, firstBeatMs: 0, countInBeats: 0 },
     });
-    expect(ticks.length).toBeLessThanOrEqual(MAX_BEAT_TICKS);
+    expect(ticks.length).toBe(MAX_BEAT_TICKS);
+  });
+
+  test('比較區間超過已抽取 60 秒音訊視窗時標記 isPartialWaveform', () => {
+    const bins = new Float32Array(240);
+    bins[100] = 0.8;
+    const partial = buildWaveformTimelineModel({
+      durationMs: 120_000,
+      waveformWindow: { bins, startMs: 0, endMs: 60_000 },
+      beatGrid: null,
+    });
+    expect(partial.hasWaveform).toBe(true);
+    expect(partial.isPartialWaveform).toBe(true);
   });
 });
 
@@ -430,16 +460,35 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
     expect(fallback.records.some(r => r.op === 'fillRect' && (r.fillStyle === WAVEFORM_PALETTE.barPlayed || r.fillStyle === WAVEFORM_PALETTE.barUnplayed))).toBe(false);
     expect(fallback.records.some(r => r.op === 'fillText' && r.args[0] === '0 秒')).toBe(true);
     expect(renderWaveformTimeline(fallback.canvas, pureRuler, { cssWidth: 0, cssHeight: 88 })).toBe(false);
+
+    // On2 模式須強調第 2／6 拍而非第 1／5 拍，且 x=0 方塊不可向左裁切。
+    const on2Canvas = createMockCanvas(640, 88);
+    const on2Model = buildWaveformTimelineModel({
+      envelope: wave,
+      durationMs: 4000,
+      beatGrid: { bpm: 120, firstBeatMs: 0, countInBeats: 0 },
+      accentStyle: 'on2',
+    });
+    expect(renderWaveformTimeline(on2Canvas.canvas, on2Model, { currentMs: 0, cssWidth: 640, cssHeight: 88 })).toBe(true);
+    expect(on2Canvas.records.some(r => r.op === 'fillText' && r.args[0] === '8×1·2' && r.fillStyle === WAVEFORM_PALETTE.labelPrimary)).toBe(true);
+    expect(on2Canvas.records.some(r => r.op === 'fillText' && r.args[0] === '6' && r.fillStyle === WAVEFORM_PALETTE.labelAccentFive)).toBe(true);
+    const caps = on2Canvas.records.filter(r => r.op === 'fillRect' && r.fillStyle === WAVEFORM_PALETTE.beatOne);
+    expect(caps.every(r => Number(r.args[0]) >= 0)).toBe(true);
   });
 
-  test('createWaveformTimelineUI 支援 setWaveform、鍵盤跳拍與 dispose 清空緩衝及事件', () => {
+  test('createWaveformTimelineUI 支援 setWaveform、鍵盤保護、指標取消還原與 dispose 清理', () => {
     const { canvas, attrs, listeners } = createMockCanvas(600, 88);
     const statusEl = { textContent: '' };
     const seeks: Array<{ ms: number; commit: boolean }> = [];
+    let rejectSeek = false;
     const ui = createWaveformTimelineUI({
       canvas,
       statusEl,
-      onSeek: (nextMs, info) => seeks.push({ ms: nextMs, commit: info.commit }),
+      onSeek: (nextMs, info) => {
+        if (rejectSeek) return false;
+        seeks.push({ ms: nextMs, commit: info.commit });
+        return true;
+      },
     });
     const recipe = {
       startMs: 0,
@@ -461,14 +510,53 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
     expect(ui.getModel().hasWaveform).toBe(true);
     expect(statusEl.textContent).toContain('已顯示本機波形');
 
+    // 畸形視窗（endMs <= startMs）須安全清除並回退純刻度尺。
+    ui.setWaveform({ bins, startMs: 4000, endMs: 1000 });
+    expect(ui.getModel().hasWaveform).toBe(false);
+    expect(ui.getModel().peak).toBe(0);
+    ui.setWaveform({ bins, startMs: 0, endMs: 4000 });
+    expect(ui.getModel().hasWaveform).toBe(true);
+
+    // 鍵盤須略過修飾鍵與 IME 組字，避免攔截瀏覽器快捷鍵。
+    canvas.emit('keydown', { key: 'ArrowRight', shiftKey: false, ctrlKey: true, preventDefault() {}, stopPropagation() {} });
+    canvas.emit('keydown', { key: 'ArrowLeft', shiftKey: false, metaKey: true, preventDefault() {}, stopPropagation() {} });
+    canvas.emit('keydown', { key: 'ArrowLeft', shiftKey: false, altKey: true, preventDefault() {}, stopPropagation() {} });
+    canvas.emit('keydown', { key: ']', shiftKey: false, isComposing: true, preventDefault() {}, stopPropagation() {} });
+    canvas.emit('keydown', { key: ']', shiftKey: false, keyCode: 229, preventDefault() {}, stopPropagation() {} });
+    canvas.emit('keydown', { key: ']', shiftKey: false, defaultPrevented: true, preventDefault() {}, stopPropagation() {} });
+    expect(seeks).toEqual([]);
+
     canvas.emit('keydown', { key: ']', shiftKey: false, preventDefault() {}, stopPropagation() {} });
     expect(seeks).toEqual([{ ms: 2000, commit: true }]);
+
+    // 宿主拒收 onSeek 時不得提前改寫 aria-valuenow。
+    rejectSeek = true;
+    canvas.emit('keydown', { key: ']', shiftKey: false, preventDefault() {}, stopPropagation() {} });
+    expect(attrs.get('aria-valuenow')).toBe('2.000');
+    rejectSeek = false;
+
+    // 指標拖曳途中遭 cancel 必須還原拖曳前位置；次要手指（isPrimary=false）不得劫持。
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 1, clientX: 450, altKey: false });
+    canvas.emit('pointerdown', { button: 0, isPrimary: false, pointerId: 2, clientX: 100, altKey: false });
+    expect(attrs.get('aria-valuenow')).toBe('3.000');
+    canvas.emit('pointercancel', { pointerId: 1 });
+    expect(attrs.get('aria-valuenow')).toBe('2.000');
+
+    // Alt 點擊吸附最近拍點，pointerup 後同步觸發 lostpointercapture 不得誤還原。
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 3, clientX: 160, altKey: true });
+    canvas.emit('pointerup', { pointerId: 3, clientX: 160, altKey: true });
+    canvas.emit('lostpointercapture', { pointerId: 3 });
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
 
     const internalBins = ui.getModel().bins;
     ui.dispose();
     expect(internalBins.every(v => v === 0)).toBe(true);
     expect(ui.getModel().hasWaveform).toBe(false);
+    expect(ui.getModel().peak).toBe(0);
+    expect(attrs.get('aria-disabled')).toBe('true');
+    expect(canvas.tabIndex).toBe(-1);
     expect(listeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(listeners.get('lostpointercapture')?.size ?? 0).toBe(0);
   });
 
   test('prefersReducedMotion 在有無 matchMedia 環境下皆安全回傳', () => {

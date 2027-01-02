@@ -100,20 +100,30 @@ const waveformTimeline = createWaveformTimelineUI({
   canvas: $('waveform-timeline-canvas'),
   statusEl: $('waveform-timeline-status'),
   onSeek: (nextMs, { commit, snappedTick }) => {
-    if (disabledByOperation()) return;
+    if (disabledByOperation()) return false;
+    const previousMs = comparisonElapsedMs;
+    const previousScrubValue = $('scrub').value;
     comparisonElapsedMs = nextMs;
     $('scrub').value = String(nextMs / 1000);
     syncFrameReadout(nextMs);
-    if (!commit) return;
+    if (!commit) return true;
     operation(async signal => {
       comparisonElapsedMs = nextMs;
       $('scrub').value = String(nextMs / 1000);
       syncFrameReadout(nextMs);
-      await align(recipe(), nextMs, signal);
+      try {
+        await align(recipe(), nextMs, signal);
+      } catch (error) {
+        comparisonElapsedMs = previousMs;
+        $('scrub').value = previousScrubValue;
+        syncFrameReadout(previousMs);
+        throw error;
+      }
       status(snappedTick
         ? `已跳轉至 ${formatTimecode(nextMs)}（第 ${snappedTick.eight} 組八拍 ${snappedTick.ariaLabel}）。`
         : `已定位至 ${formatTimecode(nextMs)}。`);
     });
+    return true;
   },
 });
 function disabledByOperation() {
@@ -2204,7 +2214,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   }
   if ((activeTakeId && !state.data.takes.some(t => t.id === activeTakeId)) || (pendingTakeId && !state.data.takes.some(t => t.id === pendingTakeId))) {
     clearDeletedPlayer('self', ['self', 'take-download']); $('take-download').hidden = true;
-    activeTakeId = null; pendingTakeId = null; takeBlob = null; selfDurationMs = 0; $('confirm-take').hidden = true; resetComparisonScrub();
+    activeTakeId = null; pendingTakeId = null; takeBlob = null; selfDurationMs = 0; $('confirm-take').hidden = true; resetComparisonScrub(); clearAutoSyncUndo(true);
   }
   if (outputAssetId && !state.data.assets.some(a => a.id === outputAssetId)) {
     clearDeletedPlayer('output', ['output-download']); $('output-download').hidden = true; output.hidden = true;
@@ -2453,7 +2463,7 @@ async function openTakeUnlocked(take, signal) {
       existingMode = true;
       $('start').value = String(take.referenceStartMs / 1000); $('end').value = String(take.referenceEndMs / 1000); $('rate').value = String(take.rate);
       $('offset').value = String(row.offsetMs / 1000); $('reference-mirror').checked = row.referenceMirror; $('self-mirror').checked = row.selfMirror;
-      selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub();
+      selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
       self.removeAttribute('src'); self.load();
       pendingTakeId = take.id;
       status('自拍原片缺少或暫存片段不完整；原有筆記與錄影片段都保留。請用右邊「選擇練習影片」載入另存原片，預覽後確認連結。'); return;
@@ -4001,9 +4011,10 @@ $('auto-sync').addEventListener('click', () => operation(async signal => {
     throw error;
   }
 
-  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 為 0 與對齊起點一致。
+  // 僅透過既有配方與對齊介面預填建議偏移，不改動備份 Schema 或其他資料表；重設 #scrub 與比較時間快取為 0 與對齊起點一致。
   $('offset').value = (res.offsetMs / 1000).toFixed(3);
-  $('scrub').value = '0';
+  if (typeof resetComparisonScrub === 'function') resetComparisonScrub();
+  else $('scrub').value = '0';
   // 音軌自動對齊會改變時間配對並重設進度，同步清除先前的疊影對齊摘要避免顯示過期結果。
   $('overlay-auto-align-status').textContent = '';
   lastAutoSyncUndo = { takeId: activeTakeId, previousOffsetMs, appliedOffsetMs: res.offsetMs };
@@ -4129,6 +4140,7 @@ function renderDemoMarkers() {
       if (marker.endMs !== undefined) {
         $('start').value = String(marker.startMs / 1000);
         $('end').value = String(Math.min(marker.endMs, referenceDurationMs) / 1000);
+        waveformTimeline.clearWaveform();
         resetComparisonScrub();
         await saveCurrentRecipe(recipe(), signal);
         await align(recipe(), 0, signal);
@@ -4369,6 +4381,7 @@ $('demo-loop').addEventListener('click', async () => {
   // 先將片段設為第 1 組八拍，再重用既有的唯一 A–B 循環控制流程。
   $('start').value = '0';
   $('end').value = String(Math.min(3, referenceDurationMs / 1000));
+  waveformTimeline.clearWaveform();
   updateIntersection();
   await toggleLoop();
 });
