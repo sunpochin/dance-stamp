@@ -1,7 +1,7 @@
 <!-- 檔案用途：Dance Stamp 精簡活體系統架構地圖與模組邊界契約（上限 16 KiB）。所在層：專案根目錄開工必讀索引。主要關聯：AGENTS.md、docs/adr/README.md、scripts/project-state.ts、TECHNICAL.md。 -->
 # Dance Stamp 活體架構地圖（Live Architecture Map）
 
-> **白話說（小朋友也懂）**：以前每次 AI 小幫手或新夥伴要改一個小功能，都得先啃完一本 427 KB（十幾萬字）的歷史大日記 `TECHNICAL.md`，而且每個人改完都要搶在同一頁第一行寫心得，結果大家天天撞車衝突。現在我們把「**現在這台練舞工具的骨架長怎樣**」濃縮成這張不到 10 KB 的薄地圖；想知道目前總共有幾個檔案、幾支測試，只要跑一下 `bun run state`（不用 0.1 秒）電腦就會即時算給你。舊日記 `TECHNICAL.md` 原封不動收進唯讀歷史書架，只有想查古早故事時才去翻，平常做新功能再也不會撞車！
+> **白話說（小朋友也懂）**：以前每次 AI 小幫手或新夥伴要改一個小功能，都得先啃完一本 441 KB（十幾萬字）的歷史大日記 `TECHNICAL.md`，而且每個人改完都要搶在同一頁第一行寫心得，結果大家天天撞車衝突。現在我們把「**現在這台練舞工具的骨架長怎樣**」濃縮成這張不到 10 KB 的薄地圖；想知道目前總共有幾個檔案、幾支測試，只要跑一下 `bun run state`（不用 0.1 秒）電腦就會即時算給你。舊日記 `TECHNICAL.md` 原封不動收進唯讀歷史書架，只有想查古早故事時才去翻，平常做新功能再也不會撞車！
 
 ---
 
@@ -28,7 +28,7 @@
 | **L2 背景執行緒與離線快取層** | 獨立 Worker / AudioWorklet / Service Worker；所有長耗時推論、音軌降採樣與離線合成皆可被 `AbortSignal` / `terminate()` 立即中止並釋放影格。 | `web/sw.js`、`web/person-worker.js`、`web/audio-sync-worker.js`、`web/export-pts-worker.js`、`web/export-pts-core.js`、`web/tempo-worklet.js` |
 | **L3 本機儲存與選用雲端邊界** | IndexedDB 版本化短交易、錄影 chunks 組裝恢復、離線完整性核對，以及使用者主動觸發之 Google Drive OAuth 逐檔快照／唯讀分享。 | `web/storage.js`、`web/offline.js`、`web/google-drive.js`、`web/cloud-auth.js`、`web/cloud-snapshot.js`、`web/cloud-sharing.js` |
 | **L4 瀏覽器媒體、渲染與成檔層** | 相機生命週期、有界 MP4/MOV AAC 抽取（防 Safari 漏音）、雙軌預覽監聽、Canvas 合成與單檔／單側匯出 adapter。 | `web/comparison-renderer.js`、`web/recorder.js`、`web/local-audio.js`、`web/audio-monitor.js`、`web/audio-sync.js`、`web/export-pts.js`、`web/follow-export.js`、`web/demo-synth.js` |
-| **L5 畫面控制器、瀏覽器轉接與靜態入口層** | 原生 HTML/CSS、DOM／剪貼簿／`document.modelContext` 瀏覽器轉接與事件接線；透過 `operation()` 單一排隊狀態機協調非同步工作與焦點還原，離頁必釋放硬體資源。 | `web/index.html`、`web/style.css`、`web/main.js`、`web/metronome.html`、`web/metronome.js`、`web/follow-ui.js`、`web/feedback-card.js`、`web/wave2-genai.js`、`web/types.d.ts` |
+| **L5 畫面控制器、瀏覽器轉接與靜態入口層**（`bun run state` 細分為 `L5a` 混合轉接／`L5b` 控制器與靜態入口） | 原生 HTML/CSS、DOM／`globalThis` 能力探測／注入式剪貼簿／`document.modelContext` 瀏覽器轉接與事件接線；透過 `operation()` 單一排隊狀態機協調非同步工作與焦點還原，離頁必釋放硬體資源。 | `web/index.html`、`web/style.css`、`web/main.js`、`web/metronome.html`、`web/metronome.js`、`web/follow-ui.js`、`web/feedback-card.js`、`web/wave2-genai.js`、`web/types.d.ts` |
 
 ---
 

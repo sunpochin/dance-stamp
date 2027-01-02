@@ -6,7 +6,7 @@
 
 ## 背景與問題
 
-隨著功能快速推進，根目錄 [TECHNICAL.md](../../TECHNICAL.md) 已累積至 **427,570 bytes（1,906 行，約 13–14 萬 tokens）**。現行流程同時存在兩個嚴重的反 AI-Native 結構瓶頸：
+隨著功能快速推進，根目錄 [TECHNICAL.md](../../TECHNICAL.md) 已累積至 **440,961 bytes（1,921 行，約 13–14 萬 tokens）**。現行流程同時存在兩個嚴重的反 AI-Native 結構瓶頸：
 
 1. **開工認知過載（Context Bloat）**：根憲法 `AGENTS.md` 與各 AI 工具入口皆要求開工先讀 `TECHNICAL.md`，導致每次對話一啟動就耗費十餘萬 tokens 在歷史測試收據、早期 commit SHA 與過渡性實驗流水帳上，稀釋當前有效架構邊界的注意力。
 2. **100% 中央檔案合併衝突（Merge Conflict Hotspot）**：既有習慣要求每張功能或修補 PR 都在 `TECHNICAL.md` 頂端第 4–6 行插入一段新紀錄，導致所有平行開發的 PR（如近期的 6 張開放 PR）100% 在 `TECHNICAL.md` 發生合併衝突。
@@ -28,12 +28,12 @@
    - 直接從磁碟即時掃描 `web/` 分層統計、`scripts/web-assets.ts` 白名單同步狀態、`tests/unit/` 與 `tests/browser/` 規模及 `docs/adr/` 清單，支援人類摘要與 `--json` 機器可讀輸出。
    - **不落地常駐生成檔（如 `project-state.json`）入 Git**，徹底杜絕生成檔在多分支間引發額外衝突。
 3. **將 [TECHNICAL.md](../../TECHNICAL.md) 轉為「唯讀歷史決策編年紀錄」**：
-   - 100% 保留既有 1,906 行正文與所有 Markdown 標題錨點，僅於檔頭標示其轉為唯讀歷史編年紀錄。
+   - 100% 保留既有 1,921 行正文與所有 Markdown 標題錨點，僅於檔頭標示其轉為唯讀歷史編年紀錄。
    - 開工預設不再整份載入 `TECHNICAL.md` 或 `docs/evidence/*`，僅在追查特定歷史議題時以 `rg` 按關鍵字檢索。
    - 一般功能與修補 PR 將雙軌（ELI5＋技術）說明寫入直接相關的功能規格文件、程式碼繁體中文 why-comments 與 PR 摘要，**不再往 `TECHNICAL.md` 頂部追加流水帳**；跨模組重大架構變更則新增獨立 `docs/adr/NNNN-*.md`。
 4. **更新規則入口與自動化契約測試**：
-   - 同步更新 `AGENTS.md`、工具薄轉接檔、`skills/repo-onboarding/SKILL.md`、`docs/adr/README.md` 與 `scripts/check-harness.ts`（納入 `ARCHITECTURE.md` 本地連結檢查）。
-   - 新增 `tests/unit/projectState.test.ts` 強制驗證 `ARCHITECTURE.md` 位元組上限（`<= 16 KiB`）、雙軌說明段落、`project-state.ts --json` 輸出完整性與 `webFiles` 零漏登。
+   - 同步更新 `AGENTS.md`、工具薄轉接檔、`skills/repo-onboarding/SKILL.md`、`docs/adr/README.md`、`CONTRIBUTING.md`、`.github/PULL_REQUEST_TEMPLATE.md`、`README.md`、`README.zh-TW.md` 與 `scripts/check-harness.ts`（納入 `ARCHITECTURE.md` 本地連結檢查）。
+   - 新增 `tests/unit/projectState.test.ts` 強制驗證 `ARCHITECTURE.md` 位元組上限（`<= 16 KiB`）、雙軌說明段落、`project-state.ts --json` 輸出欄位（`layers`/`tests`/`adrs`）、L1 零瀏覽器全域與匯入邊界及 `webFiles` 零漏登。
 
 ## 刻意不做的事（放棄的替代方案）
 
@@ -43,5 +43,5 @@
 
 ## 驗證與未驗證邊界
 
-- **自動化驗證**：`tests/unit/projectState.test.ts`、`scripts/check-harness.ts`、`bun run state -- --json` 與完整 `bun run check`（含 `check-public`、`test:unit`、`typecheck`、`lint`、`build`）；開工必讀文件體積由 `AGENTS.md + TECHNICAL.md`（~440.7 KB）降至 `AGENTS.md + ARCHITECTURE.md`（~22 KB，縮減約 **20×**，單看架構索引則由 427.6 KB 降至 ~8.5 KB，縮減 **50×**）。
+- **自動化驗證**：`tests/unit/projectState.test.ts`、`scripts/check-harness.ts`、`bun run state -- --json` 與完整 `bun run check`（含 `check-public`、`test:unit`、`typecheck`、`lint`、`build`）；開工必讀文件體積由 `origin/main` 的 `AGENTS.md + TECHNICAL.md`（`454,118 bytes`）降至 `AGENTS.md + ARCHITECTURE.md`（`22,274 bytes`，縮減約 **20.4×**；單看架構索引則由 `440,961 bytes` 降至 `8,560 bytes`，縮減約 **51.5×**）。
 - **未驗證邊界**：本變更純屬開發知識架構與唯讀盤點 CLI，未變動 `web/` 執行期產品程式碼，因此未執行實體手機、Safari 或影音匯出真機驗收（如實標記「未驗證」）。

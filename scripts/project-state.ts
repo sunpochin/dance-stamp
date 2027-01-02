@@ -38,7 +38,6 @@ export const ARCHITECTURE_MAX_BYTES = 16 * 1024
 const PURE_AND_DOMAIN = new Set([
   'audio-sync-dsp.js',
   'beats.js',
-  'clip-trimmer-core.js',
   'diff-hotspots.js',
   'follow.js',
   'gesture-remote.js',
@@ -63,6 +62,7 @@ const PURE_AND_DOMAIN = new Set([
 const WORKERS_AND_SW = new Set([
   'sw.js',
   'clip-trimmer-worker.js',
+  'clip-trimmer-core.js',
   'person-worker.js',
   'audio-sync-worker.js',
   'export-pts-worker.js',
@@ -95,7 +95,7 @@ const MEDIA_AND_RENDER = new Set([
   'demo-synth.js',
 ])
 
-// 兼具純資料格式化與瀏覽器 API（如剪貼簿、IndexedDB 狀態彙整、document.modelContext WebMCP 註冊）的混合轉接模組。
+// 兼具純資料格式化與瀏覽器環境轉接（如 globalThis 能力探測、注入式 clipboard 輔助、document.modelContext WebMCP 註冊）的混合模組。
 const MIXED_BROWSER_ADAPTERS = new Set([
   'feedback-card.js',
   'wave2-genai.js',

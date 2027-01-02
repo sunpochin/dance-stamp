@@ -57,7 +57,8 @@ Coverage 是最近一次 **main 完整成功量測**的行數／函式／分支�
 | 文件 | 回答的問題 |
 | --- | --- |
 | [產品規劃](docs/PRODUCT_PLAN.md) | 使用者是誰、P0 範圍、畫面與完整練習流程 |
-| [技術決策與架構圖解](TECHNICAL.md) | 為何優先 Web、框架比較、資料與媒體架構、面試與核心流程 Mermaid 圖 |
+| [活體架構地圖](ARCHITECTURE.md) & [ADR 索引](docs/adr/README.md) | 精簡五層模組邊界（`<= 16 KiB`）、核心不變量與重大架構決策（搭配 `bun run state`） |
+| [唯讀歷史編年](TECHNICAL.md) | 2026-10 至 2027-01 歷史決策編年紀錄與早期實驗（僅供按關鍵字檢索） |
 | [錄影與 VS 規格](docs/RECORD_COMPARE.md) | 如何邊播邊錄、對齊、合成；何時轉向 iOS |
 | [資料與交換格式](docs/DATA_FORMAT.md) | 筆記、影片、練習 take、備份與跨裝置傳送 |
 | [驗收計畫](docs/ACCEPTANCE.md) | 真機、同步誤差、資料遺失、離線與匯出如何驗證 |
