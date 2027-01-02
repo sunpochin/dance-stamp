@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { webFiles } from '../../scripts/web-assets.ts';
 import { positions } from '../../web/timeline.js';
 import {
@@ -115,6 +116,8 @@ function createMockCanvas(cssWidth = 600, cssHeight = 88) {
 
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const attrs = new Map<string, string>();
+  const capturedPointers: number[] = [];
+  const releasedPointers: number[] = [];
   const canvas = {
     width: cssWidth,
     height: cssHeight,
@@ -144,14 +147,18 @@ function createMockCanvas(cssWidth = 600, cssHeight = 88) {
     removeEventListener(name: string, fn: (event: unknown) => void) {
       listeners.get(name)?.delete(fn);
     },
-    setPointerCapture() {},
-    releasePointerCapture() {},
+    setPointerCapture(pointerId: number) {
+      capturedPointers.push(pointerId);
+    },
+    releasePointerCapture(pointerId: number) {
+      releasedPointers.push(pointerId);
+    },
     focus() {},
     emit(name: string, event: unknown) {
       for (const fn of listeners.get(name) ?? []) fn(event);
     },
   };
-  return { canvas, ctx, records, attrs, listeners };
+  return { canvas, ctx, records, attrs, listeners, capturedPointers, releasedPointers };
 }
 
 describe('waveform-timeline 分桶正規化與安全防護', () => {
@@ -599,5 +606,220 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
     expect(source).not.toContain('decodeAudioData');
     expect(source).not.toContain('.arrayBuffer(');
     expect(source).not.toMatch(/\brequestAnimationFrame\s*\(/);
+  });
+
+  test('setDisabled／sync 停用取消拖曳、onPointerDown 拒收釋放 capture 且 cancelActiveDrag 尊重宿主拒收', () => {
+    const { canvas, attrs, capturedPointers, releasedPointers } = createMockCanvas(400, 88);
+    const statusEl = { textContent: '' };
+    const seeks: Array<{ ms: number; commit: boolean; cancelled?: boolean }> = [];
+    let rejectSeek = false;
+    const ui = createWaveformTimelineUI({
+      canvas,
+      statusEl,
+      onSeek: (nextMs, info) => {
+        if (rejectSeek) return false;
+        seeks.push({ ms: nextMs, commit: info.commit, cancelled: info.cancelled });
+        return true;
+      },
+    });
+    const recipe = {
+      startMs: 0,
+      endMs: 4000,
+      rate: 1,
+      offsetMs: 0,
+      selfDurationMs: 4000,
+      referenceMirror: false,
+      selfMirror: false,
+    };
+    ui.sync({ recipe, beatGrid: null, disabled: false, currentMs: 1000 });
+
+    // onPointerDown 遭宿主拒收時，須立即解除 dragging 並釋放 capture，避免後續指標事件卡死。
+    rejectSeek = true;
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 10, clientX: 300, altKey: false });
+    expect(capturedPointers).toEqual([10]);
+    expect(releasedPointers).toEqual([10]);
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+    rejectSeek = false;
+    canvas.emit('pointermove', { pointerId: 10, clientX: 350, altKey: false });
+    canvas.emit('pointerup', { pointerId: 10, clientX: 350, altKey: false });
+    expect(seeks).toEqual([]);
+
+    // 拖曳途中 setDisabled(true) 須釋放 capture、還原 dragStartMs 並忽略舊 pointerId 的 pointerup。
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 11, clientX: 300, altKey: false });
+    expect(attrs.get('aria-valuenow')).toBe('3.000');
+    ui.setDisabled(true);
+    expect(releasedPointers).toEqual([10, 11]);
+    expect(attrs.get('aria-disabled')).toBe('true');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+    expect(seeks.at(-1)).toEqual({ ms: 1000, commit: false, cancelled: true });
+    canvas.emit('pointerup', { pointerId: 11, clientX: 300, altKey: false });
+    expect(seeks.filter(s => s.commit)).toEqual([]);
+
+    // sync({ disabled: true }) 拖曳途中停用亦須釋放 capture 並還原。
+    ui.setDisabled(false);
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 12, clientX: 250, altKey: false });
+    expect(attrs.get('aria-valuenow')).toBe('2.500');
+    ui.sync({ recipe, beatGrid: null, disabled: true });
+    expect(releasedPointers).toEqual([10, 11, 12]);
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+    expect(seeks.at(-1)).toEqual({ ms: 1000, commit: false, cancelled: true });
+
+    // cancelActiveDrag 遇宿主拒收還原時，保留畫布 currentMs 不與宿主脫鉤，仍須釋放 capture。
+    ui.setDisabled(false);
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 13, clientX: 300, altKey: false });
+    expect(attrs.get('aria-valuenow')).toBe('3.000');
+    rejectSeek = true;
+    canvas.emit('pointercancel', { pointerId: 13 });
+    expect(releasedPointers).toEqual([10, 11, 12, 13]);
+    expect(attrs.get('aria-valuenow')).toBe('3.000');
+  });
+
+  test('main.js 接線保留真實拖曳起點，align 失敗、operation 任務前拒收與中途停用皆正確還原', async () => {
+    const mainSource = readFileSync(resolve(import.meta.dir, '../../web/main.js'), 'utf8');
+    const match = mainSource.match(
+      /\/\*\* @type \{\{ ms: number, scrubValue: string \} \| null\} \*\/\nlet waveformDragOrigin = null;\nconst waveformTimeline = createWaveformTimelineUI\(\{[\s\S]*?\n\}\);\nfunction disabledByOperation\(\) \{[\s\S]*?\n\}/,
+    );
+    expect(match).not.toBeNull();
+
+    const { canvas, attrs, releasedPointers } = createMockCanvas(400, 88);
+    const statusEl = { textContent: '' };
+    const scrubEl = { value: '1' };
+    const frameReadoutEl = { textContent: '' };
+    const statuses: string[] = [];
+    let alignHandler: (recipe: unknown, nextMs: number, signal: AbortSignal) => Promise<void> = async () => {};
+    let operationHandler: (task: (signal: AbortSignal) => Promise<void>) => Promise<void> = async task => {
+      await task(new AbortController().signal);
+    };
+    let locked = false;
+
+    const context: {
+      createWaveformTimelineUI: typeof createWaveformTimelineUI;
+      $: (id: string) => unknown;
+      active: object | null;
+      storageUnconfirmed: () => boolean;
+      comparisonElapsedMs: number;
+      syncFrameReadout: (elapsedMs: number) => void;
+      operation: (task: (signal: AbortSignal) => Promise<void>) => Promise<void>;
+      align: (currentRecipe: unknown, nextMs: number, signal: AbortSignal) => Promise<void>;
+      recipe: () => {
+        startMs: number;
+        endMs: number;
+        rate: number;
+        offsetMs: number;
+        selfDurationMs: number;
+        referenceMirror: boolean;
+        selfMirror: boolean;
+      };
+      status: (msg: string) => number;
+      formatTimecode: (ms: number) => string;
+      waveformTimeline?: ReturnType<typeof createWaveformTimelineUI>;
+    } = {
+      createWaveformTimelineUI,
+      $: (id: string) => {
+        if (id === 'waveform-timeline-canvas') return canvas;
+        if (id === 'waveform-timeline-status') return statusEl;
+        if (id === 'scrub') return scrubEl;
+        if (id === 'frame-readout') return frameReadoutEl;
+        if (id === 'compare') return { disabled: locked };
+        throw new Error(`未預期的元素 ${id}`);
+      },
+      active: null,
+      storageUnconfirmed: () => locked,
+      comparisonElapsedMs: 1000,
+      syncFrameReadout: (elapsedMs: number) => {
+        frameReadoutEl.textContent = `${(elapsedMs / 1000).toFixed(3)} 秒`;
+        context.waveformTimeline?.setPlayhead(elapsedMs);
+      },
+      operation: (task: (signal: AbortSignal) => Promise<void>) => operationHandler(task),
+      align: (currentRecipe: unknown, nextMs: number, signal: AbortSignal) => alignHandler(currentRecipe, nextMs, signal),
+      recipe: () => ({
+        startMs: 0,
+        endMs: 4000,
+        rate: 1,
+        offsetMs: 0,
+        selfDurationMs: 4000,
+        referenceMirror: false,
+        selfMirror: false,
+      }),
+      status: (msg: string) => statuses.push(msg),
+      formatTimecode: (ms: number) => `${(ms / 1000).toFixed(2)}s`,
+    };
+    runInNewContext(
+      `${match![0]}\nglobalThis.waveformTimeline = waveformTimeline;`,
+      context,
+    );
+    const ui = context.waveformTimeline;
+    if (!ui) throw new Error('waveformTimeline 未初始化');
+    ui.sync({ recipe: context.recipe(), beatGrid: null, disabled: false, currentMs: 1000 });
+
+    // 1. 拖曳預覽期間不改寫 comparisonElapsedMs 與 #scrub；align() 失敗須還原至真實起點 1000ms。
+    let rejectAlign: ((reason?: unknown) => void) | null = null;
+    alignHandler = () => new Promise((_, reject) => { rejectAlign = reject; });
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 1, clientX: 250, altKey: false });
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('2.500 秒');
+    canvas.emit('pointermove', { pointerId: 1, clientX: 350, altKey: false });
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('3.500 秒');
+    canvas.emit('pointerup', { pointerId: 1, clientX: 350, altKey: false });
+    await Promise.resolve();
+    expect(context.comparisonElapsedMs).toBe(3500);
+    rejectAlign?.(new Error('align failed'));
+    await new Promise(resolveTick => setTimeout(resolveTick, 0));
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('1.000 秒');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+
+    // 2. align() 遭 AbortError 中斷亦須還原至真實起點，不可停留在 uncommitted 目標。
+    alignHandler = async () => { throw new DOMException('Aborted', 'AbortError'); };
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 2, clientX: 300, altKey: false });
+    canvas.emit('pointerup', { pointerId: 2, clientX: 300, altKey: false });
+    await new Promise(resolveTick => setTimeout(resolveTick, 0));
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('1.000 秒');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+
+    // 3. operation() 在任務開始前拒收（模擬 await ready/comparisonSave 後 storageUnconfirmed() 拋錯）仍須完整還原。
+    operationHandler = async () => {
+      await Promise.resolve();
+      throw new Error('storageUnconfirmed');
+    };
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 3, clientX: 320, altKey: false });
+    canvas.emit('pointerup', { pointerId: 3, clientX: 320, altKey: false });
+    await new Promise(resolveTick => setTimeout(resolveTick, 0));
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('1.000 秒');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+
+    // 4. 拖曳中途啟動其他操作（active != null 且 setDisabled(true)）須取消拖曳、釋放 capture 並還原預覽讀數。
+    operationHandler = async task => { await task(new AbortController().signal); };
+    alignHandler = async () => {};
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 4, clientX: 300, altKey: false });
+    expect(frameReadoutEl.textContent).toBe('3.000 秒');
+    context.active = {};
+    ui.setDisabled(true);
+    expect(releasedPointers).toContain(4);
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('1.000 秒');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+    context.active = null;
+    ui.setDisabled(false);
+
+    // 5. disabledByOperation() 在 pointerup 前變為 true 時，須清掉拖曳預覽並還原讀數與播放頭。
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 5, clientX: 280, altKey: false });
+    expect(frameReadoutEl.textContent).toBe('2.800 秒');
+    locked = true;
+    canvas.emit('pointerup', { pointerId: 5, clientX: 280, altKey: false });
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('1.000 秒');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+    expect(statuses).toEqual([]);
   });
 });

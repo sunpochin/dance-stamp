@@ -96,33 +96,64 @@ const diffHotspots = createDiffHotspotsUI({
   },
   status,
 });
+/** @type {{ ms: number, scrubValue: string } | null} */
+let waveformDragOrigin = null;
 const waveformTimeline = createWaveformTimelineUI({
   canvas: $('waveform-timeline-canvas'),
   statusEl: $('waveform-timeline-status'),
-  onSeek: (nextMs, { commit, snappedTick }) => {
-    if (disabledByOperation()) return false;
-    const previousMs = comparisonElapsedMs;
-    const previousScrubValue = $('scrub').value;
-    comparisonElapsedMs = nextMs;
-    $('scrub').value = String(nextMs / 1000);
-    syncFrameReadout(nextMs);
-    if (!commit) return true;
-    operation(async signal => {
+  onSeek: (nextMs, { commit, snappedTick, cancelled }) => {
+    if (cancelled) {
+      waveformDragOrigin = null;
+      // 取消拖曳只還原未提交的預覽讀數，避免操作鎖啟動時留下停在拖曳終點的畫面。
+      syncFrameReadout(comparisonElapsedMs);
+      return true;
+    }
+    if (disabledByOperation()) {
+      if (waveformDragOrigin) {
+        waveformDragOrigin = null;
+        syncFrameReadout(comparisonElapsedMs);
+      }
+      return false;
+    }
+    const scrub = $('scrub');
+    const currentOrigin = waveformDragOrigin
+      && waveformDragOrigin.ms === comparisonElapsedMs
+      && waveformDragOrigin.scrubValue === scrub.value
+      ? waveformDragOrigin
+      : null;
+    // 在首次未提交預覽記下拖曳前的真實位置，避免 pointermove 或 pointerup 覆蓋成未提交目標。
+    if (!commit) {
+      if (!currentOrigin) waveformDragOrigin = { ms: comparisonElapsedMs, scrubValue: scrub.value };
+      syncFrameReadout(nextMs);
+      return true;
+    }
+    const origin = currentOrigin ?? { ms: comparisonElapsedMs, scrubValue: scrub.value };
+    waveformDragOrigin = null;
+    const restoreOrigin = () => {
+      comparisonElapsedMs = origin.ms;
+      scrub.value = origin.scrubValue;
+      syncFrameReadout(origin.ms);
+    };
+    let taskStarted = false;
+    // 若 operation() 在進入任務前就提早結束或拋錯（如 storageUnconfirmed），也要還原未提交預覽。
+    Promise.resolve(operation(async signal => {
+      taskStarted = true;
       comparisonElapsedMs = nextMs;
-      $('scrub').value = String(nextMs / 1000);
+      scrub.value = String(nextMs / 1000);
       syncFrameReadout(nextMs);
       try {
         await align(recipe(), nextMs, signal);
       } catch (error) {
-        comparisonElapsedMs = previousMs;
-        $('scrub').value = previousScrubValue;
-        syncFrameReadout(previousMs);
+        restoreOrigin();
         throw error;
       }
       status(snappedTick
         ? `已跳轉至 ${formatTimecode(nextMs)}（第 ${snappedTick.eight} 組八拍 ${snappedTick.ariaLabel}）。`
         : `已定位至 ${formatTimecode(nextMs)}。`);
-    });
+    })).then(
+      () => { if (!taskStarted) restoreOrigin(); },
+      () => { if (!taskStarted) restoreOrigin(); },
+    );
     return true;
   },
 });

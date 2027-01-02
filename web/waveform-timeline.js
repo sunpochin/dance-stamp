@@ -821,7 +821,7 @@ export function renderWaveformTimeline(canvas, model, options = {}) {
  * @param {{
  *   canvas: Pick<HTMLCanvasElement, 'width' | 'height' | 'clientWidth' | 'clientHeight' | 'tabIndex' | 'getContext' | 'getBoundingClientRect' | 'setAttribute' | 'getAttribute' | 'addEventListener' | 'removeEventListener' | 'setPointerCapture' | 'releasePointerCapture' | 'focus'>,
  *   statusEl: { textContent: string | null },
- *   onSeek: (nextMs: number, options: { commit: boolean, snappedTick: BeatTick | null }) => boolean | void,
+ *   onSeek: (nextMs: number, options: { commit: boolean, snappedTick: BeatTick | null, cancelled?: boolean }) => boolean | void,
  *   accentStyle?: SalsaAccentStyle,
  * }} options
  */
@@ -909,27 +909,35 @@ export function createWaveformTimelineUI(options) {
     return clamp((event.clientX - rect.left) / rect.width, 0, 1);
   };
 
-  /** @param {PointerEvent} event @param {boolean} commit */
+  /** @param {PointerEvent} event @param {boolean} commit @returns {boolean} */
   const handlePointerSeek = (event, commit) => {
-    if (disabled || model.durationMs <= 0) return;
+    if (disabled || model.durationMs <= 0) return false;
     const rawMs = ratioToTimelineMs(model, pointerRatio(event));
     // 按住 Alt 點擊或放開時吸附到最近拍點，一般拖曳則保持連續精細定位。
     const snapped = event.altKey && model.mode === 'beats' ? findNearestBeatTick(model, rawMs) : null;
     const nextMs = snapped ? snapped.timeMs : rawMs;
     // 先問宿主是否接受定位，避免儲存未確認或操作鎖拒收時出現畫布與影片不同步。
-    if (onSeek(nextMs, { commit, snappedTick: snapped }) === false) return;
+    if (onSeek(nextMs, { commit, snappedTick: snapped }) === false) return false;
     currentMs = nextMs;
     syncAria();
     draw(false);
+    return true;
   };
 
   const cancelActiveDrag = () => {
     const prevMs = currentMs;
+    const startMs = dragStartMs;
+    const pointerId = activePointerId;
+    // 先解除拖曳與指標狀態再釋放 capture，避免同步觸發的 lostpointercapture 重入。
     dragging = false;
     activePointerId = null;
-    if (Math.abs(dragStartMs - prevMs) >= 0.5) {
-      currentMs = dragStartMs;
-      onSeek(dragStartMs, { commit: false, snappedTick: null });
+    if (pointerId !== null) {
+      try { canvas.releasePointerCapture(pointerId); } catch { /* 忽略已釋放狀態。 */ }
+    }
+    if (Math.abs(startMs - prevMs) >= 0.5) {
+      // 若宿主拒收還原，保留畫布 currentMs 避免與宿主狀態脫鉤。
+      if (onSeek(startMs, { commit: false, snappedTick: null, cancelled: true }) === false) return;
+      currentMs = startMs;
       syncAria();
       draw(false);
     }
@@ -943,7 +951,14 @@ export function createWaveformTimelineUI(options) {
     dragStartMs = currentMs;
     try { canvas.setPointerCapture(event.pointerId); } catch { /* 測試或合成事件可能不支援 capture。 */ }
     canvas.focus({ preventScroll: true });
-    handlePointerSeek(event, false);
+    if (!handlePointerSeek(event, false)) {
+      // 宿主拒收起點預覽時立即解除拖曳與指標捕捉，避免卡在 capturing 狀態。
+      if (activePointerId === event.pointerId) {
+        dragging = false;
+        activePointerId = null;
+        try { canvas.releasePointerCapture(event.pointerId); } catch { /* 忽略已釋放狀態。 */ }
+      }
+    }
   };
 
   /** @param {PointerEvent} event */
@@ -1037,6 +1052,7 @@ export function createWaveformTimelineUI(options) {
     sync(next) {
       if (disposed) return;
       disabled = !!next.disabled;
+      if (disabled && dragging) cancelActiveDrag();
       lastSyncParams = { recipe: next.recipe ?? null, beatGrid: next.beatGrid ?? null };
       if (typeof next.currentMs === 'number' && Number.isFinite(next.currentMs)) currentMs = next.currentMs;
       rebuildModel();
@@ -1057,6 +1073,7 @@ export function createWaveformTimelineUI(options) {
     setDisabled(nextDisabled) {
       if (disposed) return;
       disabled = !!nextDisabled;
+      if (disabled && dragging) cancelActiveDrag();
       syncAria();
     },
     /** @param {WaveformWindow | null} nextWindow */
