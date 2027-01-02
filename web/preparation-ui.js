@@ -121,5 +121,21 @@ export function createPreparationUI(deps) {
   }));
   node('preparation-cancel-plan').addEventListener('click', () => { /** @type {HTMLFormElement} */ (node('preparation-form')).reset(); formDirty = false; formVideoId = undefined; message('已取消新目標草稿，已保存資料保留。'); });
   node('preparation-cancel-feedback').addEventListener('click', () => { /** @type {HTMLFormElement} */ (node('preparation-feedback')).reset(); feedbackDirty = false; message('已清除未保存的回饋，準備進度保留。'); });
-  return { render, updateControls, dirty: () => formDirty || feedbackDirty };
+  // 退出範例模式時清空選取、表單草稿與渲染狀態，不改寫使用者播放速度或鏡像設定。
+  function reset() {
+    selectedId = ''; loadedId = ''; formDirty = false; feedbackDirty = false; formVideoId = undefined; starting = false;
+    /** @type {HTMLFormElement} */ (node('preparation-form')).reset();
+    /** @type {HTMLFormElement} */ (node('preparation-feedback')).reset();
+    selection.replaceChildren(new Option('選擇已保存的準備', ''));
+    markers.replaceChildren(new Option('手動選起訖', ''));
+    node('preparation-places').replaceChildren();
+    node('preparation-saved').hidden = true;
+    node('preparation-summary').textContent = '';
+    node('preparation-result').textContent = '';
+    node('preparation-message').textContent = '';
+    input('preparation-reminder').value = '';
+    /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = true;
+    updateControls();
+  }
+  return { render, updateControls, reset, dirty: () => formDirty || feedbackDirty };
 }

@@ -19,7 +19,7 @@
 | Android Chrome，中階實機 | 次要 | 核心流程與輸出相容性；iOS 問題優先處理 |
 | Firefox／其他裝置 | 擴充 | 先標記未驗證，通過才列支援 |
 
-Playwright WebKit 是自動化回歸工具，不等於實體 iPhone Safari 的相機、硬體解碼、音訊路由與檔案保存。模擬相機可測流程，不能取代真機 gate。
+Playwright WebKit 是自動化回歸工具，不等於實體 iPhone Safari 的相機、硬體解碼、音訊路由與檔案保存。模擬相機可測流程，不能取代真機 gate。拿到 Cloudflare 免費 HTTPS 預覽網址後的快速操作表見 [免費預覽真機體檢清單](DEVICE_PREVIEW_CHECKLIST.md)（不取代完整五人觀察與 G1–G7 門檻）。
 
 ## 2. 測試素材
 
