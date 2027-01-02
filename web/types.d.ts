@@ -363,6 +363,25 @@ export interface Elements {
   "qr-card-import-confirm": HTMLButtonElement;
   "qr-card-stop": HTMLButtonElement;
   "qr-card-close": HTMLButtonElement;
+  "clip-trim-panel": HTMLDetailsElement;
+  "clip-trim-controls": HTMLFieldSetElement;
+  "clip-trim-source-info": HTMLParagraphElement;
+  "clip-trim-start": HTMLInputElement;
+  "clip-trim-end": HTMLInputElement;
+  "clip-trim-from-segment": HTMLButtonElement;
+  "clip-trim-set-start": HTMLButtonElement;
+  "clip-trim-set-end": HTMLButtonElement;
+  "clip-trim-prefer-remux": HTMLInputElement;
+  "clip-trim-plan": HTMLParagraphElement;
+  "clip-trim-run": HTMLButtonElement;
+  "clip-trim-cancel": HTMLButtonElement;
+  "clip-trim-progress": HTMLProgressElement;
+  "clip-trim-status": HTMLParagraphElement;
+  "clip-trim-result": HTMLDivElement;
+  "clip-trim-result-summary": HTMLParagraphElement;
+  "clip-trim-download": HTMLAnchorElement;
+  "clip-trim-use-reference": HTMLButtonElement;
+  "clip-trim-discard": HTMLButtonElement;
 }
 export interface QrNoteCardMarker { startMs: number; endMs?: number; title: string; note?: string }
 export interface QrNoteCard { format: 'dance-stamp-qr-card'; schemaVersion: 1; title: string; bpm?: number; firstBeatMs?: number; countInBeats?: 0 | 4 | 8; markers: QrNoteCardMarker[] }
