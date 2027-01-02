@@ -2,7 +2,9 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import vm from 'node:vm';
 import { webFiles } from '../../scripts/web-assets';
+import { presetLoupe } from '../../web/zoom-loupe.js';
 import {
   buildDevFeedbackSnapshot,
   createErrorRingBuffer,
@@ -193,8 +195,10 @@ describe('dev-feedback 本機開發回饋快照', () => {
     const syntheticBearer = `Bearer ${['ya29', 'SyntheticOAuthAccessTokenValue99'].join('.')}`;
 
     expect(sanitizePathname('/metronome.html?devFeedback=1&access_token=secret123#state=abc')).toBe('/metronome.html');
-    expect(sanitizePathname(`${syntheticHomePath}?secret=1`)).toBe('/[redacted-path]');
-    expect(sanitizePathname('/clips/my-lesson.mp4')).toBe('/clips/[redacted-file]');
+    expect(sanitizePathname(`${syntheticHomePath}?secret=1`)).toBe('/[redacted]');
+    expect(sanitizePathname('/clips/my-lesson.mp4')).toBe('/[redacted]');
+    expect(sanitizePathname('/clips/私人課程.mp4')).not.toContain('私人課程');
+    expect(sanitizePathname('/clips/My Private Lesson.mov')).not.toContain('Private Lesson');
 
     const dirtyError = [
       'DecodeError on blob:http://localhost:4174/550e8400-e29b-41d4-a716-446655440000',
@@ -205,6 +209,9 @@ describe('dev-feedback 本機開發回饋快照', () => {
       'api_key=super_secret_987',
       'contact=tester@example.com',
       'at http://localhost:4174/main.js?cache=1#hash:142:8',
+      'query=http://localhost:4174/beats.js?token=secret_query_val:12:3',
+      'remote=https://example.test/private-bundle.js:1:2',
+      'wrapped=blob:http://localhost:4174/secret-wrapped.js:1:2',
       'and https://www.googleapis.com/upload/drive/v3/files?upload_id=xyz987',
     ].join(' ');
 
@@ -217,17 +224,118 @@ describe('dev-feedback 本機開發回饋快照', () => {
     expect(cleaned).not.toContain('SyntheticTokenValueForRedactionCheck123');
     expect(cleaned).not.toContain('super_secret_987');
     expect(cleaned).not.toContain('tester@example.com');
+    expect(cleaned).not.toContain('secret_query_val');
+    expect(cleaned).not.toContain('private-bundle.js');
+    expect(cleaned).not.toContain('secret-wrapped.js');
     expect(cleaned).not.toContain('upload_id=xyz987');
     expect(cleaned).toContain('/main.js:142:8');
-    expect(cleaned).toContain('[redacted-uri]');
-    expect(cleaned).toContain('[redacted-secret]');
+    expect(cleaned).toContain('/beats.js:12:3');
+    expect(cleaned).toContain('[redacted]');
+    // 確認二次淨化具備冪等性（環狀緩衝區匯入快照時會再度清洗）。
+    expect(sanitizeErrorText(cleaned)).toBe(cleaned);
 
     // 確認 Blob／File 與一般物件不會被展開洩漏原檔名或筆記正文。
     const blobArg = new Blob(['synthetic'], { type: 'video/mp4' });
     Object.defineProperty(blobArg, 'name', { value: 'secret-student-take.mp4' });
     expect(formatCapturedArg(blobArg)).toBe('[Blob]');
     expect(formatCapturedArg({ title: '私人課程筆記', note: '秘密內容', originalName: 'class.mov' })).toBe('[Object]');
-    expect(formatCapturedArg(new TypeError('Failed reading lesson_take.mp4'))).toBe('TypeError: Failed reading [redacted-file]');
+    const capturedTypeError = formatCapturedArg(new TypeError('Failed reading lesson_take.mp4'));
+    expect(capturedTypeError).toContain('TypeError:');
+    expect(capturedTypeError).not.toContain('lesson_take');
+    expect(capturedTypeError).toContain('[redacted]');
+  });
+
+  test('審查回歸：中文／含空白檔名、JSON 帶引號機密、多行筆記遮罩保留換行與線性耗時', () => {
+    // 涵蓋 LKoXR、LKpG9：Unicode 與含空白／括號／gif 檔名不可殘留。
+    const filenameSamples = [
+      '無法解碼 私人課程.mp4',
+      '無法解碼 私人課程.json',
+      '私人課程.mov',
+      '無法開啟 私人課程.gif',
+      'Cannot open My Private Lesson (1).mp4',
+      '讀取失敗 週三Salsa 練習 (2).m4v',
+    ];
+    for (const sample of filenameSamples) {
+      const cleaned = sanitizeErrorText(sample);
+      expect(cleaned).not.toContain('私人課程');
+      expect(cleaned).not.toContain('Private Lesson');
+      expect(cleaned).not.toContain('Salsa');
+      expect(cleaned).not.toMatch(/\.(?:mp4|json|mov|gif|m4v)/i);
+      expect(cleaned).toContain('[redacted]');
+    }
+
+    // 涵蓋 LKpG3：JSON 帶雙引號／單引號／跳脫引號之機密鍵值皆完整遮罩，且保留非敏感欄位。
+    const jsonError = sanitizeErrorText('{"access_token":"synthetic-value","ok":true}');
+    expect(jsonError).not.toContain('access_token');
+    expect(jsonError).not.toContain('synthetic-value');
+    expect(jsonError).toContain('"ok":true');
+
+    const singleQuotedJson = sanitizeErrorText("{'api_key': 'synthetic-key-123'}");
+    expect(singleQuotedJson).not.toContain('api_key');
+    expect(singleQuotedJson).not.toContain('synthetic-key-123');
+
+    const escapedJson = sanitizeErrorText('{"client_secret":"abc\\"def","code":"oauth_synthetic"}');
+    expect(escapedJson).not.toContain('client_secret');
+    expect(escapedJson).not.toContain('abc');
+    expect(escapedJson).not.toContain('def');
+    expect(escapedJson).not.toContain('oauth_synthetic');
+
+    // 涵蓋 LKoXN、LKpG5：多行測試者筆記必須保留換行，並逐行遮罩檔名、signed URL、email 與 JSON 機密。
+    const multiLineNote = [
+      'Cannot open private-lesson.mp4',
+      'https://example.test/download?signature=synthetic-value',
+      '{"access_token":"synthetic-value"}',
+      '聯絡測試者 tester@example.com，檔名 私人課程.mov',
+    ].join('\n');
+    const snapshot = buildDevFeedbackSnapshot({ note: multiLineNote });
+    const noteLines = snapshot.note.split('\n');
+    expect(noteLines).toHaveLength(4);
+    expect(snapshot.note).not.toContain('private-lesson');
+    expect(snapshot.note).not.toContain('example.test');
+    expect(snapshot.note).not.toContain('signature=');
+    expect(snapshot.note).not.toContain('access_token');
+    expect(snapshot.note).not.toContain('synthetic-value');
+    expect(snapshot.note).not.toContain('tester@example.com');
+    expect(snapshot.note).not.toContain('私人課程');
+    for (const line of noteLines) {
+      expect(line).toContain('[redacted]');
+    }
+
+    const markdown = formatDevFeedbackMarkdown(snapshot);
+    expect(markdown).not.toContain('private-lesson.mp4');
+    expect(markdown).not.toContain('synthetic-value');
+    expect(markdown).not.toContain('私人課程');
+
+    // 確保重複括號鏈與長跳脫引號字串維持 O(N) 線性耗時（無 ReDoS）。
+    const start = performance.now();
+    expect(sanitizeErrorText('(a)'.repeat(5000) + '.mp4')).toBe('[redacted]');
+    expect(sanitizeErrorText('{"access_token":"' + '\\a'.repeat(5000))).toContain('[redacted]');
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+
+  test('審查回歸（LKoXV）：main.js 的 loupePreset 正確區分 upper-frame 與 footwork', () => {
+    const root = resolve(import.meta.dir, '../..');
+    const mainSource = readFileSync(resolve(root, 'web/main.js'), 'utf8');
+    const match = mainSource.match(/const activeLoupe = ([\s\S]*?)\?\.\[0\] \?\? 'custom';/);
+    expect(match).not.toBeNull();
+    const resolveActiveLoupe = (loupeState: ReturnType<typeof presetLoupe>) => {
+      const loupePresetButtons = [
+        ['full', 'loupe-full'],
+        ['footwork', 'loupe-footwork'],
+        ['upper-frame', 'loupe-upper-frame'],
+      ] as const;
+      return vm.runInNewContext(`(${match![1]}?.[0] ?? 'custom')`, {
+        loupePresetButtons,
+        presetLoupe,
+        loupeState,
+      });
+    };
+
+    expect(resolveActiveLoupe(presetLoupe('full'))).toBe('full');
+    expect(resolveActiveLoupe(presetLoupe('footwork'))).toBe('footwork');
+    expect(resolveActiveLoupe(presetLoupe('upper-frame'))).toBe('upper-frame');
+    expect(resolveActiveLoupe({ ...presetLoupe('upper-frame'), zoom: 2.5 })).toBe('custom');
+    expect(resolveActiveLoupe({ ...presetLoupe('footwork'), panX: 0.25 })).toBe('custom');
   });
 
   test('結構化快照白名單與有界錯誤環狀緩衝區：排除未知私人欄位並正確淘汰舊錯誤', () => {
@@ -246,7 +354,7 @@ describe('dev-feedback 本機開發回饋快照', () => {
     expect(ringSnap.droppedCount).toBe(1);
     expect(ringSnap.entries).toHaveLength(3);
     expect(ringSnap.entries[0]?.message).toBe('second error');
-    expect(ringSnap.entries[1]?.message).toContain('[redacted-secret]');
+    expect(ringSnap.entries[1]?.message).toContain('[redacted]');
     expect(ringSnap.entries[2]?.message).toContain('/beats.js:88:3');
     expect(ringSnap.entries[2]?.timeOffsetSec).toBe(5.75);
 
@@ -424,8 +532,9 @@ describe('dev-feedback 本機開發回饋快照', () => {
         await trigger.dispatch('click');
         expect(dialog.open).toBe(true);
         expect(devDoc.activeElement).toBe(note);
-        expect(output.value).toContain('[redacted-file]');
-        expect(output.value).toContain('[redacted-secret]');
+        expect(output.value).toContain('[redacted]');
+        expect(output.value).not.toContain('sample_take.mov');
+        expect(output.value).not.toContain('secret_xyz');
 
         // 填寫備註並一鍵複製成功
         note.value = '疊影切換後時間尺焦點偏移';

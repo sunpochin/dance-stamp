@@ -1,4 +1,5 @@
-/* 檔案用途：僅於本機開發環境啟用的結構化回饋快照與無網路 Markdown 回饋卡。所在層：Web 開發輔助模組。主要關聯：main.js、metronome.js、web-assets.ts。 */
+/* 檔案用途：僅於本機開發環境啟用的結構化回饋快照與無網路 Markdown 回饋卡。所在層：Web 開發輔助模組。主要關聯：main.js、metronome.js、feedback-card.js、web-assets.ts。 */
+import { sanitizeSensitiveText } from './feedback-card.js';
 
 const DEFAULT_RING_CAPACITY = 10;
 const MIN_RING_CAPACITY = 1;
@@ -30,15 +31,11 @@ const ALLOWED_ERROR_SOURCES = new Set(['console.error', 'window.error', 'unhandl
 
 const NETWORK_URL_PATTERN = /\bhttps?:\/\/([^\s/?#)'"`<>]+)(\/[^\s?#)'"`<>:]*)?(?:\?[^\s#)'"`<>:]*)?(?:#[^\s)'"`<>:]*)?((?::\d+){1,2})?/gi;
 const SCHEME_AUTHORITY_PREFIX = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i;
-const LOCAL_URI_PATTERN = /\b(?:blob|data|file|filesystem):[^\s)'"`<>]+/gi;
-const UNIX_PRIVATE_PATH_PATTERN = /(?:\/Users|\/home|\/private\/var|\/var\/folders|\/Volumes|\/tmp)\/[^\s)'"`<>:]+/g;
-const WINDOWS_PATH_PATTERN = /\b[A-Za-z]:\\[^\s)'"`<>]+/g;
-const PRIVATE_FILENAME_PATTERN = /\b[^\s/\\'":()[\]<>]+\.(?:mov|mp4|m4v|webm|mkv|avi|m4a|mp3|wav|aac|ogg|flac|json|heic|png|jpg|jpeg|gif)\b/gi;
-const BEARER_SECRET_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
-const KEY_VALUE_SECRET_PATTERN = /\b(?:access_token|refresh_token|id_token|client_secret|api_key|apikey|secret|password|authorization|token|code)\s*[:=]\s*[^\s,&;'")\]}]+/gi;
-const TOKEN_BLOB_PATTERN = /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{12,}|AKIA[A-Z0-9]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?)\b/g;
-const EMAIL_PATTERN = /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g;
 const LOCAL_BUNDLE_PATH_PATTERN = /^\/[a-z0-9._-]+\.(?:js|mjs|html|css|wasm)$/i;
+const STANDALONE_BUNDLE_LOC_PATTERN = /(?<=^|[\s(`=])(\/[a-z0-9._-]+\.(?:js|mjs|html|css|wasm)(?::\d+){1,2})(?=$|[\s)`'",;])/gi;
+const SAFE_ROUTE_PATH_PATTERN = /^\/(?:[a-z0-9_-]+\.html)?$/i;
+// 開發快照額外遮罩 OAuth code 鍵值（含 JSON 引號格式），維持線性互斥分支避免影響一般診斷短代碼。
+const CODE_SECRET_PATTERN = /(?:"code"|'code'|\bcode\b)(?:\s*=\s*|\s*[:：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s&;,，。；}\]]+)/gi;
 
 /**
  * @typedef {'general' | 'visual-layout' | 'audio-sync' | 'beat-grid' | 'playback-export' | 'a11y-keyboard'} FeedbackCategory
@@ -90,6 +87,28 @@ function truncateCodePoints(value, maxCodePoints) {
 }
 
 /**
+ * 判斷 URL 主機是否為本機 loopback（可附連接埠），僅用於保留純靜態 bundle 檔名與行列號。
+ * @param {string} rawHost
+ * @returns {boolean}
+ */
+function isLoopbackHost(rawHost) {
+  const normalized = rawHost.trim().toLowerCase();
+  const hostOnly = normalized.startsWith('[')
+    ? normalized.slice(0, normalized.indexOf(']') + 1)
+    : normalized.replace(/:\d+$/, '');
+  return hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '[::1]' || /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.localhost$/.test(hostOnly);
+}
+
+/**
+ * 統一重用 feedback-card 的單趟 O(N) 線性遮罩，並補齊 OAuth code 鍵值遮罩。
+ * @param {string} text
+ * @returns {string}
+ */
+function redactLine(text) {
+  return sanitizeSensitiveText(text).text.replace(CODE_SECRET_PATTERN, ' [redacted] ');
+}
+
+/**
  * 移除控制字元並摺疊空白，防止多行堆疊或不可見字元破壞結構化卡片。
  * @param {string} text
  */
@@ -104,7 +123,7 @@ function collapseWhitespace(text) {
 }
 
 /**
- * 只保留純結構路由路徑，剝除 query、hash、本機家目錄與任何媒體檔名。
+ * 只保留純結構路由路徑，剝除 query、hash、本機家目錄與任何媒體／Unicode／含空白檔名。
  * @param {unknown} rawPathname
  * @returns {string}
  */
@@ -117,16 +136,19 @@ export function sanitizePathname(rawPathname) {
   if (queryIndex !== -1) cleaned = cleaned.slice(0, queryIndex);
   const hashIndex = cleaned.indexOf('#');
   if (hashIndex !== -1) cleaned = cleaned.slice(0, hashIndex);
-  cleaned = cleaned
-    .replace(UNIX_PRIVATE_PATH_PATTERN, '/[redacted-path]')
-    .replace(WINDOWS_PATH_PATTERN, '/[redacted-path]')
-    .replace(PRIVATE_FILENAME_PATTERN, '[redacted-file]');
   if (!cleaned.startsWith('/')) cleaned = `/${cleaned}`;
-  return truncateCodePoints(cleaned, MAX_PATH_CHARS);
+  // 單層合法靜態頁面（如 / 或 /metronome.html）直接保留；其餘路徑統一交由線性遮罩淨化。
+  if (SAFE_ROUTE_PATH_PATTERN.test(cleaned)) {
+    return truncateCodePoints(cleaned, MAX_PATH_CHARS);
+  }
+  const redacted = redactLine(cleaned).replace(/\s+/g, ' ').trim();
+  const normalized = redacted.startsWith('/') ? redacted : `/${redacted}`;
+  return truncateCodePoints(normalized, MAX_PATH_CHARS);
 }
 
 /**
- * 清洗錯誤訊息與堆疊片段，剔除 blob/file/query URL、家目錄路徑、私人媒體檔名、信箱與憑證。
+ * 清洗錯誤訊息與堆疊片段，重用 feedback-card 線性淨化剔除 URL、路徑、中文與含空白檔名、信箱與憑證；
+ * 僅保留本機 loopback 靜態 bundle 的純檔名與行列號（不含 query/hash/host）以利排查堆疊。
  * @param {unknown} rawText
  * @returns {string}
  */
@@ -134,21 +156,37 @@ export function sanitizeErrorText(rawText) {
   const text = typeof rawText === 'string' ? rawText : String(rawText ?? '');
   const collapsed = collapseWhitespace(text);
   if (!collapsed) return '(empty error)';
-  const redacted = collapsed
-    .replace(LOCAL_URI_PATTERN, '[redacted-uri]')
-    .replace(NETWORK_URL_PATTERN, (_full, _host, pathPart, lineCol) => {
-      const candidate = typeof pathPart === 'string' ? pathPart : '';
-      const suffix = typeof lineCol === 'string' ? lineCol : '';
-      return LOCAL_BUNDLE_PATH_PATTERN.test(candidate) ? `${candidate}${suffix}` : '[redacted-url]';
-    })
-    .replace(BEARER_SECRET_PATTERN, 'Bearer [redacted-secret]')
-    .replace(KEY_VALUE_SECRET_PATTERN, '[redacted-secret]')
-    .replace(TOKEN_BLOB_PATTERN, '[redacted-secret]')
-    .replace(EMAIL_PATTERN, '[redacted-email]')
-    .replace(UNIX_PRIVATE_PATH_PATTERN, '[redacted-path]')
-    .replace(WINDOWS_PATH_PATTERN, '[redacted-path]')
-    .replace(PRIVATE_FILENAME_PATTERN, '[redacted-file]');
-  return truncateCodePoints(redacted, MAX_ERROR_CHARS);
+
+  // 挑選不存在於原文的安全佔位前綴，避免本機 bundle 行號（如 /main.js:142:8）被副檔名遮罩吃掉。
+  let markerPrefix = 'DSBUNDLELOC';
+  while (collapsed.includes(markerPrefix)) markerPrefix += 'X';
+  /** @type {string[]} */
+  const preservedLocations = [];
+  const withUrlPlaceholders = collapsed.replace(NETWORK_URL_PATTERN, (_full, host, pathPart, lineCol, offset) => {
+    const candidateHost = typeof host === 'string' ? host : '';
+    const candidatePath = typeof pathPart === 'string' ? pathPart : '';
+    const suffix = typeof lineCol === 'string' ? lineCol : '';
+    const prevChar = offset > 0 ? collapsed[offset - 1] : '';
+    if (prevChar !== ':' && isLoopbackHost(candidateHost) && LOCAL_BUNDLE_PATH_PATTERN.test(candidatePath)) {
+      const token = `${markerPrefix}${preservedLocations.length}END`;
+      preservedLocations.push(`${candidatePath}${suffix}`);
+      return token;
+    }
+    // 非 loopback 網址或包覆於 blob:/file: 等協定內的網址立即遮罩，避免後續冪等掃描誤留路徑。
+    return ' [redacted] ';
+  });
+  // 對已淨化的純單層靜態 bundle 行號保持冪等（例如 buildDevFeedbackSnapshot 二次驗證緩衝區訊息）。
+  const withPlaceholders = withUrlPlaceholders.replace(STANDALONE_BUNDLE_LOC_PATTERN, match => {
+    const token = `${markerPrefix}${preservedLocations.length}END`;
+    preservedLocations.push(match);
+    return token;
+  });
+
+  let redacted = redactLine(withPlaceholders);
+  for (let i = 0; i < preservedLocations.length; i++) {
+    redacted = redacted.replaceAll(`${markerPrefix}${i}END`, preservedLocations[i]);
+  }
+  return truncateCodePoints(redacted.replace(/\s+/g, ' ').trim(), MAX_ERROR_CHARS);
 }
 
 /**
@@ -254,22 +292,19 @@ function sanitizeStageToken(stage) {
 }
 
 /**
- * 清洗測試者主動填寫的觀察文字：保留換行以利重現步驟閱讀，但同樣遮罩意外貼入的憑證與本機家目錄。
+ * 清洗測試者主動填寫的觀察文字：保留換行以利重現步驟閱讀，並逐行套用與錯誤訊息一致的線性隱私遮罩
+ * （URL／signed link、email、路徑、中文與含空白檔名、JSON 帶引號機密鍵值與 token）。
  * @param {unknown} rawNote
  * @returns {string}
  */
 function sanitizeTesterNote(rawNote) {
   if (typeof rawNote !== 'string') return '';
-  const normalized = rawNote
+  const sanitizedLines = rawNote
     .replace(/\r\n?/g, '\n')
-    .replace(LOCAL_URI_PATTERN, '[redacted-uri]')
-    .replace(BEARER_SECRET_PATTERN, 'Bearer [redacted-secret]')
-    .replace(KEY_VALUE_SECRET_PATTERN, '[redacted-secret]')
-    .replace(TOKEN_BLOB_PATTERN, '[redacted-secret]')
-    .replace(UNIX_PRIVATE_PATH_PATTERN, '[redacted-path]')
-    .replace(WINDOWS_PATH_PATTERN, '[redacted-path]')
-    .trim();
-  return truncateCodePoints(normalized, MAX_NOTE_CHARS);
+    .split('\n')
+    .map(line => collapseWhitespace(line))
+    .map(line => (line ? redactLine(line).replace(/\s+/g, ' ').trim() : ''));
+  return truncateCodePoints(sanitizedLines.join('\n').trim(), MAX_NOTE_CHARS);
 }
 
 /**

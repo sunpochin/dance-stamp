@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { newLibrary, validateBackup, migrateLibrary, parseBackup, planBackupImport, tables } from '../../web/library.js'
 import { assembleChunks } from '../../web/recorder.js'
+import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus } from '../../web/operation-lifecycle.js'
 import { sourceForVm, vmCoverageContext } from '../app-coverage/instrument'
 
 type Mode = 'complete' | 'error-abort' | 'error-stuck' | 'pending' | 'cancel-stuck'
@@ -155,7 +156,7 @@ test('合法中斷錄影備份在讀回補齊 runtime 狀態後，仍可正常�
   let exported: Blob | undefined, unconfirmed = false, downloaded = 0
   const main = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
   const source = ['saveData', 'downloadBackup'].map(name => main.match(new RegExp('(?:async )?function ' + name + '\\([^]*?\\n}'))![0]).join('\n')
-  const context: any = { state: read, writeLibrary: storage.writeLibrary, validateBackup, Blob, Date, structuredClone, renderLibrary() {},
+  const context: any = { state: read, demoActive: false, writeLibrary: storage.writeLibrary, validateBackup, Blob, Date, structuredClone, renderLibrary() {},
     $: () => ({ open: false }), urlFor: (_key: string, blob: Blob) => { exported = blob; return 'blob:synthetic-backup' },
     document: { createElement: () => ({ click() { downloaded++ } }) }, storageUnconfirmed: () => unconfirmed, status() {},
   }
@@ -223,7 +224,7 @@ test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存�
     const read = await storage.readLibrary()
     let exported: Blob | undefined, unconfirmed = false, downloaded = 0
     const context: any = {
-      state: read, writeLibrary: storage.writeLibrary, validateBackup, Blob, Date, structuredClone, renderLibrary() {},
+      state: read, demoActive: false, writeLibrary: storage.writeLibrary, validateBackup, Blob, Date, structuredClone, renderLibrary() {},
       $: () => ({ open: false, textContent: '' }), urlFor: (_key: string, blob: Blob) => { exported = blob; return 'blob:synthetic-backup' },
       document: { createElement: () => ({ click() { downloaded++ } }) }, storageUnconfirmed: () => unconfirmed, status() {},
     }
@@ -350,10 +351,10 @@ test('產品操作在未知保存後退出忙碌：保留原片／VS URL，可�
   node('media-dialog').open = true; node('relink-file').value = 'synthetic candidate'
   const document = { body: {}, documentElement: {}, activeElement: null as any, createElement: () => node('new-download') }; document.activeElement = document.body
   const context: any = { ...storage, writeLibrary: storage.writeLibrary, validateBackup, structuredClone, crypto, Blob, Error, AbortController, document, reference, self,
-    $: node, status: (text: string) => { node('status').textContent = text }, releaseCamera() {}, stopPractice() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateSourceTimelines() {}, renderLibrary() {}, report() {}, focusControl() {},
-    ready: Promise.resolve(), comparisonSave: Promise.resolve(), state: structuredClone(db.record), active: null, operationFocus: null, operationTrigger: null, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
-    // 載入狀態也讀取待重連 ID；補足真實頁面初值，保留既有未確認保存斷言。
-    pendingLinkId: null, shareSending: false, shareDraft: null, relinkDraft: null, camera: null, referenceDurationMs: 15000, selfDurationMs: 15000, currentVideoId: data.videos[0].id, activeTakeId: takeId, pendingTakeId: null, existingMode: true,
+    $: node, status: (text: string) => { node('status').textContent = text }, releaseCamera() {}, gestureRemote: { disable() {} }, stopPractice() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateSourceTimelines() {}, renderLibrary() {}, report() {}, focusControl() {},
+    ready: Promise.resolve(), comparisonSave: Promise.resolve(), state: structuredClone(db.record), active: null, operationFocus: null, operationTrigger: null, comparisonPlayback: null, operationMachine: createOperationMachine(), transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
+    // 載入狀態也讀取待重連 ID 與範例沙盒旗標；補足真實頁面初值，保留既有未確認保存斷言。
+    pendingLinkId: null, demoActive: false, shareSending: false, shareDraft: null, relinkDraft: null, camera: null, referenceDurationMs: 15000, selfDurationMs: 15000, currentVideoId: data.videos[0].id, activeTakeId: takeId, pendingTakeId: null, existingMode: true,
     currentReferenceFile: new Blob(['reference']), takeBlob: new Blob(['self']), outputBlob: new Blob(['synthetic VS']), outputAssetId: null, urls,
     URL: { createObjectURL(blob: Blob) { const url = 'blob:backup-' + blobs.size; blobs.set(url, blob); return url }, revokeObjectURL(url: string) { revoked.push(url) } },
   }
@@ -409,9 +410,9 @@ test('佇列等待期間轉為未確認，真正「準備下一段」控制器�
     const context: any = { storageUnconfirmed: storage.storageUnconfirmed, storageUnconfirmedMessage: storage.storageUnconfirmedMessage,
       $: node, active: null, document: { activeElement: null, body: {}, documentElement: {} },
       ready: gate === 'ready' ? saving : Promise.resolve(), comparisonSave: gate === 'comparisonSave' ? saving : Promise.resolve(),
-      AbortController, Error, operationTrigger: null, operationFocus: null, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
+      AbortController, Error, operationTrigger: null, operationFocus: null, comparisonPlayback: null, operationMachine: createOperationMachine(), transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
       reference: { pause() {}, controls: true }, self: { pause() {}, removeAttribute() { sourceChanges++ }, load() { sourceChanges++ }, controls: true },
-      stopPractice() {}, releaseCamera() {}, status() {}, showStorageRecovery() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateControls() {}, report() {}, focusControl() {},
+      stopPractice() {}, releaseCamera() {}, gestureRemote: { disable() {} }, status() {}, showStorageRecovery() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateControls() {}, report() {}, focusControl() {},
       takeBlob: original, selfDurationMs: 15000, activeTakeId: 'synthetic take', pendingTakeId: null, urls,
       URL: { revokeObjectURL(url: string) { revoked.push(url) } }, confirm() { confirmations++; return true },
     }

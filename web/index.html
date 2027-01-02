@@ -12,7 +12,7 @@
   <header><span class="eyebrow">DANCE STAMP / WEB PREVIEW</span><h1>看示範影片，對照練習影片。</h1>
     <p>先選示範影片，再選練習影片；對齊同一個動作，一起看、存成左右並排或疊影影片。</p>
     <!-- 另開工具以保留原工作台的當次影片，不能靠重新載入找回未保存的 File。 -->
-    <div class="actions"><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-cloud">個人雲端／影片連結</button></div>
+    <div class="actions"><button type="button" id="try-demo" class="demo-trigger">試用內建範例（免上傳）</button><button type="button" id="clear-demo" hidden>清除範例</button><a href="/metronome.html" target="_blank" rel="noopener">節拍器／偵測 BPM（另開分頁） →</a><button type="button" id="open-cloud">個人雲端／影片連結</button><button type="button" id="open-feedback">複製診斷回饋</button></div>
     <nav class="actions" aria-label="練習入口" data-deferred><button type="button" id="existing-mode" aria-pressed="false">比較已有影片</button><a href="#library-panel">繼續之前的練習</a></nav>
     <!-- 顯示受測瀏覽器，讓使用者先選能重現完整流程的環境。 -->
     <p class="notice" data-deferred>桌面 Chrome 預覽版。筆記及完成的自拍保存在此瀏覽器，請定期備份；Safari 匯出與手機支援尚未通過驗收。</p>
@@ -23,6 +23,12 @@
     </aside>
   </header>
   <div class="statusbar"><p id="status" role="status" aria-live="polite" aria-atomic="true">先選左邊示範影片，再選右邊練習影片。</p><div class="status-actions"><button type="button" id="pause-comparison" hidden>一起暫停</button><button type="button" id="stop" class="stop">停止／取消</button></div></div>
+  <!-- data-comparison-only 會暫藏 #practice；另置輕量範例導覽列，讓訪客能直接點示範標記與 A–B 循環。 -->
+  <aside id="demo-strip" class="demo-strip" aria-label="內建範例導覽" hidden>
+    <p id="demo-summary">內建合成範例（100% 本機產生，無真人影像，不會覆蓋既有筆記）。</p>
+    <div id="demo-markers" class="actions"></div>
+    <div class="actions"><button type="button" id="demo-align">套用 +0.250 秒對齊</button><button type="button" id="demo-loop">A–B 循環第 1 組八拍</button></div>
+  </aside>
   <section id="storage-recovery" aria-labelledby="storage-recovery-title" hidden>
     <h2 id="storage-recovery-title">保存狀態未確認</h2>
     <p role="alert">瀏覽器沒有確認這次保存是否完成或回復。本頁暫停儲存，保留目前原片與可下載的 VS，請先使用下方影片下載連結另存。</p>
@@ -73,8 +79,8 @@
           <input id="reference-seek" type="range" min="0" max="1" step="0.01" value="0" aria-describedby="reference-seek-help reference-chosen-start" disabled>
           <div id="reference-ruler" class="time-ruler" aria-hidden="true"><span>0 秒</span><span>—</span></div>
           <p id="reference-chosen-start" class="chosen-start">尚未選片</p>
-          <div id="reference-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
-          <p id="reference-seek-help" class="hint">拖尺找到動作，或用方向鍵微調 0.01 秒；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
+          <div id="reference-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-frame-step="-1" aria-label="老師影片往前 1 格" disabled>−1 格</button><button type="button" data-frame-step="1" aria-label="老師影片往後 1 格" disabled>+1 格</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
+          <p id="reference-seek-help" class="hint">拖尺找到動作，用方向鍵微調 0.01 秒，或按 ±1 格（Shift+←／→、,／.，30fps）；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
         </div>
         <div class="actions"><button type="button" id="reference-start" disabled>老師當下畫面設為起點</button><button type="button" id="reference-end" disabled>老師當下畫面設為結尾</button></div>
         <button type="button" id="confirm-link" hidden>已預覽，確認連結到這份筆記</button>
@@ -103,8 +109,8 @@
           <input id="self-seek" type="range" min="0" max="1" step="0.01" value="0" aria-describedby="self-seek-help self-chosen-start" disabled>
           <div id="self-ruler" class="time-ruler" aria-hidden="true"><span>0 秒</span><span>—</span></div>
           <p id="self-chosen-start" class="chosen-start">尚未選片</p>
-          <div id="self-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
-          <p id="self-seek-help" class="hint">拖尺找到動作，或用方向鍵微調 0.01 秒；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
+          <div id="self-seek-buttons" class="actions"><button type="button" data-seek="-0.1" disabled>往前 0.1 秒</button><button type="button" data-frame-step="-1" aria-label="我的影片往前 1 格" disabled>−1 格</button><button type="button" data-frame-step="1" aria-label="我的影片往後 1 格" disabled>+1 格</button><button type="button" data-seek="0.1" disabled>往後 0.1 秒</button></div>
+          <p id="self-seek-help" class="hint">拖尺找到動作，用方向鍵微調 0.01 秒，或按 ±1 格（Shift+←／→、,／.，30fps）；再按下方「設為起點」。拖曳不會改掉已設的起點。</p>
         </div>
         <div id="preview-frame" class="preview-frame" hidden><video id="preview" aria-label="相機即時取景預覽" playsinline muted hidden></video><div class="body-guide" aria-hidden="true"></div></div>
         <button type="button" id="self-start" disabled>我的當下畫面設為起點</button>
@@ -150,7 +156,13 @@
     <p class="hint">比較原速預設 1×；上方速度控制示範影片的播放速度。改起訖或速度會另存比較，保留原配方與舊輸出。每段比較最多 5 分鐘。</p>
     <p id="audio-status" class="hint">只播放老師影片的聲音，我的影片靜音。</p>
     <p class="hint" id="comparison-pitch-status">比較預覽與 VS 的聲音會隨速度變調，以維持聲畫同步。</p>
-    <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status" type="range" min="0" max="1" value="0" step="0.01"></label>
+    <label>共同時間線（秒）<input id="scrub" aria-describedby="intersection audio-status frame-shortcut-help" type="range" min="0" max="1" value="0" step="0.01"></label>
+    <div id="comparison-frame-controls" class="actions">
+      <button type="button" id="frame-prev" aria-keyshortcuts=", Shift+ArrowLeft" disabled>−1 格</button>
+      <span id="frame-readout" class="frame-readout" aria-live="off">0.000 秒 · 第 0 格</span>
+      <button type="button" id="frame-next" aria-keyshortcuts=". Shift+ArrowRight" disabled>+1 格</button>
+    </div>
+    <p id="frame-shortcut-help" class="hint">快捷鍵：, 或 Shift+← 往前 1 格；. 或 Shift+→ 往後 1 格（依 30fps ≈ 1/30 秒微調並夾在合法範圍）。定格圖會依目前輸出畫面模式下載高解析 PNG，不覆寫影片或筆記。</p>
     <p id="intersection">選好右邊練習影片後，這裡會顯示可比較的長度。</p>
     <section class="diff-hotspots" aria-labelledby="diff-hotspots-title">
       <h3 id="diff-hotspots-title">Top-3 動作差異熱點（不打分數）</h3>
@@ -160,6 +172,8 @@
       <ol id="diff-hotspots-list" class="hotspot-list" aria-label="最值得重看的動作差異時間點" hidden></ol>
     </section>
   </fieldset>
+  <!-- 獨立於 #compare 外，預覽播放時 operation() 停用 #compare 仍可由 updateFrameControls() 單獨控管定格截圖按鈕。 -->
+  <div id="snapshot-export-actions" class="actions"><button type="button" id="snapshot-export" disabled>匯出定格對照圖（PNG）</button></div>
   <!-- 監聽切換獨立於 #compare 外，共同預覽播放中仍可即時切換左／右耳而不必先暫停。 -->
   <section id="audio-monitor-section" aria-labelledby="audio-monitor-title">
     <h2 id="audio-monitor-title">預覽音訊監聽（僅限預覽）</h2>
@@ -187,7 +201,7 @@
   <section aria-labelledby="side-title">
     <h2 id="side-title">左右比較 · 並排看動作</h2>
     <p class="hint">左邊看示範，右邊看自己；使用上方的起點、鏡像與共同時間線對齊。</p>
-    <div class="actions"><button type="button" id="play" aria-controls="canvas adjusted-side-canvas" disabled>播放左右比較</button></div>
+    <div class="actions"><button type="button" id="play" aria-controls="canvas adjusted-side-canvas" disabled>播放左右比較</button><button type="button" id="side-snapshot" disabled>匯出並排定格 PNG</button></div>
     <!-- 局部放大鏡預設 1× 全身，維持原並排與匯出行為；兩側共用同一組縮放與平移，鏡像側自動反轉水平平移方向。 -->
     <fieldset id="loupe-controls" class="loupe-controls" aria-describedby="loupe-status" disabled><legend>同步局部放大鏡 · 看腳步與手勢框架</legend>
       <p id="loupe-status" class="hint" role="status">先選好老師與自己的影片，並確認兩片有共同的比較區間，即可使用腳步／手勢局部放大鏡。</p>
@@ -239,7 +253,7 @@
   <section aria-labelledby="overlay-title">
     <h2 id="overlay-title">疊影比較 · 看動作差在哪裡</h2>
     <p id="overlay-help" class="hint">把老師變成半透明，和自己重疊看。先用上方起點、偏移與鏡像對齊；暫停後可拖動共同時間線逐段比較。</p>
-    <div class="actions"><button type="button" id="overlay-play" aria-controls="overlay-canvas" disabled>播放疊影比較</button></div>
+    <div class="actions"><button type="button" id="overlay-play" aria-controls="overlay-canvas" disabled>播放疊影比較</button><button type="button" id="overlay-snapshot" disabled>匯出疊影定格 PNG</button></div>
     <label><span>老師可見度 <output id="overlay-opacity-value" for="overlay-opacity">50%</output></span><input id="overlay-opacity" type="range" min="0" max="100" step="1" value="50" aria-describedby="overlay-help" disabled></label>
     <p class="hint">往左讓老師更透明，0% 只看自己；往右讓老師更清楚。兩片的拍攝角度與人物大小越接近，越容易比。</p>
     <div class="overlay-workspace">
@@ -303,6 +317,50 @@
     <p id="contact-sheet-status" class="hint" role="status">先選好示範影片，即可產生「僅老師示範」小抄卡；載入練習影片後開放並排與疊影模式。</p>
     <img id="contact-sheet-preview" class="contact-sheet-preview" alt="8 拍分解動作小抄卡預覽" hidden>
   </section>
+  <!-- 語音報速提示獨立於 #compare 與 [data-deferred] 外，確保精簡介面與未選雙片時仍可檢視隱私說明並啟用或停用。 -->
+  <section id="voice-cue-section" class="voice-cue-bar" aria-labelledby="voice-cue-title">
+    <h2 id="voice-cue-title">語音報速提示（本機離線）</h2>
+    <label class="voice-cue-toggle">
+      <input id="voice-cue-toggle" type="checkbox" switch aria-describedby="voice-cue-privacy voice-cue-status">
+      啟用本機語音報速與喊拍提示
+    </label>
+    <p id="voice-cue-privacy" class="hint">預設關閉。僅使用瀏覽器內建且經標記為本機離線服務（localService）的中文語音，免費、不退回遠端語音服務、不上傳影片或資料，也不干擾示範音軌與節拍器。</p>
+    <p id="voice-cue-status" class="hint" role="status" aria-live="polite" aria-atomic="true">預設關閉；需要時再開啟本機語音報速提示。</p>
+  </section>
+  <!-- 自動爬坡加速預設收合且置於 #practice 之外，避免被精簡介面暫藏；尚未載入老師影片前由 CSS 收起。 -->
+  <section id="ramp-panel" class="ramp-panel" aria-labelledby="ramp-title">
+    <fieldset id="ramp-controls" class="ramp-controls" disabled>
+      <div class="ramp-header">
+        <h3 id="ramp-title">自動爬坡加速練習</h3>
+        <label class="check-label" for="ramp-enabled"><input id="ramp-enabled" type="checkbox">啟用自動爬坡</label>
+      </div>
+      <p id="ramp-intro" class="hint">每跳完一次 A–B 片段自動加速，輪間提供倒數喘氣緩衝；不改變原本的單純 A–B 循環與手動變速。</p>
+      <div id="ramp-config" hidden>
+        <div class="settings">
+          <label for="ramp-start">起始速度（×）<input id="ramp-start" type="number" min="0.25" max="2" step="0.05" value="0.6" aria-describedby="ramp-intro"></label>
+          <label for="ramp-target">目標速度（×）<input id="ramp-target" type="number" min="0.25" max="2" step="0.05" value="1.0" aria-describedby="ramp-intro"></label>
+          <label for="ramp-mode">爬坡方式<select id="ramp-mode"><option value="step" selected>每輪固定增量</option><option value="rounds">指定總輪數</option></select></label>
+          <label id="ramp-step-label" for="ramp-step">每輪增量（+×）<input id="ramp-step" type="number" min="0.05" max="1.5" step="0.05" value="0.1"></label>
+          <label id="ramp-rounds-label" for="ramp-rounds" hidden>總輪數<input id="ramp-rounds" type="number" min="1" max="32" step="1" value="4"></label>
+          <label for="ramp-rest-mode">輪間倒數緩衝<select id="ramp-rest-mode"><option value="seconds" selected>秒數倒數（免 BPM）</option><option value="beats">拍數倒數（預設 4 拍，依已保存 BPM）</option></select></label>
+          <label id="ramp-rest-beats-label" for="ramp-rest-beats" hidden>倒數拍數<input id="ramp-rest-beats" type="number" min="1" max="16" step="1" value="4"></label>
+          <label id="ramp-rest-seconds-label" for="ramp-rest-seconds">倒數秒數（0–10 秒）<input id="ramp-rest-seconds" type="number" min="0" max="10" step="0.5" value="3"></label>
+        </div>
+        <p id="ramp-plan" class="hint"></p>
+        <div class="ramp-progress-box">
+          <p id="ramp-status" class="ramp-status" role="status" aria-live="polite">尚未開始爬坡練習。</p>
+          <p id="ramp-countdown" class="ramp-countdown" aria-live="off" hidden></p>
+          <progress id="ramp-progress" max="1" value="0" aria-label="爬坡練習輪次進度"></progress>
+        </div>
+        <div class="actions">
+          <button type="button" id="ramp-start-btn" class="primary">開始爬坡</button>
+          <button type="button" id="ramp-pause-btn" hidden>暫停</button>
+          <button type="button" id="ramp-stop-btn" hidden>停止爬坡</button>
+          <button type="button" id="ramp-reset-btn">重設</button>
+        </div>
+      </div>
+    </fieldset>
+  </section>
   <p id="beat-position" data-deferred>尚未設定拍點；仍可使用秒數與秒倒數。</p>
   <div class="beat-guide-bar" data-deferred>
     <label class="beat-guide-toggle"><input id="beat-guide" type="checkbox" switch aria-describedby="beat-guide-status">疊加微弱拍點引導</label>
@@ -345,6 +403,23 @@
     </div>
     <div class="actions"><button type="button" id="set-a">當下設為 A</button><button type="button" id="set-b">當下設為 B</button><button type="button" id="loop">開始 A–B 循環</button><button type="button" id="mark">標記當下時間</button></div>
     <p id="loop-status" class="hint">A–B 使用上方片段起訖；練習不限制影片長度，錄影最多 60 秒。</p>
+    <section id="gesture-remote-panel" class="gesture-remote" aria-labelledby="gesture-remote-title" aria-describedby="gesture-remote-privacy">
+      <h3 id="gesture-remote-title">免碰手機手勢遙控（本機試驗）</h3>
+      <p id="gesture-remote-privacy" class="hint">只有點按「開啟手勢遙控」才會請求前鏡頭（不用麥克風）。影像只留在此裝置，絕不上傳；關閉、取消或離頁會立即釋放相機。</p>
+      <div class="actions"><button type="button" id="gesture-remote-toggle" aria-pressed="false" aria-controls="gesture-remote-preview gesture-remote-status">開啟手勢遙控</button></div>
+      <p id="gesture-remote-status" class="hint" role="status" aria-live="polite" aria-atomic="true">手勢遙控已關閉，未開啟相機。</p>
+      <label for="gesture-remote-progress">穩定停留進度（須靜止滿 1.5 秒）<progress id="gesture-remote-progress" max="1" value="0">0%</progress></label>
+      <p id="gesture-remote-cooldown" class="hint" aria-live="off"></p>
+      <video id="gesture-remote-preview" class="mirror" aria-label="手勢遙控本機前鏡頭預覽（不上傳）" playsinline muted hidden></video>
+      <fieldset class="gesture-legend"><legend>手勢指令與快捷按鈕</legend>
+        <div class="gesture-legend-grid">
+          <button type="button" id="gesture-action-replay" aria-label="重播目前 A–B 循環（對應手勢：舉右手停住 1.5 秒）">重播 A–B（舉右手）</button>
+          <button type="button" id="gesture-action-toggle" aria-label="暫停或播放示範影片（對應手勢：雙手舉過頭交叉停住 1.5 秒）">暫停／播放（頭頂交叉）</button>
+          <button type="button" id="gesture-action-rate" aria-label="切換降速 1 倍、0.75 倍、0.5 倍循環（對應手勢：雙手叉腰停住 1.5 秒）">切換降速（雙手叉腰）</button>
+        </div>
+      </fieldset>
+      <p class="hint">目前建置版尚未內建 33 點骨架模型，開啟鏡頭後可先確認遠距取景與關閉釋放；自動手勢辨識待後續本機骨架來源接入，仍可隨時點按上方按鈕或鍵盤操作。</p>
+    </section>
     <form id="marker-form" hidden><label>標記標題<input id="marker-title" maxlength="500" required></label><div class="settings"><label>起點（秒）<input id="marker-start" type="number" min="0" step="0.001" required></label><label>終點（可留空）<input id="marker-end" type="number" min="0" step="0.001"></label></div><label>所屬動作<select id="marker-move"><option value="">不連結動作</option></select></label><label>筆記<textarea id="marker-note" maxlength="20000" rows="3"></textarea></label><button type="submit">儲存標記</button><button id="cancel-marker" type="button">取消編輯</button></form>
     <ul id="markers"></ul>
     <div class="actions"><button type="button" id="copy-reference">保存示範副本到此瀏覽器</button><button type="button" id="remove-copy">移除本機示範副本</button></div>
@@ -505,6 +580,20 @@
     <p class="hint">中斷連接會停止傳輸、清除當次憑證。雲端檔案及既有公開連結仍保留；撤銷 App 授權、刪除雲端檔案與停止公開分享是不同操作。</p>
     <p><a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google 授權管理</a> · <a href="https://drive.google.com/" target="_blank" rel="noopener noreferrer">前往 Drive 管理容量與檔案</a></p>
     <button type="button" id="cloud-close">停止工作並關閉，保留原資料</button>
+  </dialog>
+  <!-- 診斷回饋入口與彈窗置於精簡模式與禁用 fieldset 之外，確保卡住或儲存未確認時仍可一鍵複製匿名資訊。 -->
+  <dialog id="feedback-dialog" aria-labelledby="feedback-title" aria-describedby="feedback-privacy-note">
+    <h2 id="feedback-title">匿名診斷回饋小卡</h2>
+    <p id="feedback-privacy-note" class="hint">完全本機產生，不會自動上傳，不含影片、檔名、路徑、網址與筆記正文；請先核對下方預覽內容，再自行複製貼給開發者。</p>
+    <label for="feedback-note">卡點描述（選填，純文字輸出）<textarea id="feedback-note" rows="3" maxlength="500" placeholder="例如：在 0.75× 按輸出 VS 時卡住，畫面沒有動…"></textarea></label>
+    <label for="feedback-preview">將複製的 Markdown 內容（唯讀預覽）<textarea id="feedback-preview" rows="12" readonly></textarea></label>
+    <p id="feedback-status" class="hint" role="status" aria-live="polite"></p>
+    <div class="actions feedback-dialog-actions">
+      <button type="button" id="feedback-copy" class="primary">一鍵複製 Markdown</button>
+      <button type="button" id="feedback-select">選取全部（手動複製）</button>
+      <button type="button" id="feedback-stop" class="stop" hidden>停止／取消目前媒體操作</button>
+      <button type="button" id="feedback-close">關閉</button>
+    </div>
   </dialog>
   <footer data-deferred>免費 · 非商用 · 影片預設留在裝置</footer>
 </main></body></html>
