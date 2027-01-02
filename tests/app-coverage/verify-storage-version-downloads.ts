@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
 import { validateBackup } from '../../web/library.js'
+import { isAppSourceFile } from '../../scripts/web-assets'
 const root = resolve(import.meta.dir, '../..'), sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 assert.equal(Bun.version, readFileSync(resolve(root, '.bun-version'), 'utf8').trim())
 const currentHead = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: root }); assert.equal(currentHead.exitCode, 0)
@@ -20,7 +21,7 @@ const raw = readFileSync(path), run = JSON.parse(raw.toString())
 assertDownloadRunPlan(run, Boolean(process.argv[2])); assert.equal(run.status, 'passed'); assert.equal(run.errors.length, 0)
 assert.equal(run.cleanup.browserClosed, true); assert.equal(run.cleanup.serverStopped, true); assert.equal(run.cleanup.lockRetained, false)
 assert.equal(run.runnerSha256, sha(readFileSync(resolve(root, 'tests/app-coverage/run-app.ts'))))
-assert.deepEqual(Object.keys(run.sourceHashes).sort(), readdirSync(resolve(root, 'web')).filter(name => name.endsWith('.js')).map(name => 'web/' + name).sort())
+assert.deepEqual(Object.keys(run.sourceHashes).sort(), readdirSync(resolve(root, 'web')).filter(isAppSourceFile).map(name => 'web/' + name).sort())
 for (const [file, hash] of Object.entries(run.sourceHashes)) assert.equal(sha(readFileSync(resolve(root, file))), hash)
 const scenario = run.scenarios.find(row => row.name === 'storage-version-change'); assert.equal(scenario.status, 'passed')
 const result = scenario.result; assert.equal(result.scenarioSha256, sha(readFileSync(resolve(root, 'tests/browser/storage-version-change.js'))))

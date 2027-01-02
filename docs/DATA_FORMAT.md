@@ -217,6 +217,22 @@ v2 的 `exports[].presentation` 是可選欄位；缺少時沿用左右並排。
 
 沒有改 IndexedDB schema 或重寫舊輸出。外觀是成品快照；重新開啟比較不會自動復原滑桿。成品重連／下載仍取真正媒體 bytes，不因欄位而轉碼。
 
+## 雙人舞角色與多視角標籤（#351）
+
+白話說：老師上完雙人舞課常拍「正面／背面」或「Lead 男步／Follow 女步」兩三支示範片。現在只要把它們的標記連到同一個動作，就能替每支示範片加上「角色」和「視角」小貼紙，練習時一鍵切換，不必跳回清單找片；而且舊備份完全不用搬家也能直接打開。
+
+- **嚴格維持 `schemaVersion: 2`（不升版）**：為避免與進行中的 v3 準備流程提案衝突，本變更**不新增資料表、不升級 `schemaVersion`、不改 IndexedDB store version**。
+- **Video 選填欄位**：
+  - `role?: 'lead' | 'follow' | 'solo' | 'unspecified'`：僅允許上述四種字串（以 `Object.hasOwn` 驗證，拒絕原型鍵與任意字串）。未填寫時欄位保持省略。
+  - `angleLabel?: string`：選填視角標籤（例如「正面」、「背面」、「側面」），上限 200 字元；UI 清空即移除欄位，未填寫時保持省略。
+- **向下相容與分享邊界**：
+  - 既有 v1／v2 備份缺少 `role`／`angleLabel` 時不補寫預設欄位，正規化與往返序列化保持一致；`schemaVersion: 3` 仍會被拒絕。
+  - `createShare` 維持既有隱私允許清單（`note`、`teacher`、`danceStyle`、`recordedDate`、`originalName`），**不會**自動夾帶 `role` 或 `angleLabel`。
+- **搜尋、多視角群組與衝突重匯**：
+  - 同一個 `Move` 透過既有 `Marker.moveId` 關聯多支 `Video`，各自保留獨立的 `beatGrid`、標記、reference `Asset`、take 與比較配方。
+  - 篩選 `role: 'unspecified'` 會一併涵蓋尚未填寫角色的舊影片；`angleLabel` 採 NFKC 不分大小寫子字串比對。
+  - `planBackupImport` 會把 `role`／`angleLabel` 納入 canonical 比對；若同一影片的角色或視角與本機不同，會建立獨立副本並重寫下游關聯，重匯保持冪等。
+
 ## 離線「練舞小卡 QR Code」輕量格式（#350）
 
 白話說，這張小卡就像寫給舞伴的小紙條，只寫舞名、BPM、第 1 拍和幾句關鍵拍點，塞得進一張手機拍得到的 QR Code 裡；它自己有獨立的小格式編號，完全不會去改原本完整備份的儲存格式（`schemaVersion` 依然維持 `2`），收到小卡後再安全轉成新筆記，連上舞伴自己的影片就能開跳。

@@ -1,1 +1,1 @@
-{"extends":"./tsconfig.json","compilerOptions":{"lib":["ES2023","WebWorker"]},"include":["web/sw.js"],"exclude":[]}
+{"extends":"./tsconfig.json","compilerOptions":{"lib":["ES2023","WebWorker"]},"include":["web/sw.js","web/sw.ts"],"exclude":[]}

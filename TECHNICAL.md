@@ -67,6 +67,10 @@
 
 技術原理與取捨：在 [main.js](web/main.js) 抽出 `overlayAvailable()` 與 `syncOverlaySources(available)` 共用函式，並於 `updateIntersection()` 呼叫 `recipeSignature(value)` 比對 `outputRecipe` 之前先執行 `syncOverlaySources()`（同時間仍在 `updateOverlayControls()` 內保留相同呼叫以維持 `sources === overlaySources` 冪等性，避免打亂 `updateFrameControls()` 讀取 `$('export').disabled` 的既有順序）。與只在 `resetLoupe()` 後補寫 `#output-status` 的替代方案相比，先於 `recipeSignature(value)` 同步重設能一併消除 `resetOverlayLayout(false)`（疊影版面滑桿）與 `resetLoupe(false)` 雙重過期簽名誤差，且不觸動 `zoom-loupe.js` 核心幾何與任何資料 schema。同步於 [zoomLoupe.test.ts](tests/unit/zoomLoupe.test.ts) 為既有的最小 `CanvasRenderingContext2D`／`HTMLCanvasElement` 測試替身補上原因註解，並新增 VM 抽取回歸測試驗證 `loupe-export` 與疊影版面匯出後變更來源 URL 的 `#output-status` 行為；真實瀏覽器／真機手動點測本輪標記未驗證。
 
+**漸進將 `.js` 遷移至 `.ts`：Phase 1 建置與覆蓋率管線支援（[#330](https://github.com/sunpochin/dance-stamp/issues/330)，2026-12-30）**：白話說，以前瀏覽器只看得懂 `.js`，所以我們在 `web/` 裡寫 `.js` 再靠一大堆註解（JSDoc）提醒電腦「這是什麼資料」；這就像寫故事時每句話旁邊都要另外貼便利貼解釋，久了又累又容易漏掉檢查。現在我們先把「自動翻譯機」裝進建置與測試流程：以後 `web/` 裡只要把檔案改成 `.ts`，建置時就會自動翻譯成瀏覽器能直接跑的 `.js`，測試覆蓋率也能照常算分數，而且還沒改的舊 `.js` 照樣運作，不會跟目前正在進行的二十多個修改打架。
+
+技術決策與取捨：（1）於 [web-assets.ts](scripts/web-assets.ts) 新增 `isAppSourceFile`、`transpileWebTs`（使用 `Bun.Transpiler({ loader: 'ts', target: 'browser' })` 單檔去型別轉譯，並以 `scanImports` 拒絕所有非 `.js` 結尾的執行期相對／根路徑匯入與再匯出，避免 `Bundler` 解析模式放行瀏覽器原生 ESM 找不到的路徑）、`assertNoDuplicateWebSources` 與 `resolveWebSource`（同檔名 `.ts` 與 `.js` 不可並存，採 fail-closed 拒絕避免靜默遮蔽），並由 [build-web.ts](scripts/build-web.ts) 改以實際解析路徑交給 `Bun.build` 驗證及產出 `dist/web/*.js`，保留零 runtime 依賴、1:1 原生 ESM 輸出與 SW manifest SHA-256 指紋；同時在 `sw.js` 注入處加佔位符存在斷言，避免日後轉譯 `sw.ts` 時註解遭移除卻靜默產出空 manifest；（2）更新 [tsconfig.json](tsconfig.json)（啟用 `verbatimModuleSyntax: true`，強制型別匯入／再匯出明確加註 `type`，防止 `Bun.Transpiler` 殘留已抹除型別造成瀏覽器 `SyntaxError`）、[tsconfig.sw.json](tsconfig.sw.json) 與 `tests/app-coverage/`（[instrument.ts](tests/app-coverage/instrument.ts) 啟動即呼叫 `assertNoDuplicateWebSources` 防止重複來源混入分母、[unit-preload.ts](tests/app-coverage/unit-preload.ts)、[run-app.ts](tests/app-coverage/run-app.ts) 同時相容單雙引號版號替換、兩支 `verify-*-downloads.ts`），讓 `.ts` 先去型別再進 Istanbul 插樁且雜湊仍鎖定原始 `.ts` 檔；（3）排除在本輪一次性將全體 `web/*.js` 改名（目前有 20+ 個進行中 PR 編輯 `web/*.js`，一次改名會造成大量 rebase 衝突）、排除引入額外 bundler（如 Vite／esbuild）或改動第三方預編譯 `vision-*.js`。已知限制：`Bun.Transpiler` 不產出 source map，因此 `.ts` 覆蓋率位置目前對應轉譯後 JS 行號，且 `sw.ts` 仍受 manifest 註解佔位符斷言保護而暫緩遷移；本輪僅完成 Phase 1 管線與 [webTsPipeline.test.ts](tests/unit/webTsPipeline.test.ts) 單元測試，既有產品 `.js` 檔與真機流程未變動亦未重測；Phase 2（逐模組遷移 `web/*.js`、評估 `.ts` source map／`sw.ts` 注入方式並開啟 `noImplicitAny: true`）與 Phase 3（`tests/browser/`、`scripts/qa/` 遷移）列於 #330 追蹤。
+
 **Layer 2 白箱紅隊資安審計與信任邊界硬化（[#326](https://github.com/sunpochin/dance-stamp/issues/326)，2026-12-31）**：白話說，這次像把 Dance Stamp 的門鎖、信箱跟文件夾全部敲打檢查一遍，雖然沒有發現能偷密碼或亂跑壞程式的大洞，但補緊了幾個會讓程式卡死或誤信壞紀錄的小縫隙：像超多層疊在一起的假備份、寫壞的日期、藏了倒排字元偽裝副檔名的分享檔名、會蓋掉雲端真實狀態的本機暫存，還有不正規的雲端網址。詳細清單與白話／技術說明都保存在 repo 內的審計報告。
 
 技術決策：針對五大威脅域完成白箱審計（見 [審計證據](docs/evidence/issue-326-security-audit.md) 與對抗測試 [securityAudit.test.ts](tests/unit/securityAudit.test.ts)），確認 `wrangler.jsonc` 僅部署靜態資產 `./dist/web`（無 Worker API／KV／D1／R2），全 `web/` 零 `innerHTML`／`eval` HTML sink，安全標頭硬化則沿用開啟中之 PR #328（Refs #327）避免重複衝突。最小修補涵蓋：（1）`web/library.js` 將 `rejectDangerous` 改為顯式堆疊巡覽（上限 32 層／500,000 節點）並修補 `courseDate` 的 `Invalid Date` `RangeError`；（2）`web/cloud-snapshot.js` 重用 `rejectDangerous`、捕捉 JSON 解析例外、收緊 UUID regex 並對 `fileId !== null` 強制 `video/*` MIME；（3）`web/cloud-sharing.js` 擋除 C0/C1 與 Unicode bidi 檔名控制符並容忍缺失 `appProperties`；（4）`web/cloud-share-ui.js` 抽出 `mergeLocalShareJob` 讓遠端欄位優先、僅於 `operation`/`size` 吻合時補回本機核對雜湊與未送達收據；（5）`web/google-drive.js` 拒絕含 userinfo 的 URL、`upload()` 僅限 `/upload/drive/v3/` session、`authorize()` 先驗 `response.ok`；（6）`web/cloud-practice-ui.js`、`web/cloud-ui.js`、`web/storage.js` 收緊陣列、綁定型別與 UUID 邊界。排除提前改動 `webHeaders`（避免與 PR #328 衝突）及移除 `'wasm-unsafe-eval'`（MediaPipe WASM 必要）。線上 Cloudflare 邊緣行為、真實 Google OAuth 與真機仍標記未驗證。
@@ -1923,3 +1927,28 @@ stateDiagram-v2
    - **取捨**：不將無頭瀏覽器完整巡檢塞進預設 `bun run check`，保留 `bun run check` 的快速回饋；只有需要驗證瀏覽器互動時按需執行 `bun run playtest:web`（或先 `bun run build`）。
    - **退出碼約定**：`overallStatus === 'fail'` 回傳 exit code `1`；`pass` 與 `skip` 皆回傳 `0`，自動化呼叫端須檢查 JSON 的 `overallStatus` 欄位，不可只憑退出碼區分通過與略過。
    - **邊界聲明**：自動化無頭巡檢能抓到版面溢位、零寬高控制項與執行期例外，但**不等同真機觸控手感、聽感同步或實機相機錄影／匯出驗收**（見 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）。
+
+---
+
+## 58. 雙人舞 Lead／Follow 角色標籤與多角度示範片切換（#351）
+
+### 小朋友解說（ELI5）
+
+以前學雙人舞，老師有時會拍兩支影片：一支是「正面 Lead 男步」，一支是「背面 Follow 女步」。以前想換角度看，得先退出去重新翻資料夾找影片，很怕不小心把剛寫到一半的筆記弄丟。現在只要把兩支示範片貼上「角色（Lead／Follow／Solo）」和「視角（正面／背面／側面）」小貼紙，再連到同一個動作，畫面旁邊就會出現一排切換按鈕！按下切換前，它會先幫你檢查有沒有沒存檔的筆記或拍點；如果另一支影片剛好不在這台裝置上，它也會停下來提醒「缺片，需要另選原檔」並打開重連視窗，完全不會把你正在看的影片和其他角度的資料弄壞。
+
+### 技術原理與取捨
+
+1. **零升版向下相容資料模型（維持 `schemaVersion: 2`）**：
+   - 於 `Video` 新增選填欄位 `role?: 'lead' | 'follow' | 'solo' | 'unspecified'` 與 `angleLabel?: string`（≤200 字元），嚴格保持 `schemaVersion: 2` 與 IndexedDB store version `1`，避免與平行 PR #267（`preparations` v3）衝突。
+   - `web/library.js` 的 `validateBackup` 透過 `Object.hasOwn(videoRoles, v.role)` 嚴格拒絕非法角色字串與原型鍵；欄位未提供時保持省略，確保既有 v1／v2 備份與 `mergeBackup` 往返完全相容。
+   - `createShare` 維持既有允許清單，不自動將 `role`／`angleLabel` 納入分享 JSON。
+   - `matchesRoleAndAngle` 由 `web/library.js` 匯出，統一 `searchLibrary` 與多角度切換器的篩選語意（篩選 `unspecified` 一併匹配尚未填寫 `role` 的舊影片；`angleLabel` 採 NFKC 小寫子字串比對；角色或視角篩選啟用時不回傳無標記的孤立動作）。
+2. **純邏輯多角度模組（`web/multi-angle.js`）**：
+   - 新增零 DOM／IO 依賴的 `web/multi-angle.js` 並登記於 `scripts/web-assets.ts`（同步納入建置、本機伺服器、離線快取與打包白名單）。
+   - 重用既有 `Move` → `Marker.moveId` → `Video` 關聯（不新增第二份索引表、不破壞單片 `reference` asset 假設）：`listSiblingAnglesForVideo` 僅在同動作關聯至少 2 支不同影片時顯示 `#angle-switcher`，避免單片使用者多出空切換列；`listAnglesForMove` 供動作庫 `#move-results` 顯示角色／視角徽章與一鍵切換鈕。
+   - `evaluateAngleSwitchGuard` 固定防呆順序：先檢查目標存在／是否同片 → 阻擋未保存草稿（`beatDirty`、`marker-form`、`metadataDirty`、`moveDirty`）→ 檢查目標影片是否缺片（若缺片回傳含「缺片，需要另選原檔」的提示並指示導向既有 `openMediaRelink`，不切換 `currentVideoId` 或清空現有畫面）→ 若已有進行中比較則先要求確認，避免無聲清掉自拍預覽或跨角度錯綁 `activeTakeId`。
+   - `clampComparisonRangeForAngle` 在切換成功後保留原本的倍速、偏移與鏡像設定，僅將起訖時間安全夾限於新片長與 `MAX_COMPARISON_MS` 之內。
+3. **介面配置與資源安全取捨**：
+   - `#angle-switcher` 置於左側 `.video-card` 的 `#reference-stage` 下方，位於 `[data-deferred]` 與 `#compare` 之外，維持 `#358` 可見性／禁用邊界契約；同時於 `#practice` 新增 `#video-role`／`#video-angle`，並於 `#library-panel` 新增 `#library-role`／`#library-angle`。
+   - **取捨**：切換前透過 `loadCandidate` 先驗證並解碼目標視角影片，若解碼失敗或取消則還原原示範 URL／播放位置，且絕不改動原角度影片已儲存的 `beatGrid`、標記、take 或配方。若進行中比較經使用者確認切換，會明確解除舊角度 `activeTakeId` 並清空當次 `self` 預覽，避免後續編輯誤寫進原角度的 take；原角度的 take 與配方仍完整保留於 `state.data`。
+   - **未驗證邊界**：本功能目前以單元測試與純邏輯／VM 沙盒驗證，尚未完成手機 Safari／Chrome 實機多角度切換與重連驗收。

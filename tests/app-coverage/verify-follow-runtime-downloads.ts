@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
+import { isAppSourceFile } from '../../scripts/web-assets'
 const root = resolve(import.meta.dir, '../..'), sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 assert.equal(Bun.version, readFileSync(resolve(root, '.bun-version'), 'utf8').trim())
 const revision = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: root }); assert.equal(revision.exitCode, 0)
@@ -18,7 +19,7 @@ assert(realpathSync(path).startsWith(resolve(root, 'coverage') + '/')); assert.e
 assertDownloadRunPlan(run, Boolean(process.argv[2])); assert.equal(run.status, 'passed'); assert.equal(run.errors.length, 0)
 assert.equal(run.cleanup.browserClosed, true); assert.equal(run.cleanup.serverStopped, true); assert.equal(run.cleanup.lockRetained, false)
 assert.equal(run.runnerSha256, sha(readFileSync(resolve(root, 'tests/app-coverage/run-app.ts'))))
-assert.deepEqual(Object.keys(run.sourceHashes).sort(), readdirSync(resolve(root, 'web')).filter(name => name.endsWith('.js')).map(name => 'web/' + name).sort())
+assert.deepEqual(Object.keys(run.sourceHashes).sort(), readdirSync(resolve(root, 'web')).filter(isAppSourceFile).map(name => 'web/' + name).sort())
 for (const [file, hash] of Object.entries(run.sourceHashes)) assert.equal(sha(readFileSync(resolve(root, file))), hash)
 const scenario = run.scenarios.find(item => item.name === 'follow-runtime'); assert.equal(scenario.status, 'passed')
 const original = scenario.result.downloads; assert.deepEqual(original.map(item => item.mode).sort(), ['simd', 'unsupported', 'wasm-failure'])

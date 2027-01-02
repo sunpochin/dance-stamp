@@ -30,6 +30,42 @@ export const binaryAssetHashes: Record<string, string> = {
   'person-model.tflite': '0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb',
 }
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+const webTsTranspiler = new Bun.Transpiler({ loader: 'ts', target: 'browser' })
+// 判斷 web/ 內是否為可執行的 App 原始碼；排除 .d.ts 型別宣告檔，供建置與覆蓋率共用同一口徑。
+export const isAppSourceFile = (name: string) => name.endsWith('.js') || (name.endsWith('.ts') && !name.endsWith('.d.ts'))
+// 單檔去型別轉譯為瀏覽器原生 ESM，維持零 runtime 相依與 1:1 檔案對應。
+export function transpileWebTs(source: string): string {
+  const output = webTsTranspiler.transformSync(source)
+  // tsconfig 使用 moduleResolution: "Bundler"，tsc 與 Bun.build 會放行無副檔名或 .ts 匯入，但瀏覽器原生 ESM 只認實際產出的 .js。
+  for (const item of webTsTranspiler.scanImports(output)) {
+    if ((item.path.startsWith('./') || item.path.startsWith('../') || item.path.startsWith('/')) && !item.path.endsWith('.js')) {
+      throw new Error(`web/*.ts 的執行期相對或根路徑匯入必須明確以 .js 結尾：${item.path}`)
+    }
+  }
+  return output
+}
+// 拒絕目錄中同名 .js 與 .ts 並存（排除 .d.ts），避免建置與覆蓋率分母各自選檔造成靜默遮蔽。
+export function assertNoDuplicateWebSources(names: string[]): void {
+  const seen = new Map<string, string>()
+  for (const name of names) {
+    if (!isAppSourceFile(name)) continue
+    const stem = name.slice(0, -3)
+    const prev = seen.get(stem)
+    if (prev && prev !== name) throw new Error(`web/${prev} 與 web/${name} 不可同時存在，請移除重複來源`)
+    seen.set(stem, name)
+  }
+}
+// 建置與輸出白名單仍維持瀏覽器請求的 .js 檔名；來源端透明解析 web/*.ts 或既有 web/*.js。
+export function resolveWebSource(root: string, file: string): { path: string, isTypeScript: boolean } {
+  if (visionAssets[file] || mediabunnyAssets[file]) return { path: resolve(root, visionAssets[file] || mediabunnyAssets[file]), isTypeScript: false }
+  const jsPath = resolve(root, 'web', file)
+  if (!file.endsWith('.js')) return { path: jsPath, isTypeScript: false }
+  const tsPath = resolve(root, 'web', `${file.slice(0, -3)}.ts`)
+  const hasTs = existsSync(tsPath), hasJs = existsSync(jsPath)
+  // 同名 .ts 與 .js 並存會造成建置與測試載入歧義，直接拒絕避免靜默遮蔽。
+  if (hasTs && hasJs) throw new Error(`web/${file} 與對應的 .ts 檔不可同時存在，請移除重複來源`)
+  return hasTs ? { path: tsPath, isTypeScript: true } : { path: jsPath, isTypeScript: false }
+}
 export async function ensureVisionModel(root: string, fetcher: typeof fetch = fetch): Promise<string> {
   const target = resolve(root, visionAssets['person-model.tflite'])
   const expected = binaryAssetHashes['person-model.tflite']
@@ -53,11 +89,13 @@ export async function ensureVisionModel(root: string, fetcher: typeof fetch = fe
   return target
 }
 export function webAssetBytes(root: string, file: string) {
-  const bytes = readFileSync((visionAssets[file] || mediabunnyAssets[file]) ? resolve(root, visionAssets[file] || mediabunnyAssets[file]) : resolve(root, 'web', file))
+  const resolved = resolveWebSource(root, file)
+  if (resolved.isTypeScript) return new TextEncoder().encode(transpileWebTs(readFileSync(resolved.path, 'utf8')))
+  const bytes = readFileSync(resolved.path)
   // Emscripten 的虛擬家目錄不是使用者路徑；兩處同改為公開範例，保留原公開掃描強度。
   return ['vision-wasm.js', 'vision-simd.js'].includes(file) ? new TextEncoder().encode(bytes.toString().replaceAll(JSON.stringify(['', 'home', 'web_user'].join('/')), '"/home/example"')) : bytes
 }
-export const webFiles = ['index.html', 'metronome.html', 'metronome.css', 'metronome.js', 'metronome-engine.js', 'metronome-shortcuts.js', 'tempo.js', 'tempo-ramp.js', 'tempo-worklet.js', 'style.css', 'main.js', 'feedback-card.js', 'qr-note-card.js', 'clip-trimmer.js', 'clip-trimmer-core.js', 'clip-trimmer-worker.js', 'demo-synth.js', 'operation-lifecycle.js', 'gesture-remote.js', 'gesture-remote-ui.js', 'google-drive.js', 'cloud-auth.js', 'cloud-ui.js', 'cloud-snapshot.js', 'cloud-practice-ui.js', 'cloud-sharing.js', 'cloud-share-ui.js', 'timeline.js', 'waveform-timeline.js', 'audio-sync-dsp.js', 'audio-sync-worker.js', 'audio-sync.js', 'audio-monitor.js', 'wave2-genai.js', 'comparison-renderer.js', 'frame-snapshot.js', 'contact-sheet.js', 'zoom-loupe.js', 'overlay-align.js', 'overlay-align-ui.js', 'diff-hotspots.js', 'diff-hotspots-ui.js', 'pts-plan.js', 'pts-audio.js', 'pts-input.js', 'pts-lifecycle.js', 'export-pts-core.js', 'export-pts-worker.js', 'export-pts.js', 'local-audio.js', 'beats.js', 'recall-mask.js', 'voice-cue.js', 'recorder.js', 'library.js', 'storage.js', 'practice-dashboard.js', 'practice-dashboard-ui.js', 'offline.js', 'sw.js', 'follow.js', 'follow-ui.js', 'follow-metrics.js', 'follow-export.js', 'person-worker.js', ...Object.keys(visionAssets), ...Object.keys(mediabunnyAssets)]
+export const webFiles = ['index.html', 'metronome.html', 'metronome.css', 'metronome.js', 'metronome-engine.js', 'metronome-shortcuts.js', 'tempo.js', 'tempo-ramp.js', 'tempo-worklet.js', 'style.css', 'main.js', 'feedback-card.js', 'qr-note-card.js', 'clip-trimmer.js', 'clip-trimmer-core.js', 'clip-trimmer-worker.js', 'demo-synth.js', 'operation-lifecycle.js', 'gesture-remote.js', 'gesture-remote-ui.js', 'google-drive.js', 'cloud-auth.js', 'cloud-ui.js', 'cloud-snapshot.js', 'cloud-practice-ui.js', 'cloud-sharing.js', 'cloud-share-ui.js', 'timeline.js', 'waveform-timeline.js', 'audio-sync-dsp.js', 'audio-sync-worker.js', 'audio-sync.js', 'audio-monitor.js', 'wave2-genai.js', 'comparison-renderer.js', 'frame-snapshot.js', 'contact-sheet.js', 'zoom-loupe.js', 'overlay-align.js', 'overlay-align-ui.js', 'diff-hotspots.js', 'diff-hotspots-ui.js', 'pts-plan.js', 'pts-audio.js', 'pts-input.js', 'pts-lifecycle.js', 'export-pts-core.js', 'export-pts-worker.js', 'export-pts.js', 'local-audio.js', 'beats.js', 'recall-mask.js', 'voice-cue.js', 'recorder.js', 'library.js', 'multi-angle.js', 'storage.js', 'practice-dashboard.js', 'practice-dashboard-ui.js', 'offline.js', 'sw.js', 'follow.js', 'follow-ui.js', 'follow-metrics.js', 'follow-export.js', 'person-worker.js', ...Object.keys(visionAssets), ...Object.keys(mediabunnyAssets)]
 export const notices = ['LICENSE', 'THIRD_PARTY_NOTICES.md']
 export function webNotice(file: string, source: string) {
   // 授權 Markdown 副本位於 dist/web；根文件保留原連結，副本須回到同一包根目錄找實際檔案。
