@@ -229,3 +229,25 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) :is(#con
 .voice-cue-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
 .voice-cue-toggle input[type="checkbox"][switch]:disabled { cursor: default; opacity: .5; }
 .voice-cue-bar .hint { margin: 0; }
+/* 練舞小卡 QR 彈窗與 SVG 預覽區保留明確白底靜區，確保在深色主題下仍能被手機相機順暢辨識。 */
+.qr-card-sections { display: grid; gap: 16px; margin: 12px 0; }
+.qr-card-section { padding: 14px; border: 1px solid #455258; border-radius: 10px; background: #141c20; display: grid; gap: 10px; }
+.qr-card-section h3 { margin: 0; font-size: 1rem; color: #b9f2c8; }
+.qr-card-marker-list { display: grid; gap: 6px; max-height: 180px; overflow-y: auto; }
+.qr-card-marker-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.qr-card-quick-add { margin: 0; padding: 10px 12px; }
+.qr-card-svg-box { width: min(100%, 420px); box-sizing: border-box; margin: 4px auto; padding: 8px; border-radius: 8px; background: #ffffff; }
+.qr-card-svg-box svg { display: block; width: 100%; height: auto; }
+#qr-card-payload-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; overflow-wrap: anywhere; }
+.qr-card-import-readable { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: #1b272c; }
+.qr-card-import-line { margin: 0; overflow-wrap: anywhere; }
+/* 課後快剪面板採折疊式卡片與等寬數字，確保窄螢幕可折行且不影響原比較預覽視線。 */
+.clip-trim-panel { margin: 14px 0; padding: 12px 16px; border: 1px solid #455258; border-radius: 10px; background: #182328; }
+#clip-trim-panel > summary { font-weight: 650; color: #b9f2c8; cursor: pointer; }
+.clip-trim-controls { border: 0; margin: 10px 0 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
+.clip-trim-controls .hint, #clip-trim-status { margin: 0; font-variant-numeric: tabular-nums; }
+.clip-trim-runtime { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.clip-trim-runtime progress { flex: 1 1 12rem; height: 10px; }
+.clip-trim-result { margin-top: 10px; padding: 12px; border: 1px solid #2ee6b8; border-radius: 8px; background: #141c20; display: grid; gap: 8px; }
+.clip-trim-result-summary { margin: 0; color: #d8f5ea; font-weight: 600; font-variant-numeric: tabular-nums; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

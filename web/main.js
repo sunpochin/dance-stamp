@@ -29,6 +29,8 @@ import { createGestureRemoteController, stopMediaStream } from './gesture-remote
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
 import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities, selectFeedbackPreview } from './feedback-card.js';
+import { MAX_QR_CARD_BYTES, buildQrNoteCardSvgElement, decodeQrNoteCard, qrCardToShareLibrary } from './qr-note-card.js';
+import { formatClipBytes, guardClipTrim, parseClipRangeSeconds, planClipTrim, trimClipBlob } from './clip-trimmer.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -258,6 +260,7 @@ function status(message) { $('status').textContent = message; }
 function updateStopControl() {
   const stoppable = !!active || !!camera || gestureRemote.isActive() || looping || practiceStarting || isRampRunning() || !reference.paused || !self.paused || following.playing();
   $('stop').toggleAttribute('data-stoppable', stoppable);
+  if (typeof updateQrCardControls === 'function' && $('qr-card-dialog').open) updateQrCardControls();
   // 閒置會收起停止鍵，先交回可見控制，避免鍵盤焦點落在已隱藏的按鈕。
   if (comparisonOnly && !stoppable && document.activeElement === $('stop')) focusControl(operationTrigger || (referenceDurationMs ? reference : $('select-video')));
 }
@@ -268,7 +271,7 @@ function showStorageRecovery() {
   $('storage-recovery').hidden = false;
   $('storage-status').textContent = storageUnconfirmedMessage; status(storageUnconfirmedMessage);
   // modal 會讓外面的救援控制無法操作；只關視窗，不清預覽 File、表單或現有下載 URL。
-  for (const id of /** @type {const} */ (['import-dialog', 'media-dialog', 'delete-dialog', 'share-dialog'])) if ($(id).open) $(id).close();
+  for (const id of /** @type {const} */ (['import-dialog', 'media-dialog', 'delete-dialog', 'share-dialog', 'qr-card-dialog'])) if ($(id).open) $(id).close();
   releaseCamera(); stopPractice();
   if (first) focusControl($('storage-backup'));
 }
@@ -402,15 +405,17 @@ function updateControls() {
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = !!active;
   if (storageUnconfirmed()) {
     // 停止接受可能改寫或換掉當次影片的操作；原生下載連結及救援備份在 fieldset 外，仍可使用。
-    for (const id of /** @type {const} */ (['controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
+    for (const id of /** @type {const} */ (['controls', 'clip-trim-controls', 'compare', 'practice', 'ramp-controls', 'beat-guide', 'inventory-controls', 'import-controls', 'relink-controls', 'delete-controls', 'share-controls'])) $(id).disabled = true;
     for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = el.id !== 'backup' || !!active;
     showStorageRecovery();
   }
   // 相容獨立 VM 抽取 updateControls 的儲存保全單元測試，同時在正式畫面同步更新拍點引導狀態列。
   if (!active && typeof refreshBeatGuideStatus === 'function') refreshBeatGuideStatus();
+  if (typeof updateQrCardControls === 'function') updateQrCardControls();
   updateOverlayControls(); updateSourceTimelines(); updateStopControl();
   // storageCompletion 測試會單獨抽出本函式進 VM 執行，未載入模組底部初始化，須先判斷 dashboard 是否存在。
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
+  if (typeof syncClipTrimState === 'function') syncClipTrimState();
 }
 function currentComparisonDurationMs() {
   try { return comparison(recipe()).durationMs; } catch { return 0; }
@@ -444,9 +449,23 @@ function updateFrameControls(available, previewing) {
   for (const id of /** @type {const} */ (['snapshot-export', 'side-snapshot', 'overlay-snapshot'])) $(id).disabled = snapshotDisabled;
   syncFrameReadout(clampedMs);
 }
-function updateOverlayControls() {
+function overlayAvailable() {
   let available = !!referenceDurationMs && !!selfDurationMs && !!activeTakeId && !pendingTakeId && !pendingLinkId;
   try { if (available) recipe(); } catch { available = false; }
+  return available;
+}
+function syncOverlaySources(available = overlayAvailable()) {
+  if (!available) return;
+  // 只認已提交成功的來源 URL；壞檔與取消回復舊片時，不能順便丟掉使用者的對齊與放大鏡視角。
+  const sources = `${urls.get('reference')}\n${urls.get('self')}`;
+  if (sources === overlaySources) return;
+  overlaySources = sources;
+  resetOverlayLayout(false);
+  resetAdjustedSide(false);
+  resetLoupe(false);
+}
+function updateOverlayControls() {
+  const available = overlayAvailable();
   const previewing = !$('pause-comparison').hidden;
   // 正在預覽的入口要能暫停；另一區、準備中與合成仍沿用操作鎖，避免重複啟動聲音。
   for (const [id, label] of /** @type {const} */ ([['play', '左右比較'], ['overlay-play', '疊影比較']])) {
@@ -468,12 +487,8 @@ function updateOverlayControls() {
   $('adjusted-side-layout').disabled = $('overlay-layout').disabled;
   $('adjusted-side-status').textContent = !available || $('adjusted-side-layout').disabled ? $('overlay-layout-status').textContent : '左右各自調大小與位置，試著讓兩邊的人物一樣大、靠近中間。';
   $('loupe-controls').disabled = $('overlay-layout').disabled;
+  syncOverlaySources(available);
   updateLoupeStatus(available);
-  if (available) {
-    // 只認已提交成功的來源 URL；壞檔與取消回復舊片時，不能順便丟掉使用者的對齊與放大鏡視角。
-    const sources = `${urls.get('reference')}\n${urls.get('self')}`;
-    if (sources !== overlaySources) { overlaySources = sources; resetOverlayLayout(false); resetAdjustedSide(false); resetLoupe(false); }
-  }
   $('export-controls').disabled = !available || !!active || storageUnconfirmed();
   $('audio-monitor-controls').disabled = !available || storageUnconfirmed() || (!!active && !comparisonPlayback);
   updateAudioMonitorUI();
@@ -641,6 +656,7 @@ async function operation(task) {
   updateOverlayControls();
   $('practice').disabled = true;
   $('ramp-controls').disabled = true;
+  $('clip-trim-controls').disabled = true;
   $('beat-guide').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
@@ -986,6 +1002,7 @@ $('reference-file').addEventListener('change', () => operation(async signal => {
   if (!selected) return;
   stopBeatGuide({ close: true });
   stopRampCueAudio({ close: true });
+  clearClipTrimResult();
   clearMarkerEditor(); referenceDurationMs = selected.duration; currentReferenceFile = selected.file;
   download('reference-download', selected.file, 'dance-reference'); updateAudioStatus();
   if (pendingLinkId) {
@@ -1383,6 +1400,8 @@ function updateIntersection() {
     comparisonElapsedMs = Math.min(comparisonElapsedMs, range.durationMs);
     $('intersection').textContent = `共同長度 ${(range.durationMs / 1000).toFixed(2)} 秒；老師 ${((value.startMs + value.rate * range.lowerMs) / 1000).toFixed(3)} 秒／我 ${((range.lowerMs + value.offsetMs) / 1000).toFixed(3)} 秒起跳，示範 ${value.rate}×。${range.durationMs < (value.endMs - value.startMs) / value.rate ? '片尾不足，只輸出兩片都有畫面的區間。' : ''}`;
     $('export').disabled = false;
+    // 先重設新來源綁定的疊影與放大鏡設定，再比對 outputRecipe，避免舊局部放大成品在重開或換片時暫時誤標為目前設定。
+    syncOverlaySources();
     if (outputBlob) $('output-status').textContent = outputRecipe === recipeSignature(value) ? `這支${$('export-layout').value === 'overlay' ? '疊影' : '左右並排'}影片對應目前的比較設定。` : '這是先前設定的 VS，原檔仍保留；若要目前設定的畫面，請重新匯出。';
   } catch (caught) { const error = caught instanceof Error ? caught : new Error(String(caught)); $('intersection').textContent = error.message; $('export').disabled = true; }
   updateOverlayControls(); updateSourceTimelines();
@@ -1894,6 +1913,7 @@ window.addEventListener('pagehide', e => {
   if (e.persisted) { voiceCue.cancel(); audio?.suspend().catch(() => {}); return; }
   voiceCue.dispose();
   audio?.close().catch(() => {});
+  revokeQrCardSvgUrl();
   urls.forEach(url => { URL.revokeObjectURL(url); }); urls.clear(); sessionMedia.clear();
 });
 // BFCache 仍是原模組與原連線；返回上一頁不能解除未確認旗標，必須真正重新導航讀回。
@@ -1905,7 +1925,7 @@ function hasUnsavedWork() {
   // 儀表板未儲存草稿與寫入中交易都要納入離頁與更新保護；保留 typeof 防護以相容抽函式進 VM 執行的單元測試。
   let dashboardDirty = false;
   if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
-  return storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open;
+  return storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open || $('qr-card-dialog').open;
 }
 window.addEventListener('beforeunload', e => { if (hasUnsavedWork()) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -2151,6 +2171,7 @@ $('delete-confirm').addEventListener('click', () => operation(async signal => {
   if (currentVideoId && !state.data.videos.some(v => v.id === currentVideoId)) {
     clearDeletedPlayer('reference', ['reference', 'reference-download']); $('reference-download').hidden = true;
     currentVideoId = null; pendingLinkId = null; referenceDurationMs = 0; currentReferenceFile = null; $('confirm-link').hidden = true;
+    clearClipTrimResult();
     clearMarkerEditor(); $('video-title').value = '';
     recallState = resetRecallLoop(recallState); renderRecallMask();
   }
@@ -2450,7 +2471,7 @@ async function openVideoNotes(id, signal) {
   if (keepMarkerDraft()) return;
   const video = state.data.videos.find(v => v.id === id); if (!video) throw new Error('請先選一份影片筆記。');
   releaseCamera(); reference.pause(); currentVideoId = id; pendingLinkId = null; pendingTakeId = null; $('confirm-take').hidden = true; selfDurationMs = 0; activeTakeId = null; takeBlob = null; resetComparisonScrub(); clearAutoSyncUndo(true);
-  $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor();
+  $('video-title').value = video.title; $('confirm-link').hidden = true; clearMarkerEditor(); clearClipTrimResult();
   const asset = state.data.assets.find(a => a.videoId === id && a.kind === 'reference');
   const blob = asset && (sessionMedia.get(asset.id) || await readMedia(asset.id));
   referenceDurationMs = 0; currentReferenceFile = null;
@@ -2472,11 +2493,27 @@ $('open-library').addEventListener('click', () => operation(signal => openVideoN
 $('confirm-link').addEventListener('click', () => operation(async signal => {
   if (!pendingLinkId || !referenceDurationMs) throw new Error('請先選取要預覽的示範影片。');
   const linkedId = pendingLinkId;
-  if (!state.data.assets.some(a => a.videoId === linkedId && a.kind === 'reference')) await saveData(data => data.assets.push({ id: crypto.randomUUID(), videoId: linkedId, kind: 'reference', byteLength: currentReferenceFile.size, mimeType: currentReferenceFile.type, durationMs: referenceDurationMs, mediaIncluded: false }), undefined, signal);
+  const hadReferenceAsset = state.data.assets.some(a => a.videoId === linkedId && a.kind === 'reference');
+  const previousVideoDurationMs = state.data.videos.find(v => v.id === linkedId)?.durationMs ?? 0;
+  if (!hadReferenceAsset) {
+    await saveData(data => {
+      data.assets.push({ id: crypto.randomUUID(), videoId: linkedId, kind: 'reference', byteLength: currentReferenceFile.size, mimeType: currentReferenceFile.type, durationMs: referenceDurationMs, mediaIncluded: false });
+      const targetVideo = data.videos.find(v => v.id === linkedId);
+      // 練舞小卡或無原片分享在連結前沒有 reference asset，原 durationMs 僅為暫估下限；首次確認連結更長實片時同步更新為真實片長，避免無法在實片上新增後續標記。
+      if (targetVideo && referenceDurationMs > targetVideo.durationMs) {
+        targetVideo.durationMs = referenceDurationMs;
+        targetVideo.revision += 1;
+      }
+    }, undefined, signal);
+  }
   currentVideoId = pendingLinkId; pendingLinkId = null; $('confirm-link').hidden = true;
   const linkedAsset = state.data.assets.find(a => a.videoId === currentVideoId && a.kind === 'reference');
   if (!linkedAsset) throw new Error('找不到示範媒體記錄，請重新開啟筆記。');
   sessionMedia.set(linkedAsset.id, currentReferenceFile);
+  // 先四捨五入至毫秒整數再比對，避免 IEEE 754 浮點誤差（如 2.007 * 1000 === 2007.0000000000002）誤判為超過原暫估片長。
+  if (!hadReferenceAsset && previousVideoDurationMs > 0 && referenceDurationMs > previousVideoDurationMs && Math.round(Number($('end').value) * 1000) <= previousVideoDurationMs && !state.data.takes.some(t => t.referenceVideoId === linkedId)) {
+    $('end').value = String(referenceDurationMs / 1000);
+  }
   $('video-title').value = requireCurrentVideo().title; renderLibrary();
   status(referenceDurationMs < requireCurrentVideo().durationMs ? '影片已連結；此檔較短，超界標記保留並需要修復。' : '影片已連結，筆記與配方保持原有時間。');
 }));
@@ -4095,6 +4132,7 @@ async function exitDemoMode(message) {
   clearMarkerEditor();
   clearAutoSyncUndo(true);
   clearContactSheetOutput();
+  clearClipTrimResult();
   // 清除範例時同步重設動作表單草稿，避免殘留 moveDirty / moveEditingId 卡住離開後的真實動作編輯或再次試用範例。
   moveEditingId = null;
   moveDirty = false;
@@ -4171,7 +4209,7 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
     busy: false,
     hasCamera: !!camera,
     storageBlocked: storageUnconfirmed(),
-    hasDrafts: beatDirty || moveDirty || metadataDirty || dashboard.isDirty() || dashboard.isBusy() || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open,
+    hasDrafts: beatDirty || moveDirty || metadataDirty || dashboard.isDirty() || dashboard.isBusy() || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open || $('qr-card-dialog').open,
   };
   // 先檢查相機、儲存未確認與未存草稿等硬性阻擋，避免使用者按完確認後才被退回。
   const preGuard = guardDemoActivation({ ...guardBase, hasSessionMedia: false, userConfirmedReplace: true });
@@ -4242,6 +4280,7 @@ $('try-demo').addEventListener('click', () => operation(async signal => {
 
   clearAutoSyncUndo(true);
   clearContactSheetOutput();
+  clearClipTrimResult();
   savedUserState = userSnapshot;
   demoActive = true;
   existingMode = true;
@@ -4458,3 +4497,681 @@ $('feedback-dialog').addEventListener('cancel', event => {
   event.preventDefault();
   closeFeedbackDialog();
 });
+
+// ---------------- 無伺服器離線「練舞小卡 QR Code」分享與匯入 ----------------
+
+/** @type {import('./types').QrNoteCardMarker[]} */
+let qrCardCustomMarkers = [];
+/** @type {import('./types').QrNoteCard | null} */
+let qrCardImportDraft = null;
+let qrCardLastJson = '';
+let qrCardLastSvg = '';
+let qrCardSvgBlobUrl = '';
+let qrCardScanToken = 0;
+
+function revokeQrCardSvgUrl() {
+  if (!qrCardSvgBlobUrl) return;
+  URL.revokeObjectURL(qrCardSvgBlobUrl);
+  qrCardSvgBlobUrl = '';
+}
+
+function invalidateQrCardGenerated() {
+  qrCardLastJson = '';
+  qrCardLastSvg = '';
+  revokeQrCardSvgUrl();
+  $('qr-card-svg-box').replaceChildren();
+  $('qr-card-svg-box').hidden = true;
+  $('qr-card-payload-preview').value = '';
+  updateQrCardControls();
+}
+
+function invalidateQrCardImport() {
+  qrCardScanToken++;
+  qrCardImportDraft = null;
+  $('qr-card-import-readable').replaceChildren();
+  updateQrCardControls();
+}
+
+function updateQrCardControls() {
+  const hasGenerated = Boolean(qrCardLastJson && qrCardLastSvg);
+  $('qr-card-generate').disabled = !!active;
+  $('qr-card-download-svg').disabled = !hasGenerated;
+  $('qr-card-copy-payload').disabled = !hasGenerated;
+  $('qr-card-scan-file').disabled = !!active;
+  $('qr-card-import-preview-btn').disabled = !!active;
+  $('qr-card-import-confirm').disabled = !qrCardImportDraft || !!active || demoActive || storageUnconfirmed();
+  $('qr-card-stop').hidden = !isMediaStoppable();
+}
+
+function renderQrCardMarkerPicker() {
+  const container = $('qr-card-marker-list');
+  const previouslyChecked = new Set(
+    [...container.querySelectorAll('input[data-marker-id]:checked')]
+      .map(el => el instanceof HTMLInputElement ? el.dataset.markerId || '' : ''),
+  );
+  const hasPrevious = container.querySelectorAll('input[data-marker-id]').length > 0;
+  container.replaceChildren();
+
+  const existing = state && currentVideoId
+    ? state.data.markers.filter(m => m.videoId === currentVideoId).sort((a, b) => a.startMs - b.startMs)
+    : [];
+
+  if (existing.length === 0 && qrCardCustomMarkers.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = '目前影片尚無已存標記，可直接使用上方 BPM／第一拍或下方臨時標記建立小卡。';
+    container.append(empty);
+    return;
+  }
+
+  for (const [index, marker] of existing.entries()) {
+    const label = document.createElement('label');
+    label.className = 'check-label';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.markerId = marker.id;
+    // 首次開啟最多預勾前 6 個標記，若使用者已勾選則保留其選擇，避免誤超 1.8KB 容量上限。
+    input.checked = hasPrevious ? previouslyChecked.has(marker.id) : index < 6;
+    input.addEventListener('change', invalidateQrCardGenerated);
+    const span = document.createElement('span');
+    const range = marker.endMs === undefined
+      ? `${(marker.startMs / 1000).toFixed(3)} 秒`
+      : `${(marker.startMs / 1000).toFixed(3)}–${(marker.endMs / 1000).toFixed(3)} 秒`;
+    span.textContent = `${range} · ${marker.title}${marker.note ? '（含筆記）' : ''}`;
+    label.append(input, span);
+    container.append(label);
+  }
+
+  for (const [index, marker] of qrCardCustomMarkers.entries()) {
+    const row = document.createElement('div');
+    row.className = 'qr-card-marker-row';
+    const text = document.createElement('span');
+    text.textContent = `臨時 ${(marker.startMs / 1000).toFixed(3)} 秒 · ${marker.title}${marker.note ? `：${marker.note}` : ''}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '移除';
+    remove.setAttribute('aria-label', `移除臨時標記：${marker.title}`);
+    remove.addEventListener('click', () => {
+      qrCardCustomMarkers = qrCardCustomMarkers.filter((_, i) => i !== index);
+      renderQrCardMarkerPicker();
+      invalidateQrCardGenerated();
+      const remainingButtons = container.querySelectorAll('.qr-card-marker-row button');
+      const nextFocus = remainingButtons[Math.min(index, remainingButtons.length - 1)] || $('qr-card-add-quick');
+      if (nextFocus instanceof HTMLElement) nextFocus.focus();
+    });
+    row.append(text, remove);
+    container.append(row);
+  }
+}
+
+function closeQrCardDialog() {
+  if (!$('qr-card-dialog').open) return;
+  invalidateQrCardGenerated();
+  invalidateQrCardImport();
+  $('qr-card-dialog').close();
+  focusControl($('open-qr-card'));
+}
+
+$('open-qr-card').addEventListener('click', () => {
+  const video = state ? currentVideo() : undefined;
+  const grid = video?.beatGrid;
+  $('qr-card-title').value = video?.title || $('video-title').value || '';
+  $('qr-card-bpm').value = grid ? String(grid.bpm) : ($('beat-bpm').value || '');
+  $('qr-card-first-sec').value = grid ? String(grid.firstBeatMs / 1000) : ($('beat-first').value || '');
+  $('qr-card-count-in').value = String(grid?.countInBeats ?? 0);
+  $('qr-card-include-notes').checked = false;
+  $('qr-card-quick-start').value = '';
+  $('qr-card-quick-title').value = '';
+  $('qr-card-quick-note').value = '';
+  $('qr-card-import-input').value = '';
+  qrCardCustomMarkers = [];
+  invalidateQrCardGenerated();
+  invalidateQrCardImport();
+  $('qr-card-status').textContent = '填寫節拍或勾選標記後即可離線產生 QR Code（安全上限 1,800 bytes UTF-8）。';
+  $('qr-card-import-status').textContent = '';
+  const barcodeDetectorCtor = Reflect.get(globalThis, 'BarcodeDetector');
+  $('qr-card-import-scan-wrap').hidden = typeof barcodeDetectorCtor !== 'function';
+  renderQrCardMarkerPicker();
+  updateQrCardControls();
+  $('qr-card-dialog').showModal();
+  $('qr-card-title').focus();
+});
+
+for (const id of /** @type {const} */ (['qr-card-title', 'qr-card-bpm', 'qr-card-first-sec', 'qr-card-count-in', 'qr-card-include-notes'])) {
+  $(id).addEventListener('input', invalidateQrCardGenerated);
+  $(id).addEventListener('change', invalidateQrCardGenerated);
+}
+
+$('qr-card-add-quick').addEventListener('click', () => {
+  const startRaw = $('qr-card-quick-start').value.trim();
+  const title = $('qr-card-quick-title').value.trim();
+  const note = $('qr-card-quick-note').value.trim();
+  const startSec = Number(startRaw);
+  const startMs = Math.round(startSec * 1000);
+  if (!startRaw || !Number.isFinite(startSec) || startSec < 0 || !Number.isSafeInteger(startMs)) {
+    $('qr-card-status').textContent = '請填寫合法且大於等於 0 的秒數（例如 3.764）。';
+    return;
+  }
+  if (!title || title.length > 80) {
+    $('qr-card-status').textContent = '請填寫 1–80 字的臨時標記動作提示標題。';
+    return;
+  }
+  if (note.length > 300) {
+    $('qr-card-status').textContent = '臨時標記短筆記最多 300 字。';
+    return;
+  }
+  if (qrCardCustomMarkers.length >= 40) {
+    $('qr-card-status').textContent = '單張小卡最多 40 筆標記，請先精簡後再新增。';
+    return;
+  }
+  qrCardCustomMarkers = [
+    ...qrCardCustomMarkers,
+    {
+      startMs,
+      title,
+      ...(note ? { note } : {}),
+    },
+  ];
+  $('qr-card-quick-start').value = '';
+  $('qr-card-quick-title').value = '';
+  $('qr-card-quick-note').value = '';
+  renderQrCardMarkerPicker();
+  invalidateQrCardGenerated();
+  $('qr-card-status').textContent = `已加入「${title}」，請按「離線產生 QR Code」。`;
+});
+
+$('qr-card-generate').addEventListener('click', () => {
+  invalidateQrCardGenerated();
+  try {
+    const title = $('qr-card-title').value;
+    const bpmRaw = $('qr-card-bpm').value.trim();
+    const firstRaw = $('qr-card-first-sec').value.trim();
+    if ((bpmRaw && !firstRaw) || (!bpmRaw && firstRaw)) {
+      throw new Error('BPM 與第一拍秒數須同時填寫，或兩者都留空只傳標記。');
+    }
+    const bpm = bpmRaw ? Number(bpmRaw) : undefined;
+    const firstBeatMs = firstRaw ? Math.round(Number(firstRaw) * 1000) : undefined;
+    const countInRaw = Number($('qr-card-count-in').value);
+    const countInBeats = countInRaw === 4 || countInRaw === 8 ? countInRaw : 0;
+    const includeNotes = $('qr-card-include-notes').checked;
+
+    const selectedIds = new Set(
+      [...$('qr-card-marker-list').querySelectorAll('input[data-marker-id]:checked')]
+        .map(el => el instanceof HTMLInputElement ? el.dataset.markerId || '' : ''),
+    );
+    const existingMarkers = state && currentVideoId
+      ? state.data.markers
+        .filter(m => m.videoId === currentVideoId && selectedIds.has(m.id))
+        .sort((a, b) => a.startMs - b.startMs)
+        .map(m => ({
+          startMs: m.startMs,
+          ...(m.endMs === undefined ? {} : { endMs: m.endMs }),
+          title: m.title,
+          ...(includeNotes && m.note ? { note: m.note } : {}),
+        }))
+      : [];
+
+    const markers = [...existingMarkers, ...qrCardCustomMarkers].map(m => ({
+      startMs: m.startMs,
+      ...(m.endMs === undefined ? {} : { endMs: m.endMs }),
+      title: m.title,
+      ...(m.note ? { note: m.note } : {}),
+    }));
+
+    /** @type {import('./types').QrNoteCardInput} */
+    const cardInput = {
+      title,
+      ...(bpm !== undefined && firstBeatMs !== undefined ? { bpm, firstBeatMs, countInBeats } : {}),
+      markers,
+    };
+
+    const domResult = buildQrNoteCardSvgElement(document, cardInput);
+    qrCardLastJson = domResult.json;
+    qrCardLastSvg = domResult.svg;
+    $('qr-card-svg-box').replaceChildren(domResult.element);
+    $('qr-card-svg-box').hidden = false;
+    $('qr-card-payload-preview').value = domResult.json;
+    const denseHint = domResult.version >= 20 ? '（較密小卡建議點「下載 QR SVG 圖檔」全螢幕掃描）' : '';
+    $('qr-card-status').textContent = `已離線產生 QR Code（${domResult.byteLength} / ${MAX_QR_CARD_BYTES} bytes UTF-8，QR v${domResult.version}-${domResult.ecc}，含 ${domResult.payload.markers.length} 個標記，零外部網路）${denseHint}。`;
+    updateQrCardControls();
+  } catch (error) {
+    $('qr-card-status').textContent = error instanceof Error ? error.message : '無法產生練舞小卡 QR Code。';
+  }
+});
+
+$('qr-card-download-svg').addEventListener('click', () => {
+  if (!qrCardLastSvg) return;
+  revokeQrCardSvgUrl();
+  const blob = new Blob([qrCardLastSvg], { type: 'image/svg+xml' });
+  qrCardSvgBlobUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = qrCardSvgBlobUrl;
+  link.download = 'dance-stamp-card.svg';
+  link.click();
+  $('qr-card-status').textContent = '已交給瀏覽器下載離線 QR Code SVG 圖檔。';
+});
+
+$('qr-card-copy-payload').addEventListener('click', async () => {
+  const targetJson = qrCardLastJson;
+  if (!targetJson) return;
+  /** @type {Navigator['clipboard'] | null} */
+  let clipboard = null;
+  try {
+    clipboard = navigator.clipboard ?? null;
+  } catch {
+    clipboard = null;
+  }
+  const preview = $('qr-card-payload-preview');
+  // await 前不選取隱藏折疊區內的欄位；返回後先確認對話框仍開啟且內容未切換，再展開並依據真實選取結果提示。
+  const result = await copyFeedbackText({
+    text: targetJson,
+    clipboard,
+    previewElement: null,
+  });
+  if (!$('qr-card-dialog').open || qrCardLastJson !== targetJson) return;
+  if (result.copied) {
+    $('qr-card-status').textContent = '已複製離線練舞小卡純文字到剪貼簿。';
+    return;
+  }
+  // 手動複製降級前必須展開折疊區，否則隱藏中的 textarea 無法被真正選取或看到。
+  const details = preview.closest('details');
+  if (details) details.open = true;
+  const selected = selectFeedbackPreview(preview, targetJson.length);
+  $('qr-card-status').textContent = selected
+    ? '已展開並選取小卡純文字，請按 Ctrl+C / Cmd+C（或長按拷貝）手動複製。'
+    : '無法自動寫入剪貼簿或選取文字，已展開小卡純文字，請手動全選後複製。';
+});
+
+function previewQrCardImportText(rawText) {
+  invalidateQrCardImport();
+  const card = decodeQrNoteCard(rawText);
+  qrCardImportDraft = card;
+  const readable = $('qr-card-import-readable');
+  const line = text => {
+    const p = document.createElement('p');
+    p.className = 'qr-card-import-line';
+    p.textContent = text;
+    readable.append(p);
+  };
+  line(`動作／課程：${card.title}`);
+  if (card.bpm !== undefined && card.firstBeatMs !== undefined) {
+    line(`節拍 BeatGrid：${card.bpm} BPM · 第一拍 ${(card.firstBeatMs / 1000).toFixed(3)} 秒 · 倒數 ${card.countInBeats ?? 0} 拍`);
+  } else {
+    line('節拍 BeatGrid：未附帶（匯入後仍可自行設定）');
+  }
+  line(`標記數量：${card.markers.length} 筆`);
+  for (const marker of card.markers) {
+    const range = marker.endMs === undefined
+      ? `${(marker.startMs / 1000).toFixed(3)} 秒`
+      : `${(marker.startMs / 1000).toFixed(3)}–${(marker.endMs / 1000).toFixed(3)} 秒`;
+    line(`• ${range} · ${marker.title}${marker.note ? ` — ${marker.note}` : ''}`);
+  }
+  $('qr-card-import-status').textContent = demoActive
+    ? '小卡驗證通過；目前為範例模式，請先按「清除範例」再匯入。'
+    : storageUnconfirmed()
+      ? `小卡驗證通過；${storageUnconfirmedMessage}`
+      : '小卡驗證通過（純文字隔離、無外部 URL 與危險欄位）。按「確認匯入到本機筆記」即可載入。';
+  updateQrCardControls();
+}
+
+$('qr-card-import-input').addEventListener('input', () => {
+  invalidateQrCardImport();
+  $('qr-card-import-status').textContent = '';
+});
+
+$('qr-card-import-preview-btn').addEventListener('click', () => {
+  try {
+    previewQrCardImportText($('qr-card-import-input').value);
+  } catch (error) {
+    $('qr-card-import-status').textContent = error instanceof Error ? error.message : '小卡內容驗證失敗，沒有匯入任何資料。';
+  }
+});
+
+$('qr-card-scan-file').addEventListener('change', async () => {
+  const file = $('qr-card-scan-file').files?.[0];
+  $('qr-card-scan-file').value = '';
+  if (!file) return;
+  const scanToken = ++qrCardScanToken;
+  const barcodeDetectorCtor = Reflect.get(globalThis, 'BarcodeDetector');
+  if (typeof barcodeDetectorCtor !== 'function') {
+    $('qr-card-import-status').textContent = '此瀏覽器不支援本機 QR 圖片辨識，請改為貼上掃描後的純文字。';
+    return;
+  }
+  /** @type {ImageBitmap | null} */
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    if (scanToken !== qrCardScanToken || !$('qr-card-dialog').open) return;
+    const detector = new barcodeDetectorCtor({ formats: ['qr_code'] });
+    const barcodes = await detector.detect(bitmap);
+    if (scanToken !== qrCardScanToken || !$('qr-card-dialog').open) return;
+    const raw = barcodes?.[0]?.rawValue;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      throw new Error('圖片中找不到可讀取的 QR Code，請確認對焦與白邊後重試。');
+    }
+    $('qr-card-import-input').value = raw;
+    previewQrCardImportText(raw);
+  } catch (error) {
+    if (scanToken !== qrCardScanToken || !$('qr-card-dialog').open) return;
+    invalidateQrCardImport();
+    $('qr-card-import-status').textContent = error instanceof Error ? error.message : '無法解析這張 QR Code 圖片。';
+  } finally {
+    bitmap?.close();
+  }
+});
+
+$('qr-card-import-confirm').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('目前為內建範例模式，請先按「清除範例」再匯入練舞小卡。');
+  if (storageUnconfirmed()) throw new Error(storageUnconfirmedMessage);
+  if (!qrCardImportDraft) throw new Error('請先驗證並預覽練舞小卡內容。');
+  const card = qrCardImportDraft;
+  const shareLib = qrCardToShareLibrary(card);
+  const revision = state.revision;
+  const plan = await planBackupImport(state.data, shareLib, signal);
+  signal.throwIfAborted();
+  if (plan.added) {
+    state = await commitUserLibrary(plan.data, revision, undefined, signal);
+    renderLibrary();
+  }
+  const importedVideoId = plan.mapping.videos[shareLib.videos[0].id];
+  const currentMeta = state.data.videos.find(value => value.id === currentVideoId);
+  const metadataDirty = !!(currentMeta && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (currentMeta[field] || '')));
+  // 若目前畫面仍有已載入媒體、待確認連結、相機／手勢遙控或未保存草稿，匯入後絕不自動切換覆蓋工作區，改為提示從影片筆記庫切換。
+  const hasSessionOrDraft = !!(
+    currentReferenceFile ||
+    takeBlob ||
+    camera ||
+    (pendingLinkId && pendingLinkId !== importedVideoId) ||
+    pendingTakeId ||
+    gestureRemote?.isActive() ||
+    beatDirty ||
+    moveDirty ||
+    metadataDirty ||
+    !$('marker-form').hidden
+  );
+  closeQrCardDialog();
+  let switchedToImported = false;
+  if (importedVideoId && !hasSessionOrDraft) {
+    try {
+      switchedToImported = Boolean(await openVideoNotes(importedVideoId, signal));
+    } catch (openError) {
+      if (signal.aborted) throw openError;
+    }
+  }
+  const detail = `${card.markers.length} 個標記${card.bpm ? `、${card.bpm} BPM` : ''}`;
+  if (plan.added) {
+    status(
+      switchedToImported
+        ? `已離線匯入練舞小卡「${card.title}」（含 ${detail}）。請選擇你自己的影片即可開始練習！`
+        : `已離線匯入練舞小卡「${card.title}」（含 ${detail}），目前影片與草稿已保留；可隨時從影片筆記庫開啟。`,
+    );
+  } else {
+    status(
+      switchedToImported
+        ? `這張練舞小卡「${card.title}」已存在本機筆記，未重複建立副本；已開啟該筆記。`
+        : `這張練舞小卡「${card.title}」已存在本機筆記，未重複建立副本；目前畫面已保留。`,
+    );
+  }
+}));
+
+$('qr-card-stop').addEventListener('click', () => {
+  // QR modal 開啟時外層 #stop 為 inert，提供同等停止鍵避免無法中止播放、錄影或匯出。
+  stop();
+  updateQrCardControls();
+  $('qr-card-status').textContent = '已要求停止目前媒體操作並保留已取得資料。';
+});
+$('qr-card-close').addEventListener('click', closeQrCardDialog);
+$('qr-card-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  closeQrCardDialog();
+});
+// 課後快剪狀態僅存活於當次分頁記憶體，預設另存新副本，絕不自動覆蓋或刪除原長片。
+/** @type {Blob | null} */
+let trimmedClipBlob = null;
+let trimmedClipDurationMs = 0;
+let trimmedClipSourceKey = '';
+let trimmedClipRunning = false;
+
+function clearClipTrimResult() {
+  trimmedClipBlob = null;
+  trimmedClipDurationMs = 0;
+  const previousUrl = urls.get('clip-trim-download');
+  if (previousUrl) {
+    URL.revokeObjectURL(previousUrl);
+    urls.delete('clip-trim-download');
+  }
+  const link = $('clip-trim-download');
+  link.href = '#clip-trim-panel';
+  link.download = 'dance-clip.mp4';
+  $('clip-trim-result-summary').textContent = '';
+  $('clip-trim-result').hidden = true;
+  $('clip-trim-use-reference').disabled = true;
+  $('clip-trim-progress').hidden = true;
+  $('clip-trim-progress').value = 0;
+}
+
+function refreshClipTrimPlan() {
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: !!active,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  if (!guard.ok && guard.code !== 'busy') {
+    $('clip-trim-plan').textContent = '全程本機處理、零上傳、不帶入原檔名、不打分數；實際檔案大小於裁切完成後顯示。';
+    return;
+  }
+  try {
+    const range = parseClipRangeSeconds($('clip-trim-start').value, $('clip-trim-end').value, referenceDurationMs);
+    const plan = planClipTrim({
+      sourceDurationMs: referenceDurationMs,
+      startMs: range.startMs,
+      endMs: range.endMs,
+      sourceBytes: currentReferenceFile?.size ?? null,
+      preferRemux: $('clip-trim-prefer-remux').checked,
+    });
+    const removedPercent = (plan.trimmedDurationRatio * 100).toFixed(0);
+    const streamNote = plan.targetMode === 'fragmented'
+      ? '超過 60 秒改用分塊串流防爆記憶體'
+      : '60 秒內使用標準緩衝';
+    const compareNote = plan.withinComparisonLimit
+      ? '可再載入雙片比較'
+      : '長度仍超過雙片比較 5 分鐘上限，建議再剪短一些';
+    $('clip-trim-plan').textContent = `預計片段 ${plan.durationSec.toFixed(1)} 秒（剪掉 ${removedPercent}% 片長，${compareNote}；${streamNote}）。不預估壓縮後體積，完成後顯示實際大小。`;
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('clip-trim-plan').textContent = error.message;
+  }
+}
+
+function syncClipTrimState() {
+  const currentKey = !demoActive && currentReferenceFile && referenceDurationMs > 0
+    ? `${urls.get('reference') || ''}:${referenceDurationMs}:${currentReferenceFile.size}`
+    : '';
+  // 僅在切換到不同真實原片時重設起訖為完整長度，避免覆蓋使用者手動微調的秒數。
+  if (currentKey && currentKey !== trimmedClipSourceKey) {
+    trimmedClipSourceKey = currentKey;
+    $('clip-trim-start').value = '0';
+    $('clip-trim-end').value = String(referenceDurationMs / 1000);
+    $('clip-trim-status').textContent = '請設定精華片段的開始與結束秒數，預設另存新副本不覆蓋原長片。';
+  } else if (!currentKey && trimmedClipSourceKey) {
+    trimmedClipSourceKey = '';
+  }
+
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: !!active,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  const canEdit = guard.ok;
+  $('clip-trim-controls').disabled = !canEdit;
+  for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end', 'clip-trim-from-segment', 'clip-trim-set-start', 'clip-trim-set-end', 'clip-trim-prefer-remux', 'clip-trim-run'])) {
+    $(id).disabled = !canEdit;
+  }
+  const canCancel = trimmedClipRunning;
+  $('clip-trim-cancel').hidden = !trimmedClipRunning;
+  $('clip-trim-cancel').disabled = !canCancel;
+  $('clip-trim-use-reference').disabled = !canEdit || !trimmedClipBlob;
+
+  if (storageUnconfirmed()) {
+    $('clip-trim-source-info').textContent = '保存狀態未確認，已暫停課後快剪；請先另存原片與筆記。';
+  } else if (demoActive) {
+    $('clip-trim-source-info').textContent = '目前為內建範例模式，無法裁切範例影片；請先按「清除範例」並選取自己的影片。';
+  } else if (referenceDurationMs > 0 && currentReferenceFile) {
+    $('clip-trim-source-info').textContent = `目前原長片：${(referenceDurationMs / 1000).toFixed(1)} 秒 · ${formatClipBytes(currentReferenceFile.size)}（全程留在裝置，原檔不會被覆蓋）。`;
+  } else {
+    $('clip-trim-source-info').textContent = '尚未載入示範影片。載入後可在本機剪下想反覆練習的精華片段，預設另存新副本，原長片不會被覆蓋或刪除。';
+  }
+  refreshClipTrimPlan();
+}
+
+for (const id of /** @type {const} */ (['clip-trim-start', 'clip-trim-end'])) {
+  $(id).addEventListener('input', refreshClipTrimPlan);
+}
+$('clip-trim-prefer-remux').addEventListener('change', refreshClipTrimPlan);
+$('clip-trim-from-segment').addEventListener('click', () => {
+  if (!referenceDurationMs || demoActive || active) return;
+  $('clip-trim-start').value = $('start').value || '0';
+  $('clip-trim-end').value = $('end').value || String(referenceDurationMs / 1000);
+  refreshClipTrimPlan();
+  $('clip-trim-status').textContent = '已套用上方片段起訖，尚未開始裁切。';
+});
+$('clip-trim-set-start').addEventListener('click', () => {
+  if (!referenceDurationMs || demoActive || active) return;
+  $('clip-trim-start').value = reference.currentTime.toFixed(3);
+  refreshClipTrimPlan();
+});
+$('clip-trim-set-end').addEventListener('click', () => {
+  if (!referenceDurationMs || demoActive || active) return;
+  $('clip-trim-end').value = reference.currentTime.toFixed(3);
+  refreshClipTrimPlan();
+});
+$('clip-trim-cancel').addEventListener('click', () => {
+  stop();
+  $('clip-trim-status').textContent = '已要求停止裁切，原長片與既有筆記均保留。';
+});
+$('clip-trim-discard').addEventListener('click', () => {
+  clearClipTrimResult();
+  $('clip-trim-status').textContent = '已清除預覽副本；原長片與既有筆記均保留。';
+  syncClipTrimState();
+});
+$('clip-trim-run').addEventListener('click', () => operation(async signal => {
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: false,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  if (!guard.ok) throw new Error(guard.message);
+  if (!currentReferenceFile) throw new Error('請先選取示範影片。');
+  const range = parseClipRangeSeconds($('clip-trim-start').value, $('clip-trim-end').value, referenceDurationMs);
+  const plan = planClipTrim({
+    sourceDurationMs: referenceDurationMs,
+    startMs: range.startMs,
+    endMs: range.endMs,
+    sourceBytes: currentReferenceFile.size,
+    preferRemux: $('clip-trim-prefer-remux').checked,
+  });
+  trimmedClipRunning = true;
+  $('clip-trim-progress').hidden = false;
+  $('clip-trim-progress').value = 0;
+  $('clip-trim-status').textContent = '正在本機裁切精華片段（請保持頁面在前景，可隨時按「停止」）…';
+  syncClipTrimState();
+  try {
+    const result = await trimClipBlob({
+      file: currentReferenceFile,
+      plan,
+      signal,
+      progress: ({ stage, fraction }) => {
+        $('clip-trim-progress').value = fraction;
+        const pct = Math.round(fraction * 100);
+        const label = stage === 'input' ? '讀取本機容器索引' : stage === 'finalizing' ? '封裝精華副本' : '本機裁切中';
+        $('clip-trim-status').textContent = `${label}：${pct}%（原長片保留，可隨時停止）`;
+      },
+    });
+    signal.throwIfAborted();
+    // 新副本成功產生後才替換前一次預覽，確保取消或失敗時仍保留上一次成功的精華副本。
+    clearClipTrimResult();
+    trimmedClipBlob = result.blob;
+    trimmedClipDurationMs = plan.durationMs;
+    const url = urlFor('clip-trim-download', result.blob);
+    const link = $('clip-trim-download');
+    link.href = url;
+    link.download = result.summary.filename;
+    const sizeText = formatClipBytes(result.summary.actualBytes);
+    const savingsText = result.summary.savedBytes === null || result.summary.savedRatio === null
+      ? ''
+      : result.summary.sizeIncreased
+        ? `（比原片多 ${formatClipBytes(Math.abs(result.summary.savedBytes))}，建議視需要保留原長片）`
+        : `（實際省下 ${formatClipBytes(result.summary.savedBytes)}，減少 ${(result.summary.savedRatio * 100).toFixed(1)}%）`;
+    const audioText = result.summary.hadSourceAudio ? '已保留原音訊軌' : '原片無音訊軌';
+    const elapsedText = result.summary.elapsedMs !== null ? ` · 耗時 ${(result.summary.elapsedMs / 1000).toFixed(1)} 秒` : '';
+    $('clip-trim-result-summary').textContent = `精華副本已完成：${sizeText}${savingsText} · ${audioText}${elapsedText}。原長片未被覆蓋。`;
+    $('clip-trim-result').hidden = false;
+    $('clip-trim-status').textContent = '已完成本機快剪，請先下載副本或自行決定是否載入為新的示範影片。';
+    status('已完成本機精華片段裁切（已另存新副本，原長片保留）。');
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    $('clip-trim-status').textContent = error.name === 'AbortError'
+      ? '已停止裁切，原長片與既有筆記均保留。'
+      : `裁切未完成：${error.message} 原長片仍保留。`;
+    throw error;
+  } finally {
+    trimmedClipRunning = false;
+    $('clip-trim-progress').hidden = true;
+    $('clip-trim-cancel').hidden = true;
+    $('clip-trim-cancel').disabled = true;
+  }
+}));
+$('clip-trim-use-reference').addEventListener('click', () => operation(async signal => {
+  const guard = guardClipTrim({
+    demoActive,
+    storageUnconfirmed: storageUnconfirmed(),
+    busy: false,
+    sourceDurationMs: referenceDurationMs,
+    hasSourceFile: !!currentReferenceFile,
+  });
+  if (!guard.ok) throw new Error(guard.message);
+  if (!trimmedClipBlob) throw new Error('尚未產生可載入的精華片段副本。');
+  if (pendingLinkId) throw new Error('目前正在重連既有筆記影片，請先確認或取消重連後再載入精華副本。');
+  if (keepMarkerDraft()) return;
+  if (takeBlob && !pendingLinkId && !confirm('載入精華副本作為新示範影片前，請確認已下載原長片與目前的 VS。原長片檔案不會被刪除，確定載入？')) return;
+  releaseCamera();
+  const clipBlob = trimmedClipBlob;
+  const clipDuration = trimmedClipDurationMs;
+  const videoId = crypto.randomUUID(), assetId = crypto.randomUUID();
+  const duration = await loadCandidate(clipBlob, reference, 'reference', signal, async candidate => {
+    await saveData(data => {
+      data.videos.push({ id: videoId, title: `精華片段 ${data.videos.length + 1}`, durationMs: candidate.duration, revision: 1 });
+      data.assets.push({ id: assetId, videoId, kind: 'reference', byteLength: candidate.file.size, mimeType: candidate.file.type, durationMs: candidate.duration, mediaIncluded: false, state: 'session-only', storageKind: 'session' });
+    }, undefined, signal);
+  });
+  stopBeatGuide({ close: true });
+  stopRampCueAudio({ close: true });
+  clearMarkerEditor();
+  clearClipTrimResult();
+  referenceDurationMs = duration || clipDuration;
+  currentReferenceFile = clipBlob;
+  download('reference-download', clipBlob, 'dance-clip');
+  updateAudioStatus();
+  $('start').value = '0';
+  $('end').value = String(referenceDurationMs / 1000);
+  $('offset').value = '0';
+  $('rate').value = '1';
+  resetComparisonScrub();
+  selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null; $('confirm-take').hidden = true; clearAutoSyncUndo(true);
+  if (outputBlob) $('output-status').textContent = '這是上一組比較的 VS；原檔仍保留，新片請重新對齊及匯出。';
+  self.pause(); self.removeAttribute('src'); self.load();
+  const previousSelf = urls.get('self'); if (previousSelf) URL.revokeObjectURL(previousSelf); urls.delete('self');
+  currentVideoId = videoId;
+  sessionMedia.set(assetId, clipBlob);
+  recallState = resetRecallLoop(recallState); renderRecallMask();
+  $('video-title').value = requireCurrentVideo().title; renderLibrary();
+  $('clip-trim-status').textContent = '已將精華副本載入為新的示範影片；原本的長片檔案未被覆蓋或刪除。';
+  status(`已載入精華副本作為示範影片：${(referenceDurationMs / 1000).toFixed(1)} 秒。原本的長片仍保留在你的裝置上。`);
+}));
+syncClipTrimState();

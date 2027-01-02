@@ -45,6 +45,15 @@ Dance Stamp 自行維護開發工具、規則、skills、測試與文件。新 c
 
 本機驗證：YAML解析後比對整份設定，語意唯一差異為App整場25→30，所有其他job與命令相同。正常check為754 pass／0 fail／4,142 expects、保留19項lint info，靜態仍83a29a61027b205d。首輪753／1是專用worktree切回主線後，原建置白名單拒絕先前節拍器分支留下的生成檔；保全整份自有舊產物後重建／重跑通過，未改白名單或測試，失敗log保留。本票不重跑無關影音，精確head完整CI仍待實際結果。
 
+### 6 分片平行 Linux 覆蓋率與無損合併（[#369](https://github.com/sunpochin/dance-stamp/issues/369)）
+
+白話（小朋友也懂）：以前 83 道瀏覽器影片考題全部排隊交給同一台雲端電腦慢慢考，每考完一題還把整本好幾 MB 的成績冊從頭重印一遍（重印了 83 次），而且同一份單元小考在整場檢查裡重複考了 4 次，結果每次交卷都要等半小時到五十分鐘。現在我們請 GitHub 免費提供的 6 台電腦同時分頭考完這 83 題（每台電腦各自保有完整的 4 核影音處理空間，不搶資源、不少考任何一題），只在最後印一次成績冊，再由門衛（`merge-shards.ts`）逐一核對 6 份考卷的版本指紋與下載影片檔案，拼回一模一樣的總成績表。這樣一毛錢都不用多花、標準一點都沒放寬，等待時間卻從半小時縮短到約 5 分鐘！
+
+技術設計與不變量：
+- **消除重複寫檔與重複單測**：`tests/app-coverage/run-app.ts` 每案 `finally` 僅更新輕量 `run.json`（省去 83 次 `report.html`／`app.json` 重複序列化，實測省約 165 秒）；`unit-preload.ts` 同來源單元覆蓋率基線僅在 `linux-shard-1-of-6`（及本機單輪 `full`／`linux-full`）執行一次，分片 `2..6` 與不合併計數之 `--mac-pts-platform` 不再重複執行 70+ 支隔離單測。
+- **確定性 LPT 負載均衡分箱**：`tests/app-coverage/platform-plan.ts` 的 `linuxShardCatalog(i, 6)` 依實測耗時做 Longest-Processing-Time 分箱（預先計入第 1 分片的單元基線權重），使 6 個分片預估總耗時均衡落在約 3.7–4.2 分鐘；未來新增至 `linuxCatalog` 的任何案例皆自動分入最輕分片，分片內部維持原 `linuxCatalog` 相對順序。
+- **嚴格密碼學合併與離站解碼不變**：`tests/app-coverage/merge-shards.ts` 強制核對 6 份分片皆為 `passed`、相同 40 碼 `sourceHead`、`trackedChanges === false`、`runnerSha256`、`appFiles` 與 `sourceHashes`、第 1 分片含 `unitBaselineIncluded === true` 且無重複或遺漏案例後，以 `mergeReceipt()` 無損累加 Istanbul 計數（與單機全量執行 `diff = 0`），重組為標準 83 案順序並搬移 `storage-version-change`／`follow-runtime` 真實下載檔至合併目錄 `media/`，交由原封不動的 `verify-storage-version-downloads.ts`、`verify-follow-runtime-downloads.ts` 與 `coverage-badges.ts` 完成離站播放、FFmpeg 全軌解碼與 badge 簽發。`app-coverage` 採 `if: always()` fail-closed 守門，任一分片或 `harness` 失敗即明確亮紅燈。
+
 ## 新 clone 使用
 
 使用 `.bun-version` 固定的 Bun，在 repo 根目錄執行：
