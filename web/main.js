@@ -142,9 +142,38 @@ const waveformTimeline = createWaveformTimelineUI({
       comparisonElapsedMs = nextMs;
       scrub.value = String(nextMs / 1000);
       syncFrameReadout(nextMs);
+      let alignAttempted = false;
       try {
-        await align(recipe(), nextMs, signal);
+        const targetRecipe = recipe();
+        alignAttempted = true;
+        await align(targetRecipe, nextMs, signal);
       } catch (error) {
+        if (alignAttempted) {
+          /** @type {import('./types').Comparison | null} */
+          let recoveryRecipe = null;
+          try { recoveryRecipe = recipe(); } catch { recoveryRecipe = null; }
+          if (recoveryRecipe) {
+            const targetRecoveryRecipe = recoveryRecipe;
+            const recoveryController = new AbortController();
+            /** @type {ReturnType<typeof setTimeout> | undefined} */
+            let recoveryTimer;
+            try {
+              // 不可沿用已中止的 signal；以獨立短逾時還原媒體影格，並吞掉還原錯誤以保留原始錯誤。
+              const recoveryTask = Promise.resolve()
+                .then(() => align(targetRecoveryRecipe, origin.ms, recoveryController.signal))
+                .catch(() => {});
+              const recoveryTimeout = new Promise(resolve => {
+                recoveryTimer = setTimeout(() => {
+                  recoveryController.abort(new Error('還原位置逾時'));
+                  resolve(undefined);
+                }, 1500);
+              });
+              await Promise.race([recoveryTask, recoveryTimeout]);
+            } finally {
+              if (recoveryTimer !== undefined) clearTimeout(recoveryTimer);
+            }
+          }
+        }
         restoreOrigin();
         throw error;
       }

@@ -992,8 +992,7 @@ export function createWaveformTimelineUI(options) {
   /** @param {KeyboardEvent} event */
   const onKeyDown = event => {
     if (
-      disabled
-      || model.durationMs <= 0
+      model.durationMs <= 0
       || event.defaultPrevented
       || event.isComposing
       || event.keyCode === 229
@@ -1005,6 +1004,8 @@ export function createWaveformTimelineUI(options) {
     if (!step) return;
     event.preventDefault();
     if (step.stopPropagation) event.stopPropagation();
+    // 停用期間（如 seek 進行中）仍須攔截導覽鍵，避免 PageDown 捲頁或 Shift+方向鍵外洩至 window。
+    if (disabled) return;
     if (onSeek(step.nextMs, { commit: true, snappedTick: step.snappedTick }) === false) return;
     currentMs = step.nextMs;
     syncAria();

@@ -674,6 +674,72 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
     expect(attrs.get('aria-valuenow')).toBe('3.000');
   });
 
+  test('波形畫布保留垂直捲頁 touch-action: pan-y，且停用期間鍵盤導覽仍攔截捲頁與冒泡', () => {
+    const cssSource = readFileSync(resolve(import.meta.dir, '../../web/style.css'), 'utf8');
+    const ruleMatch = cssSource.match(/\.waveform-timeline-canvas\s*\{[^}]*\}/);
+    expect(ruleMatch).not.toBeNull();
+    expect(ruleMatch![0]).toMatch(/touch-action:\s*pan-y\s*;/);
+
+    const { canvas, attrs } = createMockCanvas(400, 88);
+    const statusEl = { textContent: '' };
+    const seeks: number[] = [];
+    const ui = createWaveformTimelineUI({
+      canvas,
+      statusEl,
+      onSeek: nextMs => {
+        seeks.push(nextMs);
+        return true;
+      },
+    });
+    const recipe = {
+      startMs: 0,
+      endMs: 4000,
+      rate: 1,
+      offsetMs: 0,
+      selfDurationMs: 4000,
+      referenceMirror: false,
+      selfMirror: false,
+    };
+    ui.sync({ recipe, beatGrid: null, disabled: false, currentMs: 1000 });
+    ui.setDisabled(true);
+
+    let pageDownPrevented = false;
+    let pageDownStopped = false;
+    canvas.emit('keydown', {
+      key: 'PageDown',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 34,
+      preventDefault: () => { pageDownPrevented = true; },
+      stopPropagation: () => { pageDownStopped = true; },
+    });
+    expect(pageDownPrevented).toBe(true);
+    expect(pageDownStopped).toBe(true);
+
+    let shiftArrowPrevented = false;
+    let shiftArrowStopped = false;
+    canvas.emit('keydown', {
+      key: 'ArrowRight',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 39,
+      preventDefault: () => { shiftArrowPrevented = true; },
+      stopPropagation: () => { shiftArrowStopped = true; },
+    });
+    expect(shiftArrowPrevented).toBe(true);
+    expect(shiftArrowStopped).toBe(true);
+    expect(seeks).toEqual([]);
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+  });
+
   test('main.js 接線保留真實拖曳起點，align 失敗、operation 任務前拒收與中途停用皆正確還原', async () => {
     const mainSource = readFileSync(resolve(import.meta.dir, '../../web/main.js'), 'utf8');
     const match = mainSource.match(
@@ -694,6 +760,9 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
 
     const context: {
       createWaveformTimelineUI: typeof createWaveformTimelineUI;
+      AbortController: typeof AbortController;
+      setTimeout: typeof setTimeout;
+      clearTimeout: typeof clearTimeout;
       $: (id: string) => unknown;
       active: object | null;
       storageUnconfirmed: () => boolean;
@@ -715,6 +784,9 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
       waveformTimeline?: ReturnType<typeof createWaveformTimelineUI>;
     } = {
       createWaveformTimelineUI,
+      AbortController,
+      setTimeout,
+      clearTimeout,
       $: (id: string) => {
         if (id === 'waveform-timeline-canvas') return canvas;
         if (id === 'waveform-timeline-status') return statusEl;
@@ -754,7 +826,13 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
 
     // 1. 拖曳預覽期間不改寫 comparisonElapsedMs 與 #scrub；align() 失敗須還原至真實起點 1000ms。
     let rejectAlign: ((reason?: unknown) => void) | null = null;
-    alignHandler = () => new Promise((_, reject) => { rejectAlign = reject; });
+    let firstAlignCalls = 0;
+    alignHandler = (_recipe, _ms, _signal) => {
+      firstAlignCalls += 1;
+      return firstAlignCalls === 1
+        ? new Promise((_, reject) => { rejectAlign = reject; })
+        : Promise.resolve();
+    };
     canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 1, clientX: 250, altKey: false });
     expect(context.comparisonElapsedMs).toBe(1000);
     expect(scrubEl.value).toBe('1');
@@ -773,11 +851,72 @@ describe('waveform-timeline 繪圖、控制器生命週期、WCAG AA 與安全�
     expect(frameReadoutEl.textContent).toBe('1.000 秒');
     expect(attrs.get('aria-valuenow')).toBe('1.000');
 
-    // 2. align() 遭 AbortError 中斷亦須還原至真實起點，不可停留在 uncommitted 目標。
-    alignHandler = async () => { throw new DOMException('Aborted', 'AbortError'); };
+    // 2. align() 遭 AbortError 中斷須以未中止的獨立 signal 還原媒體至起點，且還原錯誤不得覆蓋原始錯誤。
+    const events: string[] = [];
+    const seenCalls: Array<{ ms: number; abortedAtCall: boolean; signal: AbortSignal }> = [];
+    let activeController = new AbortController();
+    operationHandler = async task => {
+      activeController = new AbortController();
+      try {
+        await task(activeController.signal);
+        events.push('resolved');
+      } catch (err) {
+        events.push(`rejected:${err instanceof Error ? err.name : String(err)}`);
+      }
+    };
+    alignHandler = async (_recipe, ms, signal) => {
+      seenCalls.push({ ms, abortedAtCall: signal.aborted, signal });
+      events.push(`align:${ms}`);
+      if (ms !== 1000) {
+        activeController.abort();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      // 模擬恢復時媒體層回報新錯誤，外層仍須保留原始 AbortError。
+      throw new Error('recovery failed');
+    };
+    const origSyncFrameReadout = context.syncFrameReadout;
+    context.syncFrameReadout = (elapsedMs: number) => {
+      if (elapsedMs === 1000 && seenCalls.length === 2) events.push('restoreOrigin');
+      origSyncFrameReadout(elapsedMs);
+    };
     canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 2, clientX: 300, altKey: false });
     canvas.emit('pointerup', { pointerId: 2, clientX: 300, altKey: false });
     await new Promise(resolveTick => setTimeout(resolveTick, 0));
+    context.syncFrameReadout = origSyncFrameReadout;
+    expect(seenCalls.length).toBe(2);
+    expect(seenCalls[0].ms).toBe(3000);
+    expect(seenCalls[1].ms).toBe(1000);
+    expect(seenCalls[1].abortedAtCall).toBe(false);
+    expect(seenCalls[1].signal.aborted).toBe(false);
+    expect(seenCalls[1].signal).not.toBe(seenCalls[0].signal);
+    expect(events).toEqual(['align:3000', 'align:1000', 'restoreOrigin', 'rejected:AbortError']);
+    expect(context.comparisonElapsedMs).toBe(1000);
+    expect(scrubEl.value).toBe('1');
+    expect(frameReadoutEl.textContent).toBe('1.000 秒');
+    expect(attrs.get('aria-valuenow')).toBe('1.000');
+
+    // 2b. 還原期間 recipe() 若因媒體卸載拋錯，不可二次崩潰，仍須還原起點並保留原始錯誤。
+    const origRecipe = context.recipe;
+    let recipeCalls = 0;
+    let caughtName = '';
+    operationHandler = async task => {
+      try {
+        await task(new AbortController().signal);
+      } catch (err) {
+        caughtName = err instanceof Error ? err.message : String(err);
+      }
+    };
+    alignHandler = async () => { throw new Error('seek boom'); };
+    context.recipe = () => {
+      recipeCalls += 1;
+      if (recipeCalls >= 2) throw new Error('media unloaded');
+      return origRecipe();
+    };
+    canvas.emit('pointerdown', { button: 0, isPrimary: true, pointerId: 6, clientX: 310, altKey: false });
+    canvas.emit('pointerup', { pointerId: 6, clientX: 310, altKey: false });
+    await new Promise(resolveTick => setTimeout(resolveTick, 0));
+    context.recipe = origRecipe;
+    expect(caughtName).toBe('seek boom');
     expect(context.comparisonElapsedMs).toBe(1000);
     expect(scrubEl.value).toBe('1');
     expect(frameReadoutEl.textContent).toBe('1.000 秒');
