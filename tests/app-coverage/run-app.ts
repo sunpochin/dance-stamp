@@ -3,48 +3,30 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { resolve } from 'node:path'
+import { dirname, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { appFiles, emptyCoverage, instrument, mergeReceipt, receipt, root, sourceHashes } from './instrument'
 import { notices, webFiles, webHeaders, webNotice, webAssetBytes, ensureVisionModel } from '../../scripts/web-assets'
 import { fixtureFiles } from './prepare-fixtures'
-import { macPtsCatalog, appPlan, assertCompleteRun } from './platform-plan'
+import { macPtsCatalog, appPlan, assertCompleteRun, parseLinuxShardMatrix, shouldIncludeUnitBaseline, VERIFIER_DOWNLOAD_SCENARIOS } from './platform-plan'
+import { writeCoverageReport } from './report-writer'
 import { observeKeyboardProtocol } from './keyboard-protocol'
 
 assert.equal(Bun.version, readFileSync(resolve(root, '.bun-version'), 'utf8').trim(), '請使用指定 Bun 版本')
 mkdirSync(resolve(root, 'coverage'), { recursive: true })
 const directory = mkdtempSync(resolve(root, 'coverage/app-')), units = resolve(directory, 'units')
 mkdirSync(units)
-const plan = appPlan(process.argv.slice(2), process.platform), linuxPlatform = plan.matrix === 'linux-full'
-const evidence: any = { status: 'running', matrix: plan.matrix, sourceHead: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: root }).stdout.toString().trim(), runnerSha256: createHash('sha256').update(readFileSync(import.meta.path)).digest('hex'), appFiles, navigationSnapshots: 0, scenarios: [], errors: [] }
+const plan = appPlan(process.argv.slice(2), process.platform), linuxShard = parseLinuxShardMatrix(plan.matrix), linuxPlatform = plan.matrix === 'linux-full' || Boolean(linuxShard)
+const includeUnitBaseline = shouldIncludeUnitBaseline(plan.matrix)
+const evidence: any = { status: 'running', matrix: plan.matrix, unitBaselineIncluded: includeUnitBaseline, sourceHead: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: root }).stdout.toString().trim(), runnerSha256: createHash('sha256').update(readFileSync(import.meta.path)).digest('hex'), appFiles, navigationSnapshots: 0, scenarios: [], errors: [] }
 evidence.trackedChanges = Boolean(Bun.spawnSync(['git', 'status', '--porcelain'], { cwd: root }).stdout.toString().trim())
 evidence.sourceHashes = sourceHashes
 evidence.environment = { bun: Bun.version, platform: process.platform, arch: process.arch }
 const save = () => writeFileSync(resolve(directory, 'run.json'), JSON.stringify(evidence, null, 2))
 const map = emptyCoverage()
 let activeScenario = 'setup'
-function report(name: string) {
-  const files = Object.fromEntries(map.files().sort().map(path => {
-    const coverage = map.fileCoverageFor(path)
-    return [path, { ...coverage.toSummary().toJSON(), uncoveredLines: Object.entries(coverage.getLineCoverage()).filter(([, hits]) => hits === 0).map(([line]) => Number(line)), uncoveredFunctions: Object.entries(coverage.f).filter(([, hits]) => hits === 0).map(([id]) => ({ name: coverage.fnMap[id].name, line: coverage.fnMap[id].loc.start.line })) }]
-  }))
-  const summary = { total: map.getCoverageSummary().toJSON(), files }
-  writeFileSync(resolve(directory, `${name}.json`), JSON.stringify(summary, null, 2))
-  writeFileSync(resolve(directory, `${name}-coverage.json`), JSON.stringify(receipt(map.toJSON())))
-  if (name === 'app') {
-    const escape = (text: string) => text.replace(/[&<>]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[value]!)
-    const rows = `<tr><th>整個 App（加總）</th>${['lines', 'functions', 'branches'].map(key => `<td>${(summary.total as any)[key].pct}%</td>`).join('')}</tr>` + Object.entries(files).map(([path, result]) => `<tr><th><a href="#${path}">${path}</a></th>${['lines', 'functions', 'branches'].map(key => `<td>${(result as any)[key].pct}%</td>`).join('')}</tr>`).join('')
-    const details = Object.entries(files).map(([path, result]) => {
-      const counts = map.fileCoverageFor(path).getLineCoverage()
-      const lines = readFileSync(resolve(root, path), 'utf8').split('\n').map((text, index) => `<span class="${counts[index + 1] === undefined ? '' : counts[index + 1] > 0 ? 'covered' : 'missing'}"><b>${String(index + 1).padStart(4)}</b> ${escape(text)}</span>`).join('\n')
-      return `<details id="${path}"><summary>${path} — ${result.lines.pct}% lines</summary><pre>${lines}</pre></details>`
-    }).join('')
-    writeFileSync(resolve(directory, 'report.html'), `<!doctype html><meta charset="utf-8"><title>Dance Stamp App coverage</title><style>body{font:16px system-ui;max-width:1100px;margin:32px auto;padding:16px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px;border-bottom:1px solid #ddd}details{margin:20px 0}pre{overflow:auto;font-size:12px;line-height:1.6}pre span{display:block}pre b{color:#666}.covered{background:#edf9ed}.missing{background:#ffe4e4}</style><h1>Dance Stamp App 覆蓋率</h1><p>計畫：${evidence.matrix}（${evidence.matrix === 'linux-full' ? 'Linux完整平台82案；AAC成功三案另由Mac必要工作驗證，不合併計數' : evidence.matrix}）。狀態：${evidence.status}。${appFiles.length} 個產品 JS 模組全部列入分母；綠色已執行、紅色尚未執行。插樁合成測試不代表真機驗收。</p><table><tr><th>檔案</th><th>行數</th><th>函式</th><th>分支</th></tr>${rows}</table>${details}`)
-  }
-  console.log(`${name}: lines ${summary.total.lines.pct}%, functions ${summary.total.functions.pct}%, branches ${summary.total.branches.pct}% (${map.files().length} App modules)`)
-  return summary
-}
+const report = (name: string) => writeCoverageReport(directory, name, map, { matrix: evidence.matrix, status: evidence.status })
 const collect = async (page: Page) => {
   if (page.isClosed()) return
   const coverage = await page.evaluate(() => (globalThis as any).__coverage__ || {}).catch(() => ({}))
@@ -92,16 +74,19 @@ try {
     try { writeFileSync(fd, JSON.stringify({ owner: 'app-coverage-103', nonce, pid: process.pid })); } finally { closeSync(fd) }
   }
   save()
-  const result = Bun.spawn([process.execPath, '--no-env-file', 'test', '--isolate', '--preload', './tests/app-coverage/unit-preload.ts', './tests/unit'], {
-    cwd: root, env: { ...process.env, DANCE_STAMP_COVERAGE_DIR: units }, stdout: Bun.file(resolve(directory, 'unit.log')), stderr: Bun.file(resolve(directory, 'unit-errors.log')),
-  })
-  assert.equal(await result.exited, 0, `單元測試失敗，請讀 ${directory}/unit-errors.log`)
-  const unitFiles = readdirSync(units).filter(path => path.endsWith('.json'))
-  assert(unitFiles.length > 0, '單元計數器沒有產出收據')
-  for (const file of unitFiles) mergeReceipt(map, JSON.parse(readFileSync(resolve(units, file), 'utf8')))
-  evidence.baseline = report('baseline')
+  if (includeUnitBaseline) {
+    const result = Bun.spawn([process.execPath, '--no-env-file', 'test', '--isolate', '--preload', './tests/app-coverage/unit-preload.ts', './tests/unit'], {
+      cwd: root, env: { ...process.env, DANCE_STAMP_COVERAGE_DIR: units }, stdout: Bun.file(resolve(directory, 'unit.log')), stderr: Bun.file(resolve(directory, 'unit-errors.log')),
+    })
+    assert.equal(await result.exited, 0, `單元測試失敗，請讀 ${directory}/unit-errors.log`)
+    const unitFiles = readdirSync(units).filter(path => path.endsWith('.json'))
+    assert(unitFiles.length > 0, '單元計數器沒有產出收據')
+    for (const file of unitFiles) mergeReceipt(map, JSON.parse(readFileSync(resolve(units, file), 'utf8')))
+    evidence.baseline = report('baseline')
+  }
   // 只複製明列的合成輸入；每輪下載寫入自己的目錄，不拿上輪成檔湊依賴或覆寫舊證據。
   const media = resolve(directory, 'media')
+  if (linuxShard) evidence.mediaDirectory = media
   for (const file of fixtureFiles) {
     const target = resolve(media, file); mkdirSync(resolve(target, '..'), { recursive: true })
     copyFileSync(resolve(root, 'output', file), target)
@@ -327,13 +312,34 @@ try {
       evidence.scenarios.push({ name, interface: defaultInterfaceScenarios.has(name) ? 'comparison-only-default' : 'retained-full-interface', status: 'failed', durationMs: Date.now() - started, message: String(error), stack: error instanceof Error ? error.stack : undefined, ...(ptsCaseEvidence ? { ptsCaseEvidence } : {}) })
       console.error(`FAIL ${name}:`, error)
     } finally {
-      await context.close(); save(); report('app')
+      // 每案結束僅更新輕量 run.json；完整 HTML／計數報表統一於整輪收尾寫入一次，省去 83 次數 MB 重複序列化開銷（實測省 ~165s）。
+      await context.close(); save()
     }
   }
   assert(evidence.scenarios.every((scenario: any) => scenario.status === 'passed'), '瀏覽器回歸失敗，覆蓋率高也不能視為通過')
   assert.equal(evidence.errors.length, 0, '瀏覽器出現未處理例外')
   evidence.status = 'passed'
-  if (evidence.matrix !== 'selected') assertCompleteRun(evidence)
+  if (evidence.matrix !== 'selected') assertCompleteRun(evidence, linuxShard ? [evidence.matrix] : undefined)
+  if (linuxShard && evidence.mediaDirectory) {
+    // 僅挑出離站下載解碼驗證器（storage-version-change／follow-runtime）所需的真實下載成檔供分片 artifact 上傳，不重複上傳原始合成輸入素材。
+    const verifierMediaDir = resolve(directory, 'verifier-media')
+    mkdirSync(verifierMediaDir, { recursive: true })
+    for (const scenario of evidence.scenarios) {
+      if (!VERIFIER_DOWNLOAD_SCENARIOS.has(scenario.name)) continue
+      for (const listKey of ['downloads', 'transferDownloads'] as const) {
+        const list = scenario.result?.[listKey]
+        if (!Array.isArray(list)) continue
+        for (const item of list) {
+          if (typeof item?.path !== 'string') continue
+          const rel = relative(evidence.mediaDirectory, item.path)
+          assert(rel && !rel.startsWith('..') && !rel.includes('..\\'), `分片下載路徑越界：${item.path}`)
+          const target = resolve(verifierMediaDir, rel)
+          mkdirSync(dirname(target), { recursive: true })
+          copyFileSync(item.path, target)
+        }
+      }
+    }
+  }
 } catch (error) {
   evidence.status = 'failed'; evidence.failure = String(error); process.exitCode = 1
   console.error(error)
