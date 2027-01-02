@@ -229,3 +229,14 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) :is(#con
 .voice-cue-toggle input[type="checkbox"][switch]:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 4px; }
 .voice-cue-toggle input[type="checkbox"][switch]:disabled { cursor: default; opacity: .5; }
 .voice-cue-bar .hint { margin: 0; }
+/* 節奏波形與八拍刻度畫布維持固定高度與明確焦點框，無音軌時仍能清楚閱讀刻度與鍵盤操作提示。 */
+.waveform-timeline { margin: 12px 0 6px; padding: 10px 12px; border: 1px solid #455258; border-radius: 8px; background: #141c20; }
+.waveform-timeline-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 6px; }
+.waveform-timeline-title { font-size: .92rem; font-weight: 650; color: #b9f2c8; }
+.waveform-timeline-status { margin: 0; }
+.waveform-timeline-canvas { display: block; width: 100%; height: 88px; border: 1px solid #455258; border-radius: 6px; background: #0e1519; cursor: pointer; touch-action: none; }
+.waveform-timeline-canvas[aria-disabled="true"] { opacity: .65; cursor: default; }
+.waveform-timeline-canvas:focus-visible { outline: 3px solid #b9f2c8; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .waveform-timeline, .waveform-timeline-canvas { transition: none; animation: none; }
+}
