@@ -29,6 +29,7 @@ import { createGestureRemoteController, stopMediaStream } from './gesture-remote
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
 import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities, selectFeedbackPreview } from './feedback-card.js';
+import { MAX_QR_CARD_BYTES, buildQrNoteCardSvgElement, decodeQrNoteCard, qrCardToShareLibrary, renderQrCodeSvg } from './qr-note-card.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
 function $(id) {
@@ -268,7 +269,7 @@ function showStorageRecovery() {
   $('storage-recovery').hidden = false;
   $('storage-status').textContent = storageUnconfirmedMessage; status(storageUnconfirmedMessage);
   // modal 會讓外面的救援控制無法操作；只關視窗，不清預覽 File、表單或現有下載 URL。
-  for (const id of /** @type {const} */ (['import-dialog', 'media-dialog', 'delete-dialog', 'share-dialog'])) if ($(id).open) $(id).close();
+  for (const id of /** @type {const} */ (['import-dialog', 'media-dialog', 'delete-dialog', 'share-dialog', 'qr-card-dialog'])) if ($(id).open) $(id).close();
   releaseCamera(); stopPractice();
   if (first) focusControl($('storage-backup'));
 }
@@ -408,6 +409,7 @@ function updateControls() {
   }
   // 相容獨立 VM 抽取 updateControls 的儲存保全單元測試，同時在正式畫面同步更新拍點引導狀態列。
   if (!active && typeof refreshBeatGuideStatus === 'function') refreshBeatGuideStatus();
+  if (typeof updateQrCardControls === 'function') updateQrCardControls();
   updateOverlayControls(); updateSourceTimelines(); updateStopControl();
   // storageCompletion 測試會單獨抽出本函式進 VM 執行，未載入模組底部初始化，須先判斷 dashboard 是否存在。
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
@@ -1905,7 +1907,7 @@ function hasUnsavedWork() {
   // 儀表板未儲存草稿與寫入中交易都要納入離頁與更新保護；保留 typeof 防護以相容抽函式進 VM 執行的單元測試。
   let dashboardDirty = false;
   if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
-  return storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open;
+  return storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open || $('qr-card-dialog').open;
 }
 window.addEventListener('beforeunload', e => { if (hasUnsavedWork()) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -4457,4 +4459,356 @@ $('feedback-close').addEventListener('click', closeFeedbackDialog);
 $('feedback-dialog').addEventListener('cancel', event => {
   event.preventDefault();
   closeFeedbackDialog();
+});
+
+// ---------------- 無伺服器離線「練舞小卡 QR Code」分享與匯入 ----------------
+
+/** @type {import('./types').QrNoteCardMarker[]} */
+let qrCardCustomMarkers = [];
+/** @type {import('./types').QrNoteCard | null} */
+let qrCardImportDraft = null;
+let qrCardLastJson = '';
+let qrCardLastSvg = '';
+let qrCardSvgBlobUrl = '';
+
+function revokeQrCardSvgUrl() {
+  if (!qrCardSvgBlobUrl) return;
+  URL.revokeObjectURL(qrCardSvgBlobUrl);
+  qrCardSvgBlobUrl = '';
+}
+
+function invalidateQrCardGenerated() {
+  qrCardLastJson = '';
+  qrCardLastSvg = '';
+  revokeQrCardSvgUrl();
+  $('qr-card-svg-box').replaceChildren();
+  $('qr-card-svg-box').hidden = true;
+  $('qr-card-payload-preview').value = '';
+  updateQrCardControls();
+}
+
+function invalidateQrCardImport() {
+  qrCardImportDraft = null;
+  $('qr-card-import-readable').replaceChildren();
+  updateQrCardControls();
+}
+
+function updateQrCardControls() {
+  const hasGenerated = Boolean(qrCardLastJson && qrCardLastSvg);
+  $('qr-card-generate').disabled = !!active;
+  $('qr-card-download-svg').disabled = !hasGenerated;
+  $('qr-card-copy-payload').disabled = !hasGenerated;
+  $('qr-card-import-preview-btn').disabled = !!active;
+  $('qr-card-import-confirm').disabled = !qrCardImportDraft || !!active || demoActive || storageUnconfirmed();
+}
+
+function renderQrCardMarkerPicker() {
+  const container = $('qr-card-marker-list');
+  const previouslyChecked = new Set(
+    [...container.querySelectorAll('input[data-marker-id]:checked')]
+      .map(el => el instanceof HTMLInputElement ? el.dataset.markerId || '' : ''),
+  );
+  const hasPrevious = container.querySelectorAll('input[data-marker-id]').length > 0;
+  container.replaceChildren();
+
+  const existing = state && currentVideoId
+    ? state.data.markers.filter(m => m.videoId === currentVideoId).sort((a, b) => a.startMs - b.startMs)
+    : [];
+
+  if (existing.length === 0 && qrCardCustomMarkers.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = '目前影片尚無已存標記，可直接使用上方 BPM／第一拍或下方臨時標記建立小卡。';
+    container.append(empty);
+    return;
+  }
+
+  for (const [index, marker] of existing.entries()) {
+    const label = document.createElement('label');
+    label.className = 'check-label';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.markerId = marker.id;
+    // 首次開啟最多預勾前 6 個標記，若使用者已勾選則保留其選擇，避免誤超 1.8KB 容量上限。
+    input.checked = hasPrevious ? previouslyChecked.has(marker.id) : index < 6;
+    input.addEventListener('change', invalidateQrCardGenerated);
+    const span = document.createElement('span');
+    const range = marker.endMs === undefined
+      ? `${(marker.startMs / 1000).toFixed(3)} 秒`
+      : `${(marker.startMs / 1000).toFixed(3)}–${(marker.endMs / 1000).toFixed(3)} 秒`;
+    span.textContent = `${range} · ${marker.title}${marker.note ? '（含筆記）' : ''}`;
+    label.append(input, span);
+    container.append(label);
+  }
+
+  for (const [index, marker] of qrCardCustomMarkers.entries()) {
+    const row = document.createElement('div');
+    row.className = 'qr-card-marker-row';
+    const text = document.createElement('span');
+    text.textContent = `臨時 ${(marker.startMs / 1000).toFixed(3)} 秒 · ${marker.title}${marker.note ? `：${marker.note}` : ''}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '移除';
+    remove.addEventListener('click', () => {
+      qrCardCustomMarkers = qrCardCustomMarkers.filter((_, i) => i !== index);
+      renderQrCardMarkerPicker();
+      invalidateQrCardGenerated();
+    });
+    row.append(text, remove);
+    container.append(row);
+  }
+}
+
+function closeQrCardDialog() {
+  if (!$('qr-card-dialog').open) return;
+  invalidateQrCardGenerated();
+  invalidateQrCardImport();
+  $('qr-card-dialog').close();
+  focusControl($('open-qr-card'));
+}
+
+$('open-qr-card').addEventListener('click', () => {
+  const video = state ? currentVideo() : undefined;
+  const grid = video?.beatGrid;
+  $('qr-card-title').value = video?.title || $('video-title').value || '';
+  $('qr-card-bpm').value = grid ? String(grid.bpm) : ($('beat-bpm').value || '');
+  $('qr-card-first-sec').value = grid ? String(grid.firstBeatMs / 1000) : ($('beat-first').value || '');
+  $('qr-card-count-in').value = String(grid?.countInBeats ?? 0);
+  $('qr-card-include-notes').checked = false;
+  qrCardCustomMarkers = [];
+  invalidateQrCardGenerated();
+  invalidateQrCardImport();
+  $('qr-card-status').textContent = '填寫節拍或勾選標記後即可離線產生 QR Code（安全上限 1,800 bytes UTF-8）。';
+  $('qr-card-import-status').textContent = '';
+  const barcodeDetectorCtor = Reflect.get(globalThis, 'BarcodeDetector');
+  $('qr-card-import-scan-wrap').hidden = typeof barcodeDetectorCtor !== 'function';
+  renderQrCardMarkerPicker();
+  updateQrCardControls();
+  $('qr-card-dialog').showModal();
+  $('qr-card-title').focus();
+});
+
+for (const id of /** @type {const} */ (['qr-card-title', 'qr-card-bpm', 'qr-card-first-sec', 'qr-card-count-in', 'qr-card-include-notes'])) {
+  $(id).addEventListener('input', invalidateQrCardGenerated);
+  $(id).addEventListener('change', invalidateQrCardGenerated);
+}
+
+$('qr-card-add-quick').addEventListener('click', () => {
+  const startRaw = $('qr-card-quick-start').value.trim();
+  const title = $('qr-card-quick-title').value.trim();
+  const note = $('qr-card-quick-note').value.trim();
+  const startSec = Number(startRaw);
+  if (!startRaw || !Number.isFinite(startSec) || startSec < 0) {
+    $('qr-card-status').textContent = '請填寫大於或等於 0 的秒數（例如 3.764）。';
+    return;
+  }
+  if (!title) {
+    $('qr-card-status').textContent = '請填寫臨時標記的動作提示標題。';
+    return;
+  }
+  qrCardCustomMarkers = [
+    ...qrCardCustomMarkers,
+    {
+      startMs: Math.round(startSec * 1000),
+      title,
+      ...(note ? { note } : {}),
+    },
+  ];
+  $('qr-card-quick-start').value = '';
+  $('qr-card-quick-title').value = '';
+  $('qr-card-quick-note').value = '';
+  renderQrCardMarkerPicker();
+  invalidateQrCardGenerated();
+  $('qr-card-status').textContent = `已加入「${title}」，請按「離線產生 QR Code」。`;
+});
+
+$('qr-card-generate').addEventListener('click', () => {
+  invalidateQrCardGenerated();
+  try {
+    const title = $('qr-card-title').value;
+    const bpmRaw = $('qr-card-bpm').value.trim();
+    const firstRaw = $('qr-card-first-sec').value.trim();
+    if ((bpmRaw && !firstRaw) || (!bpmRaw && firstRaw)) {
+      throw new Error('BPM 與第一拍秒數須同時填寫，或兩者都留空只傳標記。');
+    }
+    const bpm = bpmRaw ? Number(bpmRaw) : undefined;
+    const firstBeatMs = firstRaw ? Math.round(Number(firstRaw) * 1000) : undefined;
+    const countInRaw = Number($('qr-card-count-in').value);
+    const countInBeats = countInRaw === 4 || countInRaw === 8 ? countInRaw : 0;
+    const includeNotes = $('qr-card-include-notes').checked;
+
+    const selectedIds = new Set(
+      [...$('qr-card-marker-list').querySelectorAll('input[data-marker-id]:checked')]
+        .map(el => el instanceof HTMLInputElement ? el.dataset.markerId || '' : ''),
+    );
+    const existingMarkers = state && currentVideoId
+      ? state.data.markers
+        .filter(m => m.videoId === currentVideoId && selectedIds.has(m.id))
+        .sort((a, b) => a.startMs - b.startMs)
+        .map(m => ({
+          startMs: m.startMs,
+          ...(m.endMs === undefined ? {} : { endMs: m.endMs }),
+          title: m.title,
+          ...(includeNotes && m.note ? { note: m.note } : {}),
+        }))
+      : [];
+
+    const markers = [...existingMarkers, ...qrCardCustomMarkers].map(m => ({
+      startMs: m.startMs,
+      ...(m.endMs === undefined ? {} : { endMs: m.endMs }),
+      title: m.title,
+      ...(m.note ? { note: m.note } : {}),
+    }));
+
+    /** @type {import('./types').QrNoteCardInput} */
+    const cardInput = {
+      title,
+      ...(bpm !== undefined && firstBeatMs !== undefined ? { bpm, firstBeatMs, countInBeats } : {}),
+      markers,
+    };
+
+    const domResult = buildQrNoteCardSvgElement(document, cardInput);
+    const svgResult = renderQrCodeSvg(domResult.json);
+    qrCardLastJson = domResult.json;
+    qrCardLastSvg = svgResult.svg;
+    $('qr-card-svg-box').replaceChildren(domResult.element);
+    $('qr-card-svg-box').hidden = false;
+    $('qr-card-payload-preview').value = domResult.json;
+    $('qr-card-status').textContent = `已離線產生 QR Code（${domResult.byteLength} / ${MAX_QR_CARD_BYTES} bytes UTF-8，QR v${domResult.version}-${domResult.ecc}，含 ${domResult.payload.markers.length} 個標記，零外部網路）。`;
+    updateQrCardControls();
+  } catch (error) {
+    $('qr-card-status').textContent = error instanceof Error ? error.message : '無法產生練舞小卡 QR Code。';
+  }
+});
+
+$('qr-card-download-svg').addEventListener('click', () => {
+  if (!qrCardLastSvg) return;
+  revokeQrCardSvgUrl();
+  const blob = new Blob([qrCardLastSvg], { type: 'image/svg+xml' });
+  qrCardSvgBlobUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = qrCardSvgBlobUrl;
+  link.download = 'dance-stamp-card.svg';
+  link.click();
+  $('qr-card-status').textContent = '已交給瀏覽器下載離線 QR Code SVG 圖檔。';
+});
+
+$('qr-card-copy-payload').addEventListener('click', async () => {
+  if (!qrCardLastJson) return;
+  /** @type {Navigator['clipboard'] | null} */
+  let clipboard = null;
+  try {
+    clipboard = navigator.clipboard ?? null;
+  } catch {
+    clipboard = null;
+  }
+  const result = await copyFeedbackText({
+    text: qrCardLastJson,
+    clipboard,
+    previewElement: $('qr-card-payload-preview'),
+  });
+  $('qr-card-status').textContent = result.copied
+    ? '已複製離線練舞小卡純文字到剪貼簿。'
+    : '已選取小卡純文字，請按 Ctrl+C / Cmd+C（或長按拷貝）手動複製。';
+});
+
+function previewQrCardImportText(rawText) {
+  invalidateQrCardImport();
+  const card = decodeQrNoteCard(rawText);
+  qrCardImportDraft = card;
+  const readable = $('qr-card-import-readable');
+  const line = text => {
+    const p = document.createElement('p');
+    p.className = 'qr-card-import-line';
+    p.textContent = text;
+    readable.append(p);
+  };
+  line(`動作／課程：${card.title}`);
+  if (card.bpm !== undefined && card.firstBeatMs !== undefined) {
+    line(`節拍 BeatGrid：${card.bpm} BPM · 第一拍 ${(card.firstBeatMs / 1000).toFixed(3)} 秒 · 倒數 ${card.countInBeats ?? 0} 拍`);
+  } else {
+    line('節拍 BeatGrid：未附帶（匯入後仍可自行設定）');
+  }
+  line(`標記數量：${card.markers.length} 筆`);
+  for (const marker of card.markers) {
+    const range = marker.endMs === undefined
+      ? `${(marker.startMs / 1000).toFixed(3)} 秒`
+      : `${(marker.startMs / 1000).toFixed(3)}–${(marker.endMs / 1000).toFixed(3)} 秒`;
+    line(`• ${range} · ${marker.title}${marker.note ? ` — ${marker.note}` : ''}`);
+  }
+  $('qr-card-import-status').textContent = '小卡驗證通過（純文字隔離、無外部 URL 與危險欄位）。按「確認匯入到本機筆記」即可載入。';
+  updateQrCardControls();
+}
+
+$('qr-card-import-input').addEventListener('input', () => {
+  invalidateQrCardImport();
+  $('qr-card-import-status').textContent = '';
+});
+
+$('qr-card-import-preview-btn').addEventListener('click', () => {
+  try {
+    previewQrCardImportText($('qr-card-import-input').value);
+  } catch (error) {
+    $('qr-card-import-status').textContent = error instanceof Error ? error.message : '小卡內容驗證失敗，沒有匯入任何資料。';
+  }
+});
+
+$('qr-card-scan-file').addEventListener('change', async () => {
+  const file = $('qr-card-scan-file').files?.[0];
+  $('qr-card-scan-file').value = '';
+  if (!file) return;
+  const barcodeDetectorCtor = Reflect.get(globalThis, 'BarcodeDetector');
+  if (typeof barcodeDetectorCtor !== 'function') {
+    $('qr-card-import-status').textContent = '此瀏覽器不支援本機 QR 圖片辨識，請改為貼上掃描後的純文字。';
+    return;
+  }
+  /** @type {ImageBitmap | null} */
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const detector = new barcodeDetectorCtor({ formats: ['qr_code'] });
+    const barcodes = await detector.detect(bitmap);
+    const raw = barcodes?.[0]?.rawValue;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      throw new Error('圖片中找不到可讀取的 QR Code，請確認對焦與白邊後重試。');
+    }
+    $('qr-card-import-input').value = raw;
+    previewQrCardImportText(raw);
+  } catch (error) {
+    invalidateQrCardImport();
+    $('qr-card-import-status').textContent = error instanceof Error ? error.message : '無法解析這張 QR Code 圖片。';
+  } finally {
+    bitmap?.close();
+  }
+});
+
+$('qr-card-import-confirm').addEventListener('click', () => operation(async signal => {
+  if (demoActive) throw new Error('目前為內建範例模式，請先按「清除範例」再匯入練舞小卡。');
+  if (storageUnconfirmed()) throw new Error(storageUnconfirmedMessage);
+  if (!qrCardImportDraft) throw new Error('請先驗證並預覽練舞小卡內容。');
+  const card = qrCardImportDraft;
+  const shareLib = qrCardToShareLibrary(card);
+  const revision = state.revision;
+  const plan = await planBackupImport(state.data, shareLib, signal);
+  signal.throwIfAborted();
+  if (plan.added) {
+    state = await commitUserLibrary(plan.data, revision, undefined, signal);
+    renderLibrary();
+  }
+  const importedVideoId = plan.mapping.videos[shareLib.videos[0].id];
+  closeQrCardDialog();
+  if (importedVideoId && $('marker-form').hidden) {
+    await openVideoNotes(importedVideoId, signal);
+  }
+  status(
+    plan.added
+      ? `已離線匯入練舞小卡「${card.title}」（含 ${card.markers.length} 個標記${card.bpm ? `、${card.bpm} BPM` : ''}）。請選擇妳自己的影片即可開始練習！`
+      : `這張練舞小卡「${card.title}」已存在本機筆記，未重複建立副本。`,
+  );
+}));
+
+$('qr-card-close').addEventListener('click', closeQrCardDialog);
+$('qr-card-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  closeQrCardDialog();
 });

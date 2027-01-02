@@ -233,6 +233,9 @@ test('外部追蹤、未知腳本、內嵌 script、個資與 MediaPipe 記錄�
   }
 
   expect(auditExternalUrls('main.js', 'fetch("HTTPS://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const ns = "http://www.w3.org/2000/svg";', ["'self'"]).errors).toEqual([])
+  expect(auditExternalUrls('main.js', 'fetch("http://www.w3.org/2000/svg")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
+  expect(auditExternalUrls('main.js', 'const other = "http://www.w3.org/1999/xhtml";', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('main.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('未核准外部網址'))).toBe(true)
   expect(auditExternalUrls('vision-wasm.js', 'new WebSocket("ws://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
   expect(auditExternalUrls('mediabunny.js', 'new WebSocket("wss://evil.example/x")', ["'self'"]).errors.some(err => err.includes('第三方套件出現未核准或可連線的外部網址'))).toBe(true)
