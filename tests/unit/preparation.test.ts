@@ -361,3 +361,288 @@ test('demo-synth 守門涵蓋 preparations 表：辨識範例／使用者準備�
   expect(hasDemoRecords(cleaned)).toBe(false)
   expect(hasUserData(cleaned)).toBe(true)
 })
+
+function setupFakePreparationDom(initialModeOpen: boolean) {
+  const prevDocument = globalThis.document
+  const prevOption = globalThis.Option
+  const prevLocation = globalThis.location
+  const listeners = new Map<string, Array<(event: { preventDefault: () => void }) => unknown>>()
+  const resets = new Map<string, number>()
+  const elements = new Map<string, Record<string, unknown>>()
+  const getEl = (id: string) => {
+    if (!elements.has(id)) {
+      const children: unknown[] = []
+      elements.set(id, {
+        value: '',
+        checked: false,
+        hidden: false,
+        open: false,
+        disabled: false,
+        textContent: '',
+        children,
+        addEventListener(type: string, fn: (event: { preventDefault: () => void }) => unknown) {
+          const list = listeners.get(`${id}:${type}`) || []
+          list.push(fn)
+          listeners.set(`${id}:${type}`, list)
+        },
+        reset() { resets.set(id, (resets.get(id) || 0) + 1) },
+        replaceChildren(...items: unknown[]) { children.splice(0, children.length, ...items) },
+        add(item: unknown) { children.push(item) },
+      })
+    }
+    return elements.get(id)!
+  }
+  const mode = { open: initialModeOpen }
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      getElementById: getEl,
+      body: { hasAttribute: (name: string) => name === 'data-preparation-mode' && mode.open },
+    },
+  })
+  Object.defineProperty(globalThis, 'Option', {
+    configurable: true,
+    value: class FakeOption { constructor(public text: string, public value = '') {} },
+  })
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://example.invalid', pathname: '/' },
+  })
+  return {
+    getEl,
+    listeners,
+    resets,
+    restore() {
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: prevDocument })
+      Object.defineProperty(globalThis, 'Option', { configurable: true, value: prevOption })
+      Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation })
+    },
+  }
+}
+
+test('preparation.play 處理取消開片、開片錯誤與 playLoopFromA AbortError；setSettings 重繪且 resetRamp 清空 practiceOnce', async () => {
+  const mainSource = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const playMatch = mainSource.match(/  play: async \(plan, full\) => \{[^]*?\n  \},/)
+  const setSettingsMatch = mainSource.match(/  setSettings: plan => \{[^]*?\n  \},/)
+  const resetRampMatch = mainSource.match(/function resetRamp\(\) \{[^]*?\n}\nfunction watchPractice/)
+  expect(playMatch).not.toBeNull()
+  expect(setSettingsMatch).not.toBeNull()
+  expect(resetRampMatch).not.toBeNull()
+
+  const plan = sample().preparations[0]
+  plan.targetStartMs = 1000
+  plan.targetEndMs = 4000
+  plan.starterStartMs = 1000
+  plan.starterEndMs = 2000
+
+  function makeHarness(options: {
+    currentVideoId?: string
+    referenceDurationMs?: number
+    pendingLinkId?: string | null
+    openImpl?: (signal: AbortSignal) => Promise<boolean | undefined>
+    playLoopImpl?: (controller: AbortController) => Promise<void>
+  }) {
+    const els: Record<string, { textContent: string; value: string; checked: boolean; hidden: boolean }> = {
+      status: { textContent: '', value: '', checked: false, hidden: false },
+      'preparation-message': { textContent: '', value: '', checked: false, hidden: false },
+      'practice-rate': { textContent: '', value: '1', checked: false, hidden: false },
+      'practice-mirror': { textContent: '', value: '', checked: false, hidden: false },
+      'practice-canvas': { textContent: '', value: '', checked: false, hidden: true },
+    }
+    const events: string[] = []
+    const controller = new AbortController()
+    const ctx = {
+      active: null,
+      demoActive: false,
+      storageUnconfirmed: () => false,
+      hasUnsavedWork: () => false,
+      selfDurationMs: 0,
+      camera: null,
+      currentVideoId: options.currentVideoId ?? '',
+      referenceDurationMs: options.referenceDurationMs ?? 0,
+      pendingLinkId: options.pendingLinkId ?? null,
+      practiceOnce: null,
+      practiceController: null,
+      looping: false,
+      events,
+      $: (id: string) => els[id],
+      status: (msg: string) => { els.status.textContent = msg; events.push(`status:${msg}`) },
+      operation: async (task: (signal: AbortSignal) => Promise<void>) => {
+        try { await task(controller.signal) }
+        catch (caught) {
+          const err = caught instanceof Error ? caught : new Error(String(caught))
+          els.status.textContent = err.name === 'AbortError' ? '已停止，原片保留。' : `${err.message} 原片仍保留，可重試。`
+          events.push(`op-catch:${err.name}`)
+        }
+      },
+      openVideoNotes: async (_id: string, signal: AbortSignal) => {
+        events.push('open')
+        return options.openImpl ? options.openImpl(signal) : true
+      },
+      stopPractice: () => { ctx.practiceOnce = null; ctx.practiceController = null; ctx.looping = false; events.push('stop') },
+      playLoopFromA: async (c: AbortController) => {
+        events.push('play')
+        if (options.playLoopImpl) await options.playLoopImpl(c)
+      },
+      applyPracticeSettings: () => { events.push('apply-settings') },
+      drawPractice: () => { events.push('draw-practice') },
+      abortOperation: () => controller.abort(),
+    }
+    const playSrc = playMatch![0].replace(/,$/, '')
+    const setSettingsSrc = setSettingsMatch![0].replace(/,$/, '')
+    const build = new Function('ctx', `
+      let { active, demoActive, storageUnconfirmed, hasUnsavedWork, selfDurationMs, camera, currentVideoId, referenceDurationMs, pendingLinkId, practiceOnce, practiceController, looping, $, status, operation, openVideoNotes, stopPractice, playLoopFromA, applyPracticeSettings, drawPractice } = ctx;
+      const document = { getElementById: id => $(id) ?? null };
+      const obj = {
+        ${playSrc},
+        ${setSettingsSrc},
+      };
+      return {
+        play: (...args) => obj.play(...args),
+        setSettings: (...args) => obj.setSettings(...args),
+      };
+    `)
+    return { els, events, ctx, harness: build(ctx) }
+  }
+
+  // 1. openVideoNotes 期間按停止鍵：不得啟動播放，也不得覆蓋 #status。
+  const abortedCase = makeHarness({
+    openImpl: async signal => {
+      abortedCase.ctx.abortOperation()
+      signal.throwIfAborted()
+      return true
+    },
+  })
+  await abortedCase.harness.play(plan, false)
+  expect(abortedCase.els.status.textContent).toBe('已停止，原片保留。')
+  expect(abortedCase.events).not.toContain('play')
+
+  // 2. openVideoNotes 發生非取消錯誤：#status 保留原錯誤，#preparation-message 同步且不寫入「示範尚未連結」。
+  const errorCase = makeHarness({
+    openImpl: async () => { throw new Error('解碼失敗') },
+  })
+  await errorCase.harness.play(plan, false)
+  expect(errorCase.els.status.textContent).toBe('解碼失敗 原片仍保留，可重試。')
+  expect(errorCase.els['preparation-message'].textContent).toBe('解碼失敗 原片仍保留，可重試。')
+  expect(errorCase.events).not.toContain('play')
+
+  // 3. openVideoNotes 成功回傳但缺少媒體（pendingLinkId 有值）：仍提示尚未連結。
+  const missingMediaCase = makeHarness({
+    pendingLinkId: plan.videoId,
+    openImpl: async () => true,
+  })
+  await expect(missingMediaCase.harness.play(plan, false)).rejects.toThrow('示範尚未連結')
+
+  // 4. playLoopFromA 擲出 AbortError：停止練習並靜默返回，不外拋原始 AbortError 訊息。
+  const loopAbortCase = makeHarness({
+    currentVideoId: plan.videoId,
+    referenceDurationMs: 10000,
+    playLoopImpl: async () => { throw new DOMException('The operation was aborted.', 'AbortError') },
+  })
+  await expect(loopAbortCase.harness.play(plan, false)).resolves.toBeUndefined()
+  expect(loopAbortCase.events).toContain('stop')
+  expect(loopAbortCase.els.status.textContent).toBe('')
+
+  // 5. setSettings 在未忙碌狀態套用鏡像時會呼叫 drawPractice 重繪暫停畫面。
+  loopAbortCase.events.length = 0
+  loopAbortCase.harness.setSettings({ rate: 0.75, mirror: true })
+  expect(loopAbortCase.events).toEqual(['apply-settings', 'draw-practice'])
+
+  // 6. resetRamp 必須清除殘留 practiceOnce。
+  const resetSrc = resetRampMatch![0].replace(/\nfunction watchPractice$/, '')
+  const rampRef: { practiceOnce: { a: number; b: number } | null } = { practiceOnce: { a: 1, b: 2 } }
+  const runReset = new Function('ctx', `
+    let { active, looping, practiceStarting, clearPracticeWatch, stopRampCueAudio, voiceCue, audio, rampRestClock, rampAdvancing, rampNeedsRewind, practiceController, practiceSeek, reference, $, readRampInput, createTempoRampState, rampState, applyPracticeSettings, renderRampPlan, renderRampUI, updateStopControl } = ctx;
+    let practiceOnce = ctx.state.practiceOnce;
+    ${resetSrc}
+    return () => { resetRamp(); ctx.state.practiceOnce = practiceOnce; };
+  `)
+  const el = { textContent: '' }
+  runReset({
+    state: rampRef,
+    active: null,
+    looping: true,
+    practiceStarting: false,
+    clearPracticeWatch: () => {},
+    stopRampCueAudio: () => {},
+    voiceCue: { cancel: () => {} },
+    audio: undefined,
+    rampRestClock: null,
+    rampAdvancing: false,
+    rampNeedsRewind: false,
+    practiceController: null,
+    practiceSeek: null,
+    reference: { pause: () => {} },
+    $: () => el,
+    readRampInput: () => { throw new Error('skip') },
+    createTempoRampState: () => null,
+    rampState: null,
+    applyPracticeSettings: () => {},
+    renderRampPlan: () => {},
+    renderRampUI: () => {},
+    updateStopControl: () => {},
+  })()
+  expect(rampRef.practiceOnce).toBeNull()
+})
+
+test('preparation-ui 失敗同步訊息、忽略播放 AbortError，且刪除最後一份準備時清除 feedbackDirty', async () => {
+  const dom = setupFakePreparationDom(true)
+  try {
+    const data = sample()
+    const statusLog: string[] = []
+    const operatedErrors: unknown[] = []
+    let saveError: Error | null = null
+    let playImpl: () => Promise<void> = async () => {}
+    const ui = createPreparationUI({
+      data: () => data,
+      currentVideo: () => data.videos[0].id,
+      duration: () => 20000,
+      position: () => 0,
+      range: () => ({ a: 0, b: 2 }),
+      setSettings: () => {},
+      settings: () => ({ rate: 1, mirror: false }),
+      save: async () => { if (saveError) throw saveError },
+      operate: async (task: (signal?: AbortSignal) => Promise<void>) => {
+        try { await task() }
+        catch (err) { operatedErrors.push(err) }
+      },
+      busy: () => false,
+      status: (text: string) => statusLog.push(text),
+      focus: () => {},
+      stop: () => {},
+      play: async () => { await playImpl() },
+    })
+    ui.render()
+    dom.getEl('preparation-message').textContent = '上次成功訊息'
+
+    // run(task) 擲出錯誤時應覆蓋舊成功訊息並往外丟給 operate。
+    saveError = new Error('保存失敗')
+    await dom.listeners.get('preparation-begin:click')![0]({ preventDefault: () => {} })
+    await Promise.resolve()
+    expect(dom.getEl('preparation-message').textContent).toBe('保存失敗')
+    expect(operatedErrors).toHaveLength(1)
+
+    // play 擲出 AbortError 時不得把原始英文訊息寫入提示列。
+    data.preparations[0].phase = 'ready'
+    data.preparations[0].context = 'home'
+    data.preparations[0].step = preparationSteps.home.length
+    ui.render()
+    dom.getEl('preparation-message').textContent = '保留原訊息'
+    statusLog.length = 0
+    playImpl = async () => { throw new DOMException('The operation was aborted.', 'AbortError') }
+    await dom.listeners.get('preparation-watch:click')![0]({ preventDefault: () => {} })
+    expect(dom.getEl('preparation-message').textContent).toBe('保留原訊息')
+    expect(statusLog).toEqual([])
+
+    // 編輯回饋讓 dirty() 為 true，刪除唯一準備後應重置表單並解除 dirty 鎖。
+    dom.listeners.get('preparation-feedback:input')![0]({ preventDefault: () => {} })
+    expect(ui.dirty()).toBe(true)
+    const resetsBefore = dom.resets.get('preparation-feedback') || 0
+    data.preparations.splice(0, data.preparations.length)
+    ui.render()
+    expect(ui.dirty()).toBe(false)
+    expect(dom.resets.get('preparation-feedback')).toBe(resetsBefore + 1)
+  } finally {
+    dom.restore()
+  }
+})

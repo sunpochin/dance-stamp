@@ -12,7 +12,17 @@ export function createPreparationUI(deps) {
   let selectedId = '', formDirty = false, feedbackDirty = false, loadedId = '', settingsAppliedId = '';
   const current = () => deps.data()?.preparations.find(p => p.id === selectedId);
   const message = text => { node('preparation-message').textContent = text; deps.status(text); };
-  const run = task => deps.operate(async signal => { await task(signal); render(); });
+  const run = task => deps.operate(async signal => {
+    try { await task(signal); }
+    catch (error) {
+      // operation() 會自行攔截例外，先同步準備區訊息，避免失敗後殘留上一次的成功文案。
+      if (!(error instanceof Error && error.name === 'AbortError')) {
+        node('preparation-message').textContent = error instanceof Error ? error.message : '操作失敗；原資料保留。';
+      }
+      throw error;
+    }
+    render();
+  });
   const focusStep = () => deps.focus(node(current()?.phase === 'preparing' ? 'preparation-step' : 'preparation-watch'));
   function updateControls() { controls.disabled = !deps.data() || deps.busy() || starting; }
   function render() {
@@ -28,7 +38,13 @@ export function createPreparationUI(deps) {
     const places = [...new Set(data.preparations.map(p => p.place).filter(Boolean))];
     node('preparation-places').replaceChildren(...places.map(place => new Option(place)));
     const p = current(); node('preparation-saved').hidden = !p;
-    if (!p) { /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = true; return; }
+    if (!p) {
+      // 最後一份準備隨原片刪除後，須同步清空回饋草稿與狀態，避免 dirty() 永遠卡住無法切換。
+      loadedId = ''; settingsAppliedId = ''; feedbackDirty = false;
+      /** @type {HTMLFormElement} */ (node('preparation-feedback')).reset();
+      /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = true;
+      return;
+    }
     node('preparation-summary').textContent = `${p.title}：完整目標 ${p.targetStartMs / 1000}–${p.targetEndMs / 1000} 秒；起步 8 拍 ${p.starterStartMs / 1000}–${p.starterEndMs / 1000} 秒。${p.reason}`;
     input('preparation-reminder').value = `為了「${p.reason}」，開始準備「${p.title}」，先跟跳自選 8 拍一次。收到後開 Dance Stamp → 準備練舞。\n${location.origin}${location.pathname}`;
     if (loadedId !== p.id) {
@@ -104,7 +120,11 @@ export function createPreparationUI(deps) {
     const p = current(); if (p?.phase !== 'ready') return;
     starting = true; updateControls();
     try { await deps.play(p, id === 'preparation-full'); }
-    catch (error) { message(error instanceof Error ? error.message : '播放失敗；原進度保留，可重試。'); }
+    catch (error) {
+      // 使用者按停止鍵產生的 AbortError 不代表異常失敗，避免把原始英文錯誤寫入提示列。
+      if (error instanceof Error && error.name === 'AbortError') return;
+      message(error instanceof Error ? error.message : '播放失敗；原進度保留，可重試。');
+    }
     finally { starting = false; updateControls(); }
   });
   node('preparation-feedback').addEventListener('submit', e => {

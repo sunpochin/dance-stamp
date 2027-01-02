@@ -151,7 +151,14 @@ const preparation = createPreparationUI({
   // 範例沙盒期間唯讀顯示使用者真實筆記並停用所有建立／更新／完成寫入，避免合成資料混入正式紀錄。
   data: () => (demoActive && savedUserState ? savedUserState.data : state?.data), currentVideo: () => currentVideoId, duration: () => referenceDurationMs,
   position: () => Math.round(reference.currentTime * 1000), range: () => ({ a: Number($('start').value), b: Number($('end').value) }),
-  setSettings: plan => { $('practice-rate').value = String(plan.rate); $('practice-mirror').checked = plan.mirror; $('practice-canvas').hidden = !plan.mirror; applyPracticeSettings(); },
+  setSettings: plan => {
+    $('practice-rate').value = String(plan.rate);
+    $('practice-mirror').checked = plan.mirror;
+    $('practice-canvas').hidden = !plan.mirror;
+    applyPracticeSettings();
+    // 影片已載入且暫停時切換鏡像，須立即重繪畫布才不會保留舊影格或未翻轉畫面。
+    if (!active) drawPractice();
+  },
   settings: () => ({ rate: Number($('practice-rate').value), mirror: $('practice-mirror').checked }),
   save: (change, signal) => {
     if (demoActive) throw new Error('範例模式不會寫入準備紀錄；請先按「清除範例」。');
@@ -162,14 +169,36 @@ const preparation = createPreparationUI({
     if (active || demoActive || storageUnconfirmed()) throw new Error('請先完成目前操作。');
     if (hasUnsavedWork()) throw new Error('請先保存或取消目前草稿，再開始跟跳。');
     if (selfDurationMs || camera) throw new Error('請先完成目前雙片比較／相機工作，再回到單片練習。');
-    if (currentVideoId !== plan.videoId || !referenceDurationMs) await operation(signal => openVideoNotes(plan.videoId, signal));
+    if (currentVideoId !== plan.videoId || !referenceDurationMs) {
+      let opened = false, aborted = false;
+      await operation(async signal => {
+        // 停止鍵會中止 operation 的 signal，且外層 operation() 自行攔截錯誤並回傳 undefined；
+        // 必須記錄實際開片成功與取消狀態，才能避免取消或錯誤後繼續播片或覆蓋狀態列。
+        signal.addEventListener('abort', () => { aborted = true; }, { once: true });
+        if (signal.aborted) { aborted = true; return; }
+        opened = Boolean(await openVideoNotes(plan.videoId, signal));
+        if (signal.aborted) aborted = true;
+      });
+      if (aborted) return;
+      if (!opened) {
+        const preparationMessage = document.getElementById('preparation-message');
+        if (preparationMessage) preparationMessage.textContent = $('status').textContent;
+        return;
+      }
+    }
     if (currentVideoId !== plan.videoId || !referenceDurationMs || pendingLinkId) throw new Error('示範尚未連結。請在上方選片、預覽並確認，原準備進度保留。');
     const a = (full ? plan.targetStartMs : plan.starterStartMs) / 1000, b = (full ? plan.targetEndMs : plan.starterEndMs) / 1000;
     if (Math.round(b * 1000) > referenceDurationMs) throw new Error('這支原片短於所選片段，請重新連結完整原片；原選段保留。');
     stopPractice(); practiceOnce = { a, b };
     const controller = new AbortController(); practiceController = controller; looping = true;
-    try { await playLoopFromA(controller); status('播放所選片段一次；是否有跟跳，收尾由你確認。'); }
-    catch (error) { if (controller === practiceController) stopPractice(); throw error; }
+    try {
+      await playLoopFromA(controller);
+      if (controller === practiceController && !controller.signal.aborted) status('播放所選片段一次；是否有跟跳，收尾由你確認。');
+    } catch (error) {
+      if (controller === practiceController) stopPractice();
+      if (error instanceof Error && error.name === 'AbortError') return;
+      throw error;
+    }
   },
 });
 function setPreparationMode(open) {
@@ -3533,6 +3562,8 @@ async function resumeRamp() {
 }
 function resetRamp() {
   if (active) return;
+  // 重設爬坡時同步清掉殘留單次區間，避免後續練習誤用準備模式的 A–B。
+  practiceOnce = null;
   looping = false; practiceStarting = false; clearPracticeWatch();
   stopRampCueAudio({ close: false });
   // 重設爬坡時同步清空排隊語音，避免重設後舊提示繼續播放。
