@@ -99,31 +99,34 @@ function makeMultiAngleLibrary() {
 }
 
 describe('雙人舞角色與視角標籤資料相容與驗證（#351）', () => {
-  test('維持 schemaVersion 為 2，舊 v1/v2 無可選欄位資料原樣往返且不補寫多餘鍵', () => {
-    expect(newLibrary().schemaVersion).toBe(2)
+  test('完整備份 schemaVersion 為 3，舊 v1/v2 無可選欄位資料正規化升為 v3 且不補寫多餘鍵', () => {
+    expect(newLibrary().schemaVersion).toBe(3)
 
     const legacyV1 = newLibrary()
     legacyV1.schemaVersion = 1
+    Reflect.deleteProperty(legacyV1, 'preparations')
     legacyV1.videos.push({ id: crypto.randomUUID(), title: '舊版單片', durationMs: 15_000, revision: 1 })
     const migrated = migrateLibrary(legacyV1)
-    expect(migrated.schemaVersion).toBe(2)
+    expect(migrated.schemaVersion).toBe(3)
     expect('role' in migrated.videos[0]).toBe(false)
     expect('angleLabel' in migrated.videos[0]).toBe(false)
 
     const legacyV2 = newLibrary()
+    legacyV2.schemaVersion = 2
+    Reflect.deleteProperty(legacyV2, 'preparations')
     legacyV2.videos.push({ id: crypto.randomUUID(), title: '既有 v2 單片', durationMs: 20_000, revision: 1 })
     const restored = parseBackup(JSON.stringify(legacyV2))
-    expect(restored.schemaVersion).toBe(2)
+    expect(restored.schemaVersion).toBe(3)
     expect(restored.videos[0]).toEqual(legacyV2.videos[0])
     expect(mergeBackup(legacyV2, restored).videos).toEqual(legacyV2.videos)
   })
 
-  test('接受合法四種 role 與 angleLabel，拒絕非法 role、原型鍵、超長 angleLabel 與 v3', () => {
+  test('接受合法四種 role 與 angleLabel，拒絕非法 role、原型鍵、超長 angleLabel 與未知版本', () => {
     for (const role of ['lead', 'follow', 'solo', 'unspecified'] as const) {
       const data = newLibrary()
       data.videos.push({ id: crypto.randomUUID(), title: '角色測試', durationMs: 10_000, revision: 1, role, angleLabel: '側面' })
       const restored = parseBackup(JSON.stringify(data))
-      expect(restored.schemaVersion).toBe(2)
+      expect(restored.schemaVersion).toBe(3)
       expect(restored.videos[0].role).toBe(role)
       expect(restored.videos[0].angleLabel).toBe('側面')
     }
@@ -138,7 +141,7 @@ describe('雙人舞角色與視角標籤資料相容與驗證（#351）', () => 
       d => { d.videos[0].role = '__proto__' },
       d => { d.videos[0].angleLabel = 42 },
       d => { d.videos[0].angleLabel = 'x'.repeat(201) },
-      d => { d.schemaVersion = 3 },
+      d => { d.schemaVersion = 99 },
     ]
     for (const mutate of badMutations) {
       const { data } = makeMultiAngleLibrary()
@@ -171,7 +174,7 @@ describe('雙人舞角色與視角標籤資料相容與驗證（#351）', () => 
     incoming.videos[0].revision++
 
     const first = await planBackupImport(local, incoming)
-    expect(first.data.schemaVersion).toBe(2)
+    expect(first.data.schemaVersion).toBe(3)
     expect(first.conflicts).toHaveLength(1)
     expect(first.data.videos).toHaveLength(4)
     expect(first.data.videos[0].role).toBe('lead')
@@ -277,6 +280,10 @@ describe('角色／視角篩選與純邏輯多角度分組（#351）', () => {
     expect(evaluateAngleSwitchGuard({ ...base, markerFormOpen: true, metadataDirty: true }).reason).toBe('marker-dirty')
     expect(evaluateAngleSwitchGuard({ ...base, metadataDirty: true, moveDirty: true }).reason).toBe('metadata-dirty')
     expect(evaluateAngleSwitchGuard({ ...base, moveDirty: true }).reason).toBe('move-dirty')
+    const prepBlocked = evaluateAngleSwitchGuard({ ...base, preparationDirty: true })
+    expect(prepBlocked.action).toBe('blocked')
+    expect(prepBlocked.reason).toBe('preparation-dirty')
+    expect(prepBlocked.message).toContain('準備目標或練後回饋尚未保存')
 
     const missingMedia = evaluateAngleSwitchGuard({ ...base, targetMediaAvailable: false })
     expect(missingMedia.action).toBe('missing-media')
@@ -372,11 +379,17 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       ['beat-bpm', { focus() {} }],
       ['marker-title', { focus() {} }],
       ['move-name', { focus() {} }],
+      ['preparation-name', { focus() {} }],
+      ['preparation-danced', { focus() {} }],
+      ['open-preparation', { focus() {} }],
+      ['preparation-panel', { hidden: false }],
+      ['preparation-plan', { open: false }],
     ])
     const statusLog: string[] = []
     const focusedIds: string[] = []
     const relinkCalls: Array<{ assetId: string; owner: string }> = []
     let mediaMap = new Map<string, Blob>()
+    let mediaReadCount = 0
     let confirmResult = false
     let loadImpl: (blob: Blob) => Promise<number> = async () => 40_000
     let renderCount = 0
@@ -395,6 +408,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       demoActive: false,
       beatDirty: true,
       moveDirty: false,
+      preparation: { dirty: () => false, formDirty: () => false },
       recallState: null,
       urls: new Map([['self', 'blob:self']]),
       reference: { pause() {} },
@@ -402,7 +416,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       URL: { revokeObjectURL() {} },
       $: (id: string) => elements.get(id),
       isVideoMetadataDirty: () => false,
-      getAvailableMedia: async (id: string) => mediaMap.get(id) || null,
+      getAvailableMedia: async (id: string) => { mediaReadCount++; return mediaMap.get(id) || null },
       formatAngleDisplayLabel,
       evaluateAngleSwitchGuard,
       clampComparisonRangeForAngle,
@@ -456,6 +470,24 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(statusLog.at(-1)).toContain('動作欄位尚未保存')
     context.moveDirty = false
+
+    // 準備模式的目標或回饋草稿未儲存時皆須阻擋切換，並依面板／折疊狀態導向可見焦點。
+    elements.get('preparation-panel').hidden = false
+    elements.get('preparation-plan').open = false
+    context.preparation = { dirty: () => true, formDirty: () => true }
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(statusLog.at(-1)).toContain('準備目標或練後回饋尚未保存')
+    expect(elements.get('preparation-plan').open).toBe(true)
+    expect(focusedIds.at(-1)).toBe('preparation-name')
+    context.preparation = { dirty: () => true, formDirty: () => false }
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(focusedIds.at(-1)).toBe('preparation-danced')
+    elements.get('preparation-panel').hidden = true
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(focusedIds.at(-1)).toBe('open-preparation')
+    elements.get('preparation-panel').hidden = false
+    context.preparation = { dirty: () => false, formDirty: () => false }
+    expect(mediaReadCount).toBe(0)
     expect(clearClipTrimCount).toBe(0)
 
     // 2. 缺片時必須保留原角度與比較狀態，顯示既有缺片提示並導向重連對話框。
@@ -563,6 +595,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       storageUnconfirmed: () => false,
       active: null,
       cloud: { busy: () => false },
+      preparation: { dirty: () => false },
       beatDirty: false,
       moveDirty: false,
       $: (id: string) => fields.get(id),
@@ -739,6 +772,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       },
       switchReferenceAngle: async () => false,
       gestureRemote: { disable() {} },
+      preparation: { updateControls() {} },
       stopPractice() {},
       releaseCamera() {},
       status() {},

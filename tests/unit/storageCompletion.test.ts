@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { newLibrary, validateBackup, migrateLibrary, parseBackup, planBackupImport, tables } from '../../web/library.js'
+import { newLibrary, validateBackup, migrateLibrary, parseBackup, planBackupImport, tables, MAX_BACKUP_BYTES, EMPTY_PREPARATIONS_ENVELOPE_BYTES } from '../../web/library.js'
 import { assembleChunks } from '../../web/recorder.js'
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus } from '../../web/operation-lifecycle.js'
 import { sourceForVm, vmCoverageContext } from '../app-coverage/instrument'
@@ -128,7 +128,8 @@ const outcome = (promise: Promise<unknown>) => promise.then(value => ({ value, n
 
 test('合法中斷錄影備份在讀回補齊 runtime 狀態後，仍可正常與未確認救援下載', async () => {
   const { db, storage } = await fixture('complete'); db.record = undefined; db.media.clear()
-  const local = await storage.readLibrary(), incoming = newLibrary(), limit = 10 * 1024 * 1024
+  // 空準備表 v3 完整備份的實際上限含固定 18 bytes 外殼，故此邊界測試改以真實上限驗證零餘裕與 +1 byte 拒絕。
+  const local = await storage.readLibrary(), incoming = newLibrary(), limit = MAX_BACKUP_BYTES + EMPTY_PREPARATIONS_ENVELOPE_BYTES
   const videoId = crypto.randomUUID(), referenceId = crypto.randomUUID(), selfId = crypto.randomUUID(), vsId = crypto.randomUUID(), takeId = crypto.randomUUID(), recipeId = crypto.randomUUID(), moveId = crypto.randomUUID()
   incoming.videos.push({ id: videoId, title: '合成關聯備份', durationMs: 60000, revision: 1, beatGrid: { bpm: 120, firstBeatMs: 0, countInBeats: 4 } })
   incoming.moves.push({ id: moveId, name: '合成步伐', danceStyle: 'Salsa', status: 'practicing', revision: 1 })
@@ -196,8 +197,9 @@ test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存�
   const limit = 10 * 1024 * 1024
   for (const schemaVersion of [1, 2]) for (const exportedAt of ['2026-10-30', '2026-10-30T00:00:00Z']) {
     const { db, storage } = await fixture('complete'); db.record = undefined; db.media.clear()
-    const local = await storage.readLibrary(), incoming = newLibrary(), videoId = crypto.randomUUID()
-    incoming.schemaVersion = schemaVersion; incoming.exportedAt = exportedAt
+    const local = await storage.readLibrary(), incoming: any = newLibrary(), videoId = crypto.randomUUID()
+    // 模擬真實舊版 v1／v2 備份（無 preparations 鍵）；升版補上 18 bytes 空表外殼後仍須保留原 10 MiB 舊資料容量。
+    incoming.schemaVersion = schemaVersion; incoming.exportedAt = exportedAt; delete incoming.preparations
     incoming.videos.push({ id: videoId, title: '合成邊界課程', durationMs: 60000, revision: 1, beatGrid: { bpm: 120, firstBeatMs: 350, countInBeats: 4 } })
     incoming.markers = Array.from({ length: 530 }, () => ({ id: crypto.randomUUID(), videoId, startMs: 0, title: '合成拍點', note: '', revision: 1 }))
     // 匯入 owner 保留本機日期；以實際差額填滿合併後快照，不能用 128 bytes 餘裕避開問題。
@@ -220,7 +222,7 @@ test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存�
     const plan = await planBackupImport(local.data, parsed)
     expect(plan.data.exportedAt).toBe(local.data.exportedAt)
     expect(plan.data.exportedAt).toHaveLength(24)
-    expect(new Blob([JSON.stringify(plan.data)]).size).toBe(limit)
+    expect(new Blob([JSON.stringify(plan.data)]).size).toBe(limit + 18)
     await storage.writeLibrary(plan.data, local.revision)
     const read = await storage.readLibrary()
     let exported: Blob | undefined, unconfirmed = false, downloaded = 0
@@ -235,10 +237,10 @@ test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存�
     const reopened = await storage.readLibrary(), before = structuredClone(reopened), transactions = db.transactions.length
     expect(reopened).toEqual(context.state)
     expect(reopened.data.exportedAt).toBe(local.data.exportedAt)
-    expect(new Blob([JSON.stringify(reopened.data)]).size).toBe(limit)
+    expect(new Blob([JSON.stringify(reopened.data)]).size).toBe(limit + EMPTY_PREPARATIONS_ENVELOPE_BYTES)
     for (const rescue of [false, true]) {
       unconfirmed = rescue; ui.downloadBackup()
-      expect(exported!.size).toBe(limit)
+      expect(exported!.size).toBe(limit + EMPTY_PREPARATIONS_ENVELOPE_BYTES)
       const restored = parseBackup(await exported!.text())
       for (const table of tables) expect(restored[table]).toEqual(reopened.data[table])
       const fresh = await planBackupImport(newLibrary(), restored)
@@ -255,7 +257,7 @@ test('v1／v2 短日期匯入保留本機時間，零餘裕 UTF-8 筆記保存�
 
 test('error 後即使取消也沒有 abort/complete：結束等待但只回報保存狀態未確認', async () => {
   const { db, storage, next, assetId } = await fixture('error-stuck'), before = structuredClone(db.record), controller = new AbortController()
-  const saving = outcome(storage.writeLibrary(next, 1, { id: assetId, blob: new Blob(['new']) }, controller.signal))
+  const saving = storage.writeLibrary(next, 1, { id: assetId, blob: new Blob(['new']) }, controller.signal).catch(error => error)
   await Bun.sleep(10)
   const queued = outcome(storage.writeLibrary(next, 1, { id: assetId, blob: new Blob(['queued']) }))
   db.holdReads = true
@@ -352,7 +354,7 @@ test('產品操作在未知保存後退出忙碌：保留原片／VS URL，可�
   const originals = new Map(urls), reference = { pause() {}, controls: true, getAttribute: () => 'blob:synthetic-reference' }, self = { pause() {}, controls: true, getAttribute: () => 'blob:synthetic-self' }
   node('media-dialog').open = true; node('relink-file').value = 'synthetic candidate'
   const document = { body: {}, documentElement: {}, activeElement: null as any, createElement: () => node('new-download') }; document.activeElement = document.body
-  const context: any = { ...storage, writeLibrary: storage.writeLibrary, validateBackup, structuredClone, crypto, Blob, Error, AbortController, document, reference, self,
+  const context: any = { preparation: { updateControls() {} }, ...storage, writeLibrary: storage.writeLibrary, validateBackup, structuredClone, crypto, Blob, Error, AbortController, document, reference, self,
     $: node, status: (text: string) => { node('status').textContent = text }, releaseCamera() {}, gestureRemote: { disable() {} }, stopPractice() {}, applyPracticeSettings() {}, drawPractice() {}, updateOverlayControls() {}, updateStopControl() {}, updateSourceTimelines() {}, renderLibrary() {}, report() {}, focusControl() {},
     ready: Promise.resolve(), comparisonSave: Promise.resolve(), state: structuredClone(db.record), active: null, operationFocus: null, operationTrigger: null, comparisonPlayback: null, operationMachine: createOperationMachine(), transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
     // 載入狀態也讀取待重連 ID 與範例沙盒旗標；補足真實頁面初值，保留既有未確認保存斷言。
@@ -409,7 +411,7 @@ test('佇列等待期間轉為未確認，真正「準備下一段」控制器�
     }
     const original = new Blob(['synthetic self']), urls = new Map([['self', 'blob:synthetic-self']])
     let confirmations = 0, sourceChanges = 0
-    const context: any = { storageUnconfirmed: storage.storageUnconfirmed, storageUnconfirmedMessage: storage.storageUnconfirmedMessage,
+    const context: any = { preparation: { updateControls() {} }, storageUnconfirmed: storage.storageUnconfirmed, storageUnconfirmedMessage: storage.storageUnconfirmedMessage,
       $: node, active: null, document: { activeElement: null, body: {}, documentElement: {} },
       ready: gate === 'ready' ? saving : Promise.resolve(), comparisonSave: gate === 'comparisonSave' ? saving : Promise.resolve(),
       AbortController, Error, operationTrigger: null, operationFocus: null, comparisonPlayback: null, operationMachine: createOperationMachine(), transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, diagnostics: {}, monitor: null, audio: null, audioMonitor: { apply() {} },
@@ -433,5 +435,19 @@ test('佇列等待期間轉為未確認，真正「準備下一段」控制器�
     expect(context.active).toBeNull()
     expect(node('controls').attributes.get('aria-busy')).toBe('false')
     expect(context.diagnostics.lastError).toBe('storage-unconfirmed')
+  }
+})
+
+test('準備進度與收尾走同一交易；quota／取消／競寫保留舊筆記與原片，成功後可重開', async () => {
+  for (const mode of ['complete', 'error-abort', 'pending'] as const) {
+    const { db, storage, next, assetId } = await fixture(mode), controller = new AbortController(), before = structuredClone(db.record)
+    next.preparations.push({ id: crypto.randomUUID(), videoId: next.videos[0].id, title: '合成起步', reason: '合成理由', targetStartMs: 0, targetEndMs: 15000, starterStartMs: 1000, starterEndMs: 2000, rate: 0.75, mirror: false, context: 'out', place: '合成地點', step: 2, phase: 'preparing', revision: 1, createdAt: '2026-11-05T00:00:00Z' })
+    const saving = storage.writeLibrary(next, 1, { id: assetId, blob: new Blob(['new']) }, controller.signal).catch(error => error)
+    if (mode === 'pending') { await Bun.sleep(5); controller.abort() }
+    const result = await saving
+    if (mode === 'complete') {
+      expect(result.revision).toBe(2); expect((await storage.readLibrary()).data.preparations).toEqual(next.preparations)
+      await expect(storage.writeLibrary(next, 1)).rejects.toThrow()
+    } else { expect(result).toBeInstanceOf(Error); expect(db.record).toEqual(before); expect(await db.media.get(assetId)!.text()).toBe('old') }
   }
 })

@@ -193,6 +193,7 @@ export function listSiblingAnglesForVideo(data, videoId, filters = {}) {
  *   markerFormOpen: boolean,
  *   metadataDirty: boolean,
  *   moveDirty: boolean,
+ *   preparationDirty?: boolean,
  *   targetHasAsset: boolean,
  *   targetMediaAvailable: boolean,
  *   hasActiveComparison: boolean,
@@ -218,6 +219,9 @@ export function evaluateAngleSwitchGuard(context) {
   }
   if (context.moveDirty) {
     return { action: 'blocked', reason: 'move-dirty', message: '動作欄位尚未保存，請先儲存或取消動作編輯，再切換角度。' };
+  }
+  if (context.preparationDirty) {
+    return { action: 'blocked', reason: 'preparation-dirty', message: '準備練舞的準備目標或練後回饋尚未保存，請先保存或取消草稿，再切換角度。' };
   }
   if (!context.targetHasAsset || !context.targetMediaAvailable) {
     return {

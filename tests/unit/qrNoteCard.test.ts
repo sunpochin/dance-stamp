@@ -605,10 +605,10 @@ describe('純 JS 離線 QR Code SVG 繪製與 ISO/IEC 18004 矩陣往返驗證',
   })
 })
 
-describe('不更動備份 schemaVersion、匯入冪等性與靜態合約', () => {
-  test('完整備份 schemaVersion 維持 2，且 QR 小卡匯入兩次完全冪等、不覆寫本機資料', async () => {
+describe('不更動分享封套 schemaVersion、匯入冪等性與靜態合約', () => {
+  test('完整備份為 v3、QR 小卡轉為 v2 share 封套，匯入兩次完全冪等且不覆寫本機資料', async () => {
     const local = newLibrary()
-    expect(local.schemaVersion).toBe(2)
+    expect(local.schemaVersion).toBe(3)
 
     const existingVideoId = crypto.randomUUID()
     local.videos.push({ id: existingVideoId, title: '原本機影片筆記', durationMs: 45_000, revision: 1 })
@@ -740,7 +740,7 @@ describe('不更動備份 schemaVersion、匯入冪等性與靜態合約', () =>
     })
     expect(endEl.value).toBe('5')
 
-    // 4. 驗證 hasSessionOrDraft 涵蓋 pendingLinkId、pendingTakeId 與 gestureRemote.isActive()。
+    // 4. 驗證 hasSessionOrDraft 涵蓋 pendingLinkId、pendingTakeId、gestureRemote.isActive() 與 preparation.dirty()。
     const draftExprMatch = mainSource.match(/const hasSessionOrDraft = ([\s\S]*?);\n\s*closeQrCardDialog/)
     expect(draftExprMatch).not.toBeNull()
     const evalDraft = (overrides: Record<string, unknown>) =>
@@ -752,6 +752,7 @@ describe('不更動備份 schemaVersion、匯入冪等性與靜態合約', () =>
         importedVideoId: 'imported-1',
         pendingTakeId: null,
         gestureRemote: undefined,
+        preparation: { dirty: () => false },
         beatDirty: false,
         moveDirty: false,
         metadataDirty: false,
@@ -764,6 +765,9 @@ describe('不更動備份 schemaVersion、匯入冪等性與靜態合約', () =>
     expect(evalDraft({ pendingTakeId: 'take-1' })).toBe(true)
     expect(evalDraft({ gestureRemote: { isActive: () => true } })).toBe(true)
     expect(evalDraft({ gestureRemote: { isActive: () => false } })).toBe(false)
+    // 未連結影片時若準備表單／回饋仍有草稿，匯入 QR 小卡不可自動切換覆蓋或綁錯影片。
+    expect(evalDraft({ preparation: { dirty: () => true } })).toBe(true)
+    expect(evalDraft({ preparation: { dirty: () => false } })).toBe(false)
 
     // 5. 驗證 #qr-card-copy-payload 傳入 previewElement: null、處理選取失敗與 await 後對話框狀態變動。
     const copyHandlerMatch = mainSource.match(/\$\('qr-card-copy-payload'\)\.addEventListener\('click', (async \(\) => \{[\s\S]*?\n\})\);/)

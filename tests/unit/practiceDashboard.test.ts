@@ -300,10 +300,10 @@ test('v1／v2 備份、分享與刪動作相容性：不改動 Library 格式且
     revision: 1,
   })
 
-  // 1) v2 備份 round-trip 完全保留既有資料，且不包含未定義的額外頂層欄位。
+  // 1) v2 備份讀回後於記憶體正規化為 v3 完整備份並保留既有資料，且不包含未定義的 partyGoal 頂層欄位。
   const exportedV2 = JSON.stringify(validateBackup(data))
   const restoredV2 = parseBackup(exportedV2)
-  expect(restoredV2.schemaVersion).toBe(2)
+  expect(restoredV2.schemaVersion).toBe(3)
   expect(restoredV2).not.toHaveProperty('partyGoal')
 
   const goal = validatePartyGoal({
@@ -552,6 +552,7 @@ test('循環參照防護、UI 載入前鎖定、草稿保護與零完成明細�
     storageUnconfirmed: () => false,
     active: null,
     cloud: { busy: () => false },
+    preparation: { dirty: () => false },
     beatDirty: false,
     moveDirty: false,
     $: () => ({ hidden: true, open: false, value: '' }),

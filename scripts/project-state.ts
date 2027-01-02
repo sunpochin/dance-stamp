@@ -47,6 +47,7 @@ const PURE_AND_DOMAIN = new Set([
   'operation-lifecycle.js',
   'overlay-align.js',
   'practice-dashboard.js',
+  'preparation.js',
   'pts-audio.js',
   'pts-input.js',
   'pts-lifecycle.js',

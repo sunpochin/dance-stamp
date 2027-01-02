@@ -1,10 +1,14 @@
 /* 檔案用途：本機筆記與可攜格式的信任邊界。所在層：純資料邏輯。主要關聯：DATA_FORMAT.md、storage.js、main.js。 */
 import { validateMarkerRange, MAX_COMPARISON_MS } from './timeline.js';
 import { validateBeatGrid } from './beats.js';
-export const tables = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves']);
+import { validatePreparation } from './preparation.js';
+export const tables = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves', 'preparations']);
+export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+// 舊版 v1／v2 沒有 preparations 鍵；升版補上空表外殼固定多出 18 bytes，僅空準備表 v3 完整備份排除此外殼以保留既有 10 MiB 舊資料。
+export const EMPTY_PREPARATIONS_ENVELOPE_BYTES = ',"preparations":[]'.length;
 /** @returns {import('./types').Library} */
 export function newLibrary() {
-  return { format: 'dance-stamp', schemaVersion: 2, kind: 'backup', exportedAt: new Date().toISOString(), sourceLibraryId: crypto.randomUUID(), videos: [], assets: [], markers: [], takes: [], recipes: [], exports: [], moves: [] };
+  return { format: 'dance-stamp', schemaVersion: 3, kind: 'backup', exportedAt: new Date().toISOString(), sourceLibraryId: crypto.randomUUID(), videos: [], assets: [], markers: [], takes: [], recipes: [], exports: [], moves: [], preparations: [] };
 }
 function check(ok, message = '備份格式不正確，沒有匯入任何資料。') { if (!ok) throw new Error(message); }
 const id = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value);
@@ -67,9 +71,11 @@ function exportPresentation(value) {
 export function validateBackup(input) {
   check(input && typeof input === 'object');
   rejectDangerous(input);
-  check(input.format === 'dance-stamp' && [1, 2].includes(input.schemaVersion) && ['backup', 'share'].includes(input.kind), '不支援這個備份版本或種類，沒有改動本機資料。');
+  check(input.format === 'dance-stamp' && [1, 2, 3].includes(input.schemaVersion) && ['backup', 'share'].includes(input.kind), '不支援這個備份版本或種類，沒有改動本機資料。');
 
   check(id(input.sourceLibraryId) && text(input.exportedAt) && Number.isFinite(Date.parse(input.exportedAt)));
+  // 舊備份只有空準備表；新版必須明確帶表，避免降版後靜默遺失私人紀錄。
+  if (input.schemaVersion < 3) { check(input.preparations === undefined || Array.isArray(input.preparations) && input.preparations.length === 0); input = { ...input, preparations: [] }; }
   for (const table of tables) check(Array.isArray(input[table]) && input[table].length <= 10_000);
   // v1 從未支援動作，不能猜測舊草案欄位或把新版資料偷偷降級。
   if (input.schemaVersion === 1) check(input.moves.length === 0, 'v1 不支援動作庫，請保留原備份。');
@@ -78,14 +84,14 @@ export function validateBackup(input) {
     for (const row of input[table]) { check(row && id(row.id) && !map.has(row.id)); map.set(row.id, row); }
     return [table, map];
   }));
-  const out = newLibrary(); out.kind = input.kind; out.sourceLibraryId = input.sourceLibraryId; out.exportedAt = input.exportedAt;
+  const out = newLibrary(); out.kind = input.kind; if (input.kind === 'share') out.schemaVersion = 2; out.sourceLibraryId = input.sourceLibraryId; out.exportedAt = input.exportedAt;
   for (const v of input.videos) {
     check(text(v.title) && integer(v.durationMs) && v.durationMs > 0 && integer(v.revision) && v.revision > 0);
     const classification = {};
     // 舊分享中的合法分類也須保留，不能升 v2 時把使用者明確加入的欄位丟掉。
     for (const field of ['teacher', 'danceStyle']) if (v[field] !== undefined) { check(text(v[field], 200)); classification[field] = v[field]; }
     if (v.recordedDate !== undefined) { check(courseDate(v.recordedDate)); classification.recordedDate = v.recordedDate; }
-    // 維持 schemaVersion v2 不升版；選填角色與視角標籤缺失時不補欄位，確保舊 v1/v2 備份位元組語意不變。
+    // #351 本身不另升版或新增資料表；選填角色與視角標籤缺失時不補欄位，確保舊 v1/v2 與 v3 備份位元組語意不變。
     if (v.role !== undefined) { check(typeof v.role === 'string' && Object.hasOwn(videoRoles, v.role), '角色標籤不正確，沒有匯入任何資料。'); classification.role = v.role; }
     if (v.angleLabel !== undefined) { check(text(v.angleLabel, 200), '視角標籤格式不正確，沒有匯入任何資料。'); classification.angleLabel = v.angleLabel; }
     out.videos.push({ id: v.id, title: v.title, durationMs: v.durationMs, revision: v.revision, ...classification, ...(v.beatGrid === undefined ? {} : { beatGrid: validateBeatGrid(v.beatGrid, v.durationMs) }) });
@@ -106,8 +112,8 @@ export function validateBackup(input) {
     check(maps.videos.has(m.videoId));
     validateMarkerRange(m.startMs, m.endMs, maps.videos.get(m.videoId).durationMs);
     check(text(m.title) && text(m.note, 20_000) && integer(m.revision) && m.revision > 0);
-    if (input.schemaVersion === 2) check(m.moveId === undefined || maps.moves.has(m.moveId));
-    out.markers.push({ id: m.id, videoId: m.videoId, startMs: m.startMs, ...(m.endMs !== undefined ? { endMs: m.endMs } : {}), title: m.title, note: m.note, revision: m.revision, ...(input.schemaVersion === 2 && m.moveId !== undefined ? { moveId: m.moveId } : {}) });
+    if (input.schemaVersion >= 2) check(m.moveId === undefined || maps.moves.has(m.moveId));
+    out.markers.push({ id: m.id, videoId: m.videoId, startMs: m.startMs, ...(m.endMs !== undefined ? { endMs: m.endMs } : {}), title: m.title, note: m.note, revision: m.revision, ...(input.schemaVersion >= 2 && m.moveId !== undefined ? { moveId: m.moveId } : {}) });
   }
   for (const t of input.takes) {
     check(maps.videos.has(t.referenceVideoId) && maps.assets.get(t.cameraAssetId)?.kind === 'take');
@@ -136,22 +142,31 @@ export function validateBackup(input) {
     check(text(e.mimeType, 200) && ['ready', 'interrupted', 'failed'].includes(e.state) && text(e.createdAt) && Number.isFinite(Date.parse(e.createdAt)));
     out.exports.push({ id: e.id, recipeId: e.recipeId, recipeRevision: e.recipeRevision, assetId: e.assetId, mimeType: e.mimeType, state: e.state, createdAt: e.createdAt, ...(e.presentation === undefined ? {} : { presentation: exportPresentation(e.presentation) }) });
   }
+  for (const p of input.preparations) out.preparations.push(validatePreparation(p, maps.videos.get(p.videoId)?.durationMs));
+  check(input.kind !== 'share' || out.preparations.length === 0, '分享不能包含私人準備與心得。');
   // 白名單重新建立物件，絕不把路徑、object URL 或任意外部欄位帶進資料庫。
-  // 容量屬於可攜內容；讀回補上的媒體狀態不能擋住合法筆記與救援。外部原檔仍由 parseBackup 先檢查 bytes。
-  check(new Blob([JSON.stringify(out)]).size <= 10 * 1024 * 1024, '筆記資料超過 10 MiB，請先保存備份。');
+  // 容量屬於可攜內容；讀回補上的媒體狀態不能擋住合法筆記與救援。僅空準備表的 v3 完整備份排除新增 18 bytes 外殼。
+  const emptyPrepEnvelope = out.kind === 'backup' && out.schemaVersion === 3 && out.preparations.length === 0 ? EMPTY_PREPARATIONS_ENVELOPE_BYTES : 0;
+  check(new Blob([JSON.stringify(out)]).size <= MAX_BACKUP_BYTES + emptyPrepEnvelope, '筆記資料超過 10 MiB，請先保存備份。');
   return out;
 }
 export function parseBackup(source) {
-  check(new Blob([source]).size <= 10 * 1024 * 1024, '備份超過 10 MiB。');
+  const rawBytes = new Blob([source]).size;
+  check(rawBytes <= MAX_BACKUP_BYTES + EMPTY_PREPARATIONS_ENVELOPE_BYTES, '備份超過 10 MiB。');
   let input;
-  try { input = JSON.parse(source); } catch { throw new Error('備份不是有效 JSON。'); }
-  return validateBackup(input);
+  try { input = JSON.parse(source); } catch { throw new Error(rawBytes > MAX_BACKUP_BYTES ? '備份超過 10 MiB。' : '備份不是有效 JSON。'); }
+  const out = validateBackup(input);
+  // 超過 10 MiB 的原檔僅放行無多餘空白的空準備表 v3 完整備份；超限舊檔或空白灌水仍拒絕。
+  if (rawBytes > MAX_BACKUP_BYTES) {
+    check(input.kind === 'backup' && input.schemaVersion === 3 && Array.isArray(input.preparations) && input.preparations.length === 0 && rawBytes === new Blob([JSON.stringify(out)]).size, '備份超過 10 MiB。');
+  }
+  return out;
 }
 /** @param {import('./types').Library} data */
 export function migrateLibrary(data) {
   // 只在記憶體升版，保留本機媒體狀態；第一次成功交易才與新編輯一起提交。
   validateBackup(data);
-  return { ...structuredClone(data), schemaVersion: 2 };
+  return { ...structuredClone(data), schemaVersion: 3, preparations: structuredClone(data.preparations || []) };
 }
 /** @param {import('./types').Library} data @param {{keyword?: string, danceStyle?: string, teacher?: string, from?: string, to?: string, status?: string, role?: string, angleLabel?: string}} filters */
 export function searchLibrary(data, filters = {}) {
@@ -245,7 +260,7 @@ export function mergeBackup(local, incoming) {
 }
 
 // 同一份關聯表用於依賴閉包與 ID 重寫，避免副本把 take／輸出連到本機另一支影片。
-const backupRelations = { videos: {}, assets: { videoId: 'videos' }, markers: { videoId: 'videos', moveId: 'moves' }, takes: { referenceVideoId: 'videos', cameraAssetId: 'assets' }, recipes: { takeId: 'takes' }, exports: { recipeId: 'recipes', assetId: 'assets' }, moves: {} };
+const backupRelations = { videos: {}, assets: { videoId: 'videos' }, markers: { videoId: 'videos', moveId: 'moves' }, takes: { referenceVideoId: 'videos', cameraAssetId: 'assets' }, recipes: { takeId: 'takes' }, exports: { recipeId: 'recipes', assetId: 'assets' }, moves: {}, preparations: { videoId: 'videos' } };
 const rowKey = (table, id) => table + ':' + id;
 const canonical = row => JSON.stringify(row);
 /** @param {import('./types').Recipe[]} recipes */
@@ -277,7 +292,7 @@ export async function planBackupImport(local, source, signal) {
   const existingData = validateBackup(local), incoming = validateBackup(source);
   const shared = incoming.kind === 'share';
   // 分享永遠重建 ID，連空庫或寄回原作者也不能信任寄件者的本機身分。
-  const empty = tables.every(table => local[table].length === 0), foreign = shared || !empty && local.sourceLibraryId !== incoming.sourceLibraryId;
+  const empty = tables.every(table => existingData[table].length === 0), foreign = shared || !empty && local.sourceLibraryId !== incoming.sourceLibraryId;
   const ids = Object.fromEntries(tables.map(table => [table, new Map()]));
   if (foreign) {
     for (const table of tables) for (const row of incoming[table]) ids[table].set(row.id, await backupUUID([shared ? 'dance-stamp-share-v1' : 'dance-stamp-import-v1', incoming.sourceLibraryId, table, row.id], signal));
@@ -399,6 +414,7 @@ export function planDeletion(local, kind, id) {
     data.takes = data.takes.filter(t => !removedTakes.has(t.id));
     if (kind === 'video') {
       data.assets.filter(a => a.videoId === id).forEach(a => { candidates.add(a.id); });
+      data.preparations = (data.preparations || []).filter(p => p.videoId !== id);
       data.videos = data.videos.filter(v => v.id !== id); data.markers = data.markers.filter(m => m.videoId !== id);
     }
     // 多個配方可共用原片；只刪失去所有關聯的媒體，不能順手清掉其他 take 的副本。

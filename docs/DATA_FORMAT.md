@@ -1,6 +1,6 @@
-# 資料模型與可攜格式 v1／v2
+# 資料模型與可攜格式 v1／v2／v3
 
-狀態：桌面 Web 已有備份／恢復；#17 候選新增 v2 分類與動作庫，可讀 v1，完整相容與回復限制見第 10 節。下方 v1 範例及原規劃保留版本歸屬。儲存與格式更新必須保留既有資料，不能以重置資料繞過。
+狀態：#259 首版完整備份使用 [v3 準備與本人回報](#13-259-準備與本人回報v3)，可讀 v1／v2；筆記分享保持 v2。下方舊格式描述保留其版本歸屬。桌面 Web 已有備份／恢復；#17 候選新增 v2 分類與動作庫，可讀 v1，完整相容與回復限制見第 10 節。下方 v1 範例及原規劃保留版本歸屬。儲存與格式更新必須保留既有資料，不能以重置資料繞過。
 
 ## 1. 分開筆記、媒體與練習配方
 
@@ -217,17 +217,42 @@ v2 的 `exports[].presentation` 是可選欄位；缺少時沿用左右並排。
 
 沒有改 IndexedDB schema 或重寫舊輸出。外觀是成品快照；重新開啟比較不會自動復原滑桿。成品重連／下載仍取真正媒體 bytes，不因欄位而轉碼。
 
+## 13. #259 準備與本人回報（v3）
+
+白話：完整備份像把「要練哪段、先跳哪 8 拍、準備到哪裡、這次有沒有跳」一起收進筆記袋。舊筆記袋也能讀，新袋子不交給舊版拆開，免得私人回報被悄悄丟掉。影片另存；完整 JSON 含私人地點與心得，請自行保管。
+
+技術：`kind=backup` 輸出 schemaVersion 3，新增必填陣列 `preparations`（可空，每表仍最多 10,000 筆；內容上限仍 10 MiB，僅空準備表的 v3 完整備份排除固定 18 bytes 的 `,"preparations":[]` 外殼以保留貼近 10 MiB 的舊資料，超限舊檔、空白灌水與含準備資料的超限檔仍拒絕）。讀取 v1／v2 時只允許缺少或空準備表，正規化到 v3；舊 ID／媒體不變，成功交易才持久升版。IndexedDB stores version 仍為 1。未知版本、新版缺表、壞資料或孤兒關聯拒絕整份匯入；舊版不能讀 v3，回復要使用升版前備份與獨立原片，不產生丟欄位的完整降版檔。筆記 share 仍輸出 v2，私人準備表必空；既有 Google 選定練習封套也明確清空此表。
+
+每列欄位：
+
+| 欄位 | 契約 |
+| --- | --- |
+| id／videoId | 穩定 UUID／同備份 Video 關聯；不綁 Marker，改刪標記不改原選段 |
+| title／reason／place | 純文字，分別 ≤500／2000／200 字；標題非空。常用地點取保留記錄中的非空名稱，不另存外部地址或定位 |
+| targetStartMs／targetEndMs | 完整目標的原片安全整數毫秒，0 ≤ A < B ≤ Video.durationMs |
+| starterStartMs／starterEndMs | 本人選的 8 拍，安全整數毫秒，包含於完整目標且 A < B；不靠秒數辨識拍數 |
+| rate／mirror | 本人選定的既有播放速度 0.5／0.75／1／1.25／1.5／2 與布林鏡像；完成時保存當時選項，不聲稱全程只用此速度 |
+| context／step／phase | 情境空值／home／out／venue；步驟 0 起，分別上限 3／5／3。planned 可尚未選情境；preparing、ready、completed 必有情境；ready／completed 必已到步驟尾端 |
+| revision／createdAt | 正整數列版本及有效建立日期；寫入另受全庫 revision 保護 |
+| danced／rating／note／mastery／completedAt | 僅 completed 可有，必填本人是否跟跳、空值／better／same／stuck、≤2000 字純文字、本人熟練自評布林及不早於建立的有效完成日期。未確認跟跳時自評／心得為空、熟練為 false；觀看／播放不會自動補 true |
+
+一個穩定 ID 代表當次準備與一次收尾；重按不新增列，完成後不能從收尾按鈕重複保存。新一次複製目標、起步與地點，重新配置 ID，清空情境／步驟及回報。沒有正式完整歷史比較或跨裝置準備同步。
+
+新表加入既有依賴閉包 `preparations.videoId → videos`，外來／衝突匯入重寫關聯、保留副本且重匯冪等。進度與收尾均走既有 metadata 原子交易，quota、取消、過期 revision 及保存未確認沿原保全流程；UI 不先顯示成功，不清庫重試。缺片可讀紀錄，短於 B 的實際媒體不能啟動該片段。移除媒體副本或 take 不刪準備；刪整份影片筆記才在列出筆數、本人確認後移除。實作與版本證據見 [#259](PRACTICE_SESSIONS.md#首版操作與驗證2026-11-05)。
+
+未合併候選相容界線：同票 PR #262 的 v3 使用 segments／sessions／practiceChoices，並非此版 preparations 格式。本版明確要求 v3 準備表，缺表拒絕、舊資料保留；未宣稱遷移該候選。使用過舊候選的人須保留原版本與備份，不能在同一資料環境直接替換或手動改 schemaVersion；兩 PR 的整合／遷移需另審。main v1／v2 的讀取與完整備份不受此限制。
+
 ## 雙人舞角色與多視角標籤（#351）
 
 白話說：老師上完雙人舞課常拍「正面／背面」或「Lead 男步／Follow 女步」兩三支示範片。現在只要把它們的標記連到同一個動作，就能替每支示範片加上「角色」和「視角」小貼紙，練習時一鍵切換，不必跳回清單找片；而且舊備份完全不用搬家也能直接打開。
 
-- **嚴格維持 `schemaVersion: 2`（不升版）**：為避免與進行中的 v3 準備流程提案衝突，本變更**不新增資料表、不升級 `schemaVersion`、不改 IndexedDB store version**。
+- **不另新增資料表或額外升版**：本功能只在 `Video` 加上選填欄位，**不新增資料表、不另升 `schemaVersion`、不改 IndexedDB store version（仍為 `1`）**；整合後沿用第 13 節（#259）之完整備份 `schemaVersion: 3`（含 `preparations`）與既有 v1／v2 讀取相容性。
 - **Video 選填欄位**：
   - `role?: 'lead' | 'follow' | 'solo' | 'unspecified'`：僅允許上述四種字串（以 `Object.hasOwn` 驗證，拒絕原型鍵與任意字串）。未填寫時欄位保持省略。
   - `angleLabel?: string`：選填視角標籤（例如「正面」、「背面」、「側面」），上限 200 字元；UI 清空即移除欄位，未填寫時保持省略。
 - **向下相容與分享邊界**：
-  - 既有 v1／v2 備份缺少 `role`／`angleLabel` 時不補寫預設欄位，正規化與往返序列化保持一致；`schemaVersion: 3` 仍會被拒絕。
-  - `createShare` 維持既有隱私允許清單（`note`、`teacher`、`danceStyle`、`recordedDate`、`originalName`），**不會**自動夾帶 `role` 或 `angleLabel`。
+  - 既有 v1／v2 與 v3 備份缺少 `role`／`angleLabel` 時不補寫預設欄位，正規化與往返序列化保持一致；未知版本（例如 `schemaVersion: 99`）仍會被拒絕。
+  - `createShare` 維持既有隱私允許清單（`note`、`teacher`、`danceStyle`、`recordedDate`、`originalName`），**不會**自動夾帶 `role` 或 `angleLabel`，且筆記分享封套仍為 `schemaVersion: 2`（不含私人 `preparations` 表）。
 - **搜尋、多視角群組與衝突重匯**：
   - 同一個 `Move` 透過既有 `Marker.moveId` 關聯多支 `Video`，各自保留獨立的 `beatGrid`、標記、reference `Asset`、take 與比較配方。
   - 篩選 `role: 'unspecified'` 會一併涵蓋尚未填寫角色的舊影片；`angleLabel` 採 NFKC 不分大小寫子字串比對。
@@ -235,6 +260,6 @@ v2 的 `exports[].presentation` 是可選欄位；缺少時沿用左右並排。
 
 ## 離線「練舞小卡 QR Code」輕量格式（#350）
 
-白話說，這張小卡就像寫給舞伴的小紙條，只寫舞名、BPM、第 1 拍和幾句關鍵拍點，塞得進一張手機拍得到的 QR Code 裡；它自己有獨立的小格式編號，完全不會去改原本完整備份的儲存格式（`schemaVersion` 依然維持 `2`），收到小卡後再安全轉成新筆記，連上舞伴自己的影片就能開跳。
+白話說，這張小卡就像寫給舞伴的小紙條，只寫舞名、BPM、第 1 拍和幾句關鍵拍點，塞得進一張手機拍得到的 QR Code 裡；它自己有獨立的小格式編號，不會更動本機完整備份的儲存格式（本機完整備份已依第 13 節採 `schemaVersion: 3`，筆記分享封套仍為 `2` 且不含私人準備表），收到小卡後再安全轉成新筆記，連上舞伴自己的影片就能開跳。
 
-技術規範：離線練舞小卡採獨立封套 `format: "dance-stamp-qr-card"`、`schemaVersion: 1`（故意不更動完整備份 `Library.schemaVersion: 2`），嚴格白名單僅允許 `title`、選填成對 `bpm`／`firstBeatMs`／`countInBeats` 與 `markers`（`startMs`、`endMs`、`title`、`note`），並以 UTF-8 `1,800` bytes 為明確拒絕上限。匯入時經 `qrCardToShareLibrary` 透過 SHA-256 UUIDv8 轉為標準 `kind: "share"`、`schemaVersion: 2` 封套交由 `planBackupImport` 重建本機 ID 與冪等檢查；在尚未連結影片前，暫以 `max(1000, maxMarkerMs, firstBeatMs + 1000)` 作為最小片長，待首次確認連結較長示範影片時同步更新為實際片長。詳見 `TECHNICAL.md` 與 `web/qr-note-card.js`。
+技術規範：離線練舞小卡採獨立封套 `format: "dance-stamp-qr-card"`、`schemaVersion: 1`（不更動既有備份格式定義；本機完整備份為第 13 節之 `Library.schemaVersion: 3` 含 `preparations`），嚴格白名單僅允許 `title`、選填成對 `bpm`／`firstBeatMs`／`countInBeats` 與 `markers`（`startMs`、`endMs`、`title`、`note`），並以 UTF-8 `1,800` bytes 為明確拒絕上限。匯入時經 `qrCardToShareLibrary` 透過 SHA-256 UUIDv8 轉為標準 `kind: "share"`、`schemaVersion: 2` 封套（私人 `preparations` 表必空）交由 `planBackupImport` 重建本機 ID 與冪等檢查；在尚未連結影片前，暫以 `max(1000, maxMarkerMs, firstBeatMs + 1000)` 作為最小片長，待首次確認連結較長示範影片時同步更新為實際片長。詳見 `TECHNICAL.md` 與 `web/qr-note-card.js`。

@@ -381,6 +381,8 @@ export function qrCardToShareLibrary(rawCard) {
     recipes: [],
     exports: [],
     moves: [],
+    // 分享封套不包含私人準備與心得；顯式補空表以符合 v3 Library 型別並通過 validateBackup 檢查。
+    preparations: [],
   };
 }
 

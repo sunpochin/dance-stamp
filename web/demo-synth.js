@@ -36,7 +36,7 @@ export const DEMO_SPEC = Object.freeze({
   keyframeInterval: 24,
 });
 
-const TABLES = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves']);
+const TABLES = /** @type {const} */ (['videos', 'assets', 'markers', 'takes', 'recipes', 'exports', 'moves', 'preparations']);
 
 /** @param {string} id */
 export function isDemoId(id) {
@@ -68,6 +68,7 @@ export function stripDemoRecords(library) {
   cleaned.recipes = cleaned.recipes.filter(row => !isDemoId(row.id));
   cleaned.exports = cleaned.exports.filter(row => !isDemoId(row.id));
   cleaned.moves = cleaned.moves.filter(row => !isDemoId(row.id));
+  cleaned.preparations = cleaned.preparations.filter(row => !isDemoId(row.id));
   return cleaned;
 }
 
@@ -141,7 +142,7 @@ export function buildDemoLibrary(media) {
   /** @type {import('./types').Library} */
   const raw = {
     format: 'dance-stamp',
-    schemaVersion: 2,
+    schemaVersion: 3,
     kind: 'backup',
     exportedAt: '2026-12-29T00:00:00.000Z',
     sourceLibraryId: DEMO_IDS.sourceLibraryId,
@@ -206,6 +207,7 @@ export function buildDemoLibrary(media) {
       },
     ],
     exports: [],
+    preparations: [],
   };
   const validated = validateBackup(raw);
   // validateBackup 會去除本機執行期狀態，補回 session-only 才能如實顯示「未寫入本機庫」。

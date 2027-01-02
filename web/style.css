@@ -109,6 +109,9 @@ nav a { color: #c5ced0; padding: 10px 4px; min-height: 46px; }
 /* ponytail: 單一頁面標記暫藏次要工具；保留 DOM 與資料，之後恢復不用重接媒體流程。 */
 /* biome-ignore lint/complexity/noImportantStyles: 暫藏入口也必須離開鍵盤與讀屏順序，不能被 actions 等 display 覆蓋。 */
 body[data-comparison-only] [data-deferred], body[data-comparison-only] #stop:not([data-stoppable]) { display: none !important; }
+/* 準備模式需要開啟既有的 #practice 與 #library-panel；保留預設隱藏契約，僅在明確進入準備模式時解除。 */
+/* biome-ignore lint/complexity/noImportantStyles: 須覆蓋上方 data-comparison-only 的預設隱藏規則。 */
+body[data-comparison-only][data-preparation-mode] :is(#practice, #library-panel) { display: block !important; }
 /* 保存未確認時原片下載是救援入口，不能跟一般介面簡化一起藏掉。 */
 /* biome-ignore lint/complexity/noImportantStyles: 救援原片必須覆蓋一般暫藏規則；原本 hidden 的缺片仍維持隱藏。 */
 body[data-comparison-only] #storage-recovery:not([hidden]) ~ #save-result [data-deferred="original"]:not([hidden]) { display: inline-flex !important; }
@@ -274,3 +277,15 @@ body[data-comparison-only]:not(:has(#reference-selection[data-source])) :is(#con
 .clip-trim-result { margin-top: 10px; padding: 12px; border: 1px solid #2ee6b8; border-radius: 8px; background: #141c20; display: grid; gap: 8px; }
 .clip-trim-result-summary { margin: 0; color: #d8f5ea; font-weight: 600; font-variant-numeric: tabular-nums; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* 準備模式只開單片練習與資料入口；置於檔尾以避免引發低特異度選擇器的順序警告。 */
+body[data-preparation-mode] :is(#self-picker, #self-selection, #select-self-video, #copy-self) { display: none; }
+#preparation-panel .check-label { flex-direction: row; align-items: center; }
+#preparation-panel input[type=checkbox] { min-width: 24px; min-height: 24px; flex-shrink: 0; }
+#preparation-panel select, #preparation-panel input, #preparation-panel textarea { max-width: 100%; min-width: 0; }
+#preparation-step { color: #b9f2c8; font-size: 1.3rem; }
+
+/* 單片準備不讓空的右側與跟隨製片工具擠走選段；原比較模式保留兩側。 */
+body[data-preparation-mode] #controls :is(.video-card:has(#self), .follow-tools, .follow-result) { display: none; }
+body[data-preparation-mode] #controls > .section-intro { display: none; }
+body[data-preparation-mode] #controls .players { grid-template-columns: 1fr; }
