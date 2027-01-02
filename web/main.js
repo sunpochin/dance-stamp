@@ -415,6 +415,8 @@ function updateControls() {
   updateOverlayControls(); updateSourceTimelines(); updateStopControl();
   // storageCompletion 測試會單獨抽出本函式進 VM 執行，未載入模組底部初始化，須先判斷 dashboard 是否存在。
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
+  // #angle-switcher 位於 #library-panel 之外，解除 active 或進入 storageUnconfirmed 時都必須同步鎖定狀態。
+  if (typeof syncAngleSwitcherLock === 'function') syncAngleSwitcherLock();
 }
 function currentComparisonDurationMs() {
   try { return comparison(recipe()).durationMs; } catch { return 0; }
@@ -648,6 +650,8 @@ async function operation(task) {
   $('beat-guide').disabled = true;
   for (const el of $('library-panel').querySelectorAll('button, input, select')) (/** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement} */ (el)).disabled = true;
   if (typeof dashboard !== 'undefined') dashboard.syncLock();
+  // 操作開始時即使未重繪角度列，也須立刻鎖住篩選與切換按鈕，並保留獨立抽取測試的 typeof 防護。
+  if (typeof syncAngleSwitcherLock === 'function') syncAngleSwitcherLock();
   try {
     await ready; await comparisonSave;
     // 等待期間也可能轉為未確認；已排隊的換片不能越過封鎖，否則仍會清掉當次自拍。
@@ -1905,13 +1909,13 @@ window.addEventListener('pageshow', e => { if (e.persisted) { status(comparisonO
 // 更新與離頁共用草稿判斷，不能讓「立即更新」繞過原本的保存保護。
 function isVideoMetadataDirty() {
   const video = state?.data.videos.find(value => value.id === currentVideoId);
-  // 與 save-title 一致先做 trim，避免儲存帶前後空白的標籤後仍被誤判為未保存草稿。
-  return Boolean(video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).some(([field, id]) => $(id).value.trim() !== (video[field] || '')));
+  // 與 save-title 一致先做 trim（含已匯入備份的前後空白），避免誤判為未保存草稿。
+  return Boolean(video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).some(([field, id]) => $(id).value.trim() !== (video[field] || '').trim()));
 }
 function hasUnsavedWork() {
   // 保持函式自足，相容 practiceDashboard.test.ts 單獨擷取 hasUnsavedWork 進 VM 執行的回歸測試。
   const video = state?.data.videos.find(value => value.id === currentVideoId);
-  const metadataDirty = video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).some(([field, id]) => $(id).value.trim() !== (video[field] || ''));
+  const metadataDirty = video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).some(([field, id]) => $(id).value.trim() !== (video[field] || '').trim());
   // 儀表板未儲存草稿與寫入中交易都要納入離頁與更新保護；保留 typeof 防護以相容抽函式進 VM 執行的單元測試。
   let dashboardDirty = false;
   if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
@@ -2263,10 +2267,21 @@ function syncMoveAngleAvailability() {
   for (const btn of $('move-results').querySelectorAll('button[data-angle-base-label]')) {
     if (!(btn instanceof HTMLButtonElement)) continue;
     const assetId = btn.dataset.angleAssetId;
-    const missing = !assetId || (inventoryReady && !availableMediaIds.has(assetId));
+    // 共用缺片判斷，確保已選取的暫存原檔（sessionFile）與角度切換列一致，不會在搜尋列被誤標為缺片。
+    const missing = isReferenceAssetKnownMissing(assetId ? { id: assetId } : null);
     btn.textContent = `${btn.dataset.angleBaseLabel}${missing ? '（缺片）' : ''}`;
     if (missing) btn.dataset.missing = 'true';
     else delete btn.dataset.missing;
+  }
+}
+function syncAngleSwitcherLock() {
+  const locked = !!active || storageUnconfirmed();
+  // #angle-switcher 位於 #library-panel 之外，改以原地更新鎖定屬性，避免操作結束後永久停用或重建 DOM 掉焦點。
+  $('angle-switcher').setAttribute('aria-busy', String(!!active));
+  $('angle-switcher-role').disabled = locked;
+  for (const btn of $('angle-switcher-list').querySelectorAll('button')) {
+    const isCurrent = btn.getAttribute('aria-pressed') === 'true';
+    (/** @type {HTMLButtonElement} */ (btn)).disabled = isCurrent || locked;
   }
 }
 function renderAngleSwitcher() {
@@ -2285,10 +2300,7 @@ function renderAngleSwitcher() {
     statusEl.textContent = '';
     return;
   }
-  const locked = !!active || storageUnconfirmed();
   container.hidden = false;
-  container.setAttribute('aria-busy', String(!!active));
-  $('angle-switcher-role').disabled = locked;
   $('angle-switcher-title').textContent = `同動作示範視角（${group.sharedMoves.map(m => m.name).join('、')}）`;
   const focused = list.contains(document.activeElement) ? document.activeElement : null;
   list.replaceChildren();
@@ -2298,10 +2310,10 @@ function renderAngleSwitcher() {
     const btn = button(label, signal => switchReferenceAngle(entry.video.id, signal), `angle:${entry.video.id}:switch`);
     btn.className = 'angle-switcher-btn';
     btn.setAttribute('aria-pressed', String(entry.isCurrent));
-    if (entry.isCurrent || locked) btn.disabled = true;
     if (missing) btn.dataset.missing = 'true';
     list.append(btn);
   }
+  syncAngleSwitcherLock();
   if (focused instanceof HTMLElement && focused.dataset.focusKey && !focused.isConnected) focusControl(focused);
   statusEl.textContent = group.angles.length === 0
     ? '這個角色篩選目前沒有對應示範視角，請改回「全部」。'
@@ -2339,7 +2351,7 @@ async function switchReferenceAngle(targetVideoId, signal) {
     else if (guard.reason === 'marker-dirty') focusControl($('marker-title'));
     else if (guard.reason === 'metadata-dirty') {
       const current = state.data.videos.find(v => v.id === currentVideoId);
-      const dirtyField = /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).find(([field, id]) => current && $(id).value.trim() !== (current[field] || ''))?.[1] || 'video-title';
+      const dirtyField = /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date'], ['role', 'video-role'], ['angleLabel', 'video-angle']]).find(([field, id]) => current && $(id).value.trim() !== (current[field] || '').trim())?.[1] || 'video-title';
       focusControl($(dirtyField));
     }
     else if (guard.reason === 'move-dirty') focusControl($('move-name'));

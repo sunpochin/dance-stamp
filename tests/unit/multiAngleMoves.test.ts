@@ -26,6 +26,12 @@ import {
   listAnglesForMove,
   listSiblingAnglesForVideo,
 } from '../../web/multi-angle.js'
+import {
+  classifyOperationFailure,
+  createOperationMachine,
+  shouldRestoreOperationFocus,
+  transitionOperation,
+} from '../../web/operation-lifecycle.js'
 import { MAX_COMPARISON_MS } from '../../web/timeline.js'
 import { webFiles } from '../../scripts/web-assets'
 import { findUiVisibilityContractViolations, parseHtmlElements } from './uiDeferredVisibilityContract.test'
@@ -432,10 +438,15 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     elements.get('marker-form').hidden = true
 
     context.isVideoMetadataDirty = () => true
+    const originalTitle = data.videos[0].title
+    // 模擬匯入備份的 title 帶前後空白，確保切換角度時焦點仍落在真正修改的 video-angle。
+    data.videos[0].title = `  ${originalTitle}  `
+    elements.get('video-title').value = originalTitle
     elements.get('video-angle').value = '正面改'
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(statusLog.at(-1)).toContain('角色或視角標籤尚未保存')
     expect(focusedIds.at(-1)).toBe('video-angle')
+    data.videos[0].title = originalTitle
     elements.get('video-angle').value = data.videos[0].angleLabel
     context.isVideoMetadataDirty = () => false
 
@@ -554,6 +565,14 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(isDirty()).toBe(false)
     expect(hasUnsaved()).toBe(false)
 
+    // 匯入備份的既有欄位若含前後空白，不應誤判為未保存草稿。
+    data.videos[0].title = `  ${data.videos[0].title}  `
+    data.videos[0].angleLabel = '  正面  '
+    fields.get('video-title').value = data.videos[0].title.trim()
+    fields.get('video-angle').value = '正面'
+    expect(isDirty()).toBe(false)
+    expect(hasUnsaved()).toBe(false)
+
     fields.get('video-angle').value = '側面'
     expect(isDirty()).toBe(true)
     expect(hasUnsaved()).toBe(true)
@@ -570,7 +589,9 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(listAnglesForMove(data, soloMoveId, null, {}, index).angles).toHaveLength(0)
 
     const main = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+    const missingSrc = main.match(/function isReferenceAssetKnownMissing\([^]*?\n\}/)?.[0]
     const syncSrc = main.match(/function syncMoveAngleAvailability\(\) \{[^]*?\n\}/)?.[0]
+    expect(missingSrc).toBeDefined()
     expect(syncSrc).toBeDefined()
     expect(main).toContain('renderAngleSwitcher();\n  // 媒體清查完成後同步更新搜尋結果裡的角度按鈕')
     expect(main).toContain('syncMoveAngleAvailability();')
@@ -590,20 +611,24 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       }
     }
     const storedBtn = new FakeButton('切換角度：Lead · 正面（示範一）', 'asset-stored')
+    const sessionBtn = new FakeButton('切換角度：Lead · 側面（示範三）', 'asset-session')
     const missingBtn = new FakeButton('切換角度：Follow · 背面（示範二）', 'asset-missing')
     const noAssetBtn = new FakeButton('目前角度：舊版', undefined, true)
-    const buttons = [storedBtn, missingBtn, noAssetBtn]
+    const buttons = [storedBtn, sessionBtn, missingBtn, noAssetBtn]
 
     const ctx = {
       HTMLButtonElement: FakeButton,
       inventoryReady: true,
       availableMediaIds: new Set(['asset-stored']),
+      sessionFile: (id: string) => (id === 'asset-session' ? { id } : null),
       $: () => ({ querySelectorAll: () => buttons }),
     }
-    const syncFn: () => void = runInNewContext(`${syncSrc}\n;syncMoveAngleAvailability`, ctx)
+    const syncFn: () => void = runInNewContext(`${missingSrc}\n${syncSrc}\n;syncMoveAngleAvailability`, ctx)
     syncFn()
     expect(storedBtn.textContent).toBe('切換角度：Lead · 正面（示範一）')
     expect(storedBtn.dataset.missing).toBeUndefined()
+    expect(sessionBtn.textContent).toBe('切換角度：Lead · 側面（示範三）')
+    expect(sessionBtn.dataset.missing).toBeUndefined()
     expect(missingBtn.textContent).toBe('切換角度：Follow · 背面（示範二）（缺片）')
     expect(missingBtn.dataset.missing).toBe('true')
     expect(noAssetBtn.textContent).toBe('目前角度：舊版（缺片）')
@@ -615,5 +640,181 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     syncFn()
     expect(missingBtn.textContent).toBe('切換角度：Follow · 背面（示範二）')
     expect(missingBtn.dataset.missing).toBeUndefined()
+  })
+
+  test('operation 開始、結束與 storageUnconfirmed 變更時同步 #angle-switcher 鎖定狀態', async () => {
+    const main = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+    const extracted = ['isReferenceAssetKnownMissing', 'syncAngleSwitcherLock', 'renderAngleSwitcher', 'updateControls', 'operation'].map(name => {
+      const match = main.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n}`))
+      expect(match?.[0]).toBeDefined()
+      return match![0]
+    })
+
+    const { data, leadVideoId, leadAssetId, followAssetId } = makeMultiAngleLibrary()
+    const makeEl = (id: string): any => {
+      const attrs = new Map<string, string>()
+      const children: any[] = []
+      const el: any = {
+        id,
+        value: '',
+        textContent: '',
+        hidden: false,
+        open: false,
+        disabled: false,
+        className: '',
+        dataset: {},
+        isConnected: true,
+        setAttribute(name: string, value: string) { attrs.set(name, value) },
+        getAttribute(name: string) { return attrs.get(name) ?? null },
+        contains(target: any) { return children.includes(target) },
+        replaceChildren() { for (const c of children) c.isConnected = false; children.length = 0 },
+        append(...items: any[]) { for (const item of items) { item.isConnected = true; children.push(item) } },
+        querySelectorAll(selector: string) { return selector === 'button' ? children : [] },
+      }
+      return el
+    }
+    const nodes = new Map<string, any>()
+    const node = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, makeEl(id))
+      return nodes.get(id)
+    }
+
+    let unconfirmed = false
+    const ctx: any = {
+      state: { data },
+      currentVideoId: leadVideoId,
+      inventoryReady: true,
+      availableMediaIds: new Set([leadAssetId, followAssetId]),
+      sessionFile: () => null,
+      listSiblingAnglesForVideo,
+      storageUnconfirmed: () => unconfirmed,
+      storageUnconfirmedMessage: '保存狀態未確認',
+      active: null,
+      document: { activeElement: null, body: {}, documentElement: {} },
+      HTMLElement: class {},
+      AbortController,
+      Error,
+      ready: Promise.resolve(),
+      comparisonSave: Promise.resolve(),
+      operationTrigger: null,
+      operationFocus: null,
+      comparisonPlayback: null,
+      operationMachine: createOperationMachine(),
+      transitionOperation,
+      classifyOperationFailure,
+      shouldRestoreOperationFocus,
+      diagnostics: {},
+      audio: null,
+      audioMonitor: { apply() {} },
+      reference: { pause() {}, controls: true, getAttribute: () => '' },
+      self: { pause() {}, controls: true, getAttribute: () => '' },
+      referenceDurationMs: 0,
+      selfDurationMs: 0,
+      pendingLinkId: null,
+      pendingTakeId: null,
+      activeTakeId: null,
+      currentReferenceFile: null,
+      takeBlob: null,
+      lastAutoSyncUndo: null,
+      demoActive: false,
+      comparisonOnly: false,
+      existingMode: false,
+      camera: null,
+      relinkDraft: null,
+      shareDraft: null,
+      shareSending: false,
+      $: node,
+      button: (label: string, _onClick: unknown, focusKey: string) => {
+        const btn = makeEl(focusKey)
+        btn.textContent = label
+        btn.dataset.focusKey = focusKey
+        return btn
+      },
+      switchReferenceAngle: async () => false,
+      gestureRemote: { disable() {} },
+      stopPractice() {},
+      releaseCamera() {},
+      status() {},
+      showStorageRecovery() {},
+      applyPracticeSettings() {},
+      drawPractice() {},
+      updateOverlayControls() {},
+      updateSourceTimelines() {},
+      updateStopControl() {},
+      report() {},
+      focusControl() {},
+    }
+
+    const ui = runInNewContext(`${extracted.join('\n')}\n;({ renderAngleSwitcher, updateControls, operation })`, ctx)
+    ui.renderAngleSwitcher()
+    const listButtonsBefore = [...node('angle-switcher-list').querySelectorAll('button')]
+    expect(listButtonsBefore.length).toBeGreaterThanOrEqual(2)
+    const currentBtns = listButtonsBefore.filter((b: any) => b.getAttribute('aria-pressed') === 'true')
+    const otherBtns = listButtonsBefore.filter((b: any) => b.getAttribute('aria-pressed') === 'false')
+    expect(currentBtns).toHaveLength(1)
+    expect(otherBtns.length).toBeGreaterThanOrEqual(1)
+    expect(node('angle-switcher-role').disabled).toBe(false)
+    expect(currentBtns[0].disabled).toBe(true)
+    for (const btn of otherBtns) expect(btn.disabled).toBe(false)
+
+    // 1. operation() 開始時即使尚未重繪，也應立即鎖住篩選器與所有角度按鈕。
+    let markStarted!: () => void
+    let releaseTask!: () => void
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const pending = ui.operation(async () => {
+      markStarted()
+      await new Promise<void>(resolve => { releaseTask = resolve })
+    })
+    expect(ctx.active).not.toBeNull()
+    expect(node('angle-switcher').getAttribute('aria-busy')).toBe('true')
+    expect(node('angle-switcher-role').disabled).toBe(true)
+    for (const btn of listButtonsBefore) expect(btn.disabled).toBe(true)
+    await started
+
+    // 2. active 期間重繪（模擬清查或重連呼叫 renderAngleSwitcher），結束後必須原地解鎖非目前角度按鈕。
+    ui.renderAngleSwitcher()
+    const duringButtons = [...node('angle-switcher-list').querySelectorAll('button')]
+    const duringCurrent = duringButtons.filter((b: any) => b.getAttribute('aria-pressed') === 'true')
+    const duringOther = duringButtons.filter((b: any) => b.getAttribute('aria-pressed') === 'false')
+    expect(duringCurrent).toHaveLength(1)
+    expect(duringOther.length).toBeGreaterThanOrEqual(1)
+    expect(node('angle-switcher-role').disabled).toBe(true)
+    for (const btn of duringButtons) expect(btn.disabled).toBe(true)
+
+    releaseTask()
+    await pending
+    expect(ctx.active).toBeNull()
+    expect(node('angle-switcher').getAttribute('aria-busy')).toBe('false')
+    expect(node('angle-switcher-role').disabled).toBe(false)
+    const afterButtons = [...node('angle-switcher-list').querySelectorAll('button')]
+    expect(afterButtons).toHaveLength(duringButtons.length)
+    for (let i = 0; i < duringButtons.length; i++) expect(afterButtons[i]).toBe(duringButtons[i])
+    expect(duringCurrent[0].disabled).toBe(true)
+    for (const btn of duringOther) expect(btn.disabled).toBe(false)
+
+    // 3. storageUnconfirmed() 變為 true 時，updateControls() 必須鎖住篩選器與所有角度按鈕。
+    unconfirmed = true
+    ui.updateControls()
+    expect(node('angle-switcher-role').disabled).toBe(true)
+    for (const btn of duringButtons) expect(btn.disabled).toBe(true)
+
+    unconfirmed = false
+    ui.updateControls()
+    expect(node('angle-switcher-role').disabled).toBe(false)
+    expect(duringCurrent[0].disabled).toBe(true)
+    for (const btn of duringOther) expect(btn.disabled).toBe(false)
+
+    // 4. operation() 等待期間轉為 storageUnconfirmed，收尾時仍須保持全部鎖定。
+    const pendingUnconfirmed = ui.operation(async () => {
+      ui.renderAngleSwitcher()
+      unconfirmed = true
+    })
+    await pendingUnconfirmed
+    expect(ctx.active).toBeNull()
+    expect(node('angle-switcher').getAttribute('aria-busy')).toBe('false')
+    expect(node('angle-switcher-role').disabled).toBe(true)
+    for (const btn of node('angle-switcher-list').querySelectorAll('button')) {
+      expect(btn.disabled).toBe(true)
+    }
   })
 })
