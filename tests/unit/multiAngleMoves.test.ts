@@ -179,6 +179,10 @@ describe('雙人舞角色與視角標籤資料相容與驗證（#351）', () => 
     for (const table of tables) {
       expect(repeated.data[table].map(row => row.id)).toEqual(first.data[table].map(row => row.id))
     }
+
+    const mismatch = structuredClone(local)
+    mismatch.videos[0].angleLabel = '不同視角'
+    expect(() => mergeBackup(local, mismatch)).toThrow('不同內容')
   })
 })
 
@@ -205,6 +209,14 @@ describe('角色／視角篩選與純邏輯多角度分組（#351）', () => {
     const combinedMiss = searchLibrary(data, { role: 'lead', angleLabel: '背面' })
     expect(combinedMiss.videos).toHaveLength(0)
     expect(combinedMiss.moves).toHaveLength(0)
+
+    const blankAngle = searchLibrary(data, { angleLabel: '   ' })
+    expect(blankAngle.videos).toHaveLength(3)
+    expect(blankAngle.moves).toHaveLength(2)
+
+    const unvalidatedRoleData = structuredClone(data)
+    Object.assign(unvalidatedRoleData.videos[0], { role: 'toString' })
+    expect(() => searchLibrary(unvalidatedRoleData, { keyword: 'Cross' })).not.toThrow()
   })
 
   test('multi-angle.js 標籤格式化與分組只對同動作 >=2 支影片回傳多角度群組', () => {
@@ -341,13 +353,21 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       ['offset', { value: '1.25' }],
       ['reference-mirror', { checked: true }],
       ['self-mirror', { checked: false }],
-      ['video-title', { value: data.videos[0].title }],
+      ['video-title', { value: data.videos[0].title, focus() {} }],
+      ['video-teacher', { value: data.videos[0].teacher || '', focus() {} }],
+      ['video-style', { value: data.videos[0].danceStyle || '', focus() {} }],
+      ['video-date', { value: data.videos[0].recordedDate || '', focus() {} }],
+      ['video-role', { value: data.videos[0].role || '', focus() {} }],
+      ['video-angle', { value: data.videos[0].angleLabel || '', focus() {} }],
+      ['intersection', { textContent: '舊共同長度 20 秒' }],
+      ['export', { disabled: false }],
       ['output-status', { textContent: '' }],
       ['beat-bpm', { focus() {} }],
       ['marker-title', { focus() {} }],
       ['move-name', { focus() {} }],
     ])
     const statusLog: string[] = []
+    const focusedIds: string[] = []
     const relinkCalls: Array<{ assetId: string; owner: string }> = []
     let mediaMap = new Map<string, Blob>()
     let confirmResult = false
@@ -363,7 +383,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       takeBlob: new Blob(['self']),
       activeTakeId: 'take-1',
       pendingTakeId: null,
-      outputBlob: null,
+      outputBlob: new Blob(['old-vs']),
       demoActive: false,
       beatDirty: true,
       moveDirty: false,
@@ -380,7 +400,7 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
       clampComparisonRangeForAngle,
       videoLabels,
       status: (msg: string) => { statusLog.push(msg) },
-      focusControl() {},
+      focusControl: (el: any) => { for (const [id, item] of elements) if (item === el) focusedIds.push(id) },
       openMediaRelink: async (assetId: string, owner: string) => { relinkCalls.push({ assetId, owner }) },
       confirm: () => confirmResult,
       loadCandidate: async (blob: Blob) => loadImpl(blob),
@@ -398,20 +418,45 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     }
     const switchAngle = runInNewContext(`${switchSrc}\n;switchReferenceAngle`, context)
 
-    // 1. 拍點草稿未儲存時必須阻擋切換且不讀 IndexedDB。
+    // 1. 拍點、標記、影片欄位與動作草稿未儲存時皆須阻擋切換且不讀 IndexedDB。
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(context.currentVideoId).toBe(leadVideoId)
     expect(statusLog.at(-1)).toContain('拍點尚未保存')
     expect(relinkCalls).toHaveLength(0)
 
-    // 2. 缺片時必須保留原角度與比較狀態，顯示既有缺片提示並導向重連對話框。
     context.beatDirty = false
+    elements.get('marker-form').hidden = false
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(statusLog.at(-1)).toContain('標記尚未保存')
+    elements.get('marker-form').hidden = true
+
+    context.isVideoMetadataDirty = () => true
+    elements.get('video-angle').value = '正面改'
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(statusLog.at(-1)).toContain('角色或視角標籤尚未保存')
+    expect(focusedIds.at(-1)).toBe('video-angle')
+    elements.get('video-angle').value = data.videos[0].angleLabel
+    context.isVideoMetadataDirty = () => false
+
+    context.moveDirty = true
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(statusLog.at(-1)).toContain('動作欄位尚未保存')
+    context.moveDirty = false
+
+    // 2. 缺片時必須保留原角度與比較狀態，顯示既有缺片提示並導向重連對話框。
     expect(await switchAngle(followVideoId)).toBe(false)
     expect(context.currentVideoId).toBe(leadVideoId)
     expect(context.activeTakeId).toBe('take-1')
     expect(context.selfDurationMs).toBe(25_000)
     expect(statusLog.at(-1)).toContain('缺片，需要另選原檔')
     expect(relinkCalls).toEqual([{ assetId: followAssetId, owner: data.videos[1].title }])
+
+    // 2b. demoActive 或缺少 reference Asset 時不呼叫 openMediaRelink，仍保留原角度。
+    context.demoActive = true
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(relinkCalls).toHaveLength(1)
+    expect(statusLog.at(-1)).toContain('缺片，需要另選原檔')
+    context.demoActive = false
 
     // 3. 進行中比較且使用者取消確認時，原狀態完全保留。
     mediaMap = new Map([[followAssetId, new Blob(['follow'])]])
@@ -420,19 +465,43 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(context.currentVideoId).toBe(leadVideoId)
     expect(context.activeTakeId).toBe('take-1')
 
+    // 3b. pendingTakeId（待重連舊 take）單獨存在時也必須要求確認，取消時保留、確認後清除。
+    context.selfDurationMs = 0
+    context.takeBlob = null
+    context.activeTakeId = null
+    context.pendingTakeId = 'pending-take-1'
+    elements.get('confirm-take').hidden = false
+    confirmResult = false
+    expect(await switchAngle(followVideoId)).toBe(false)
+    expect(context.pendingTakeId).toBe('pending-take-1')
+    expect(elements.get('confirm-take').hidden).toBe(false)
+
+    // 3c. signal 已中止時不應觸發確認或切換。
+    const aborted = new AbortController()
+    aborted.abort(new Error('cancelled'))
+    await expect(switchAngle(followVideoId, aborted.signal)).rejects.toThrow('cancelled')
+    expect(context.currentVideoId).toBe(leadVideoId)
+
     // 4. 目標影片解碼失敗時，原角度與比較狀態不可被污染。
+    context.selfDurationMs = 25_000
+    context.takeBlob = new Blob(['self'])
+    context.activeTakeId = 'take-1'
+    context.pendingTakeId = 'pending-take-1'
     confirmResult = true
     loadImpl = async () => { throw new Error('corrupt clip') }
     await expect(switchAngle(followVideoId)).rejects.toThrow('corrupt clip')
     expect(context.currentVideoId).toBe(leadVideoId)
     expect(context.activeTakeId).toBe('take-1')
+    expect(context.pendingTakeId).toBe('pending-take-1')
     expect(context.selfDurationMs).toBe(25_000)
 
-    // 5. 成功切換：保留 offset／rate／mirrors、夾限區間至新片長 40s、解除舊 take 綁定並保留原角度拍點。
+    // 5. 成功切換：保留 offset／rate／mirrors、夾限區間至新片長 40s、解除舊 take 綁定與舊輸出摘要並保留原角度拍點。
     loadImpl = async () => 40_000
     expect(await switchAngle(followVideoId)).toBe(true)
     expect(context.currentVideoId).toBe(followVideoId)
     expect(context.activeTakeId).toBeNull()
+    expect(context.pendingTakeId).toBeNull()
+    expect(elements.get('confirm-take').hidden).toBe(true)
     expect(context.selfDurationMs).toBe(0)
     expect(context.takeBlob).toBeNull()
     expect(elements.get('start').value).toBe('2')
@@ -441,7 +510,55 @@ describe('web-assets 登記、UI 可見性契約與 switchReferenceAngle VM 行�
     expect(elements.get('offset').value).toBe('1.25')
     expect(elements.get('reference-mirror').checked).toBe(true)
     expect(elements.get('self-mirror').checked).toBe(false)
+    expect(elements.get('intersection').textContent).toContain('重新選擇右側練習影片')
+    expect(elements.get('export').disabled).toBe(true)
+    expect(elements.get('output-status').textContent).toContain('上一組比較的 VS')
     expect(data.videos[0].beatGrid).toEqual(leadBeatBefore)
     expect(renderCount).toBe(1)
+  })
+
+  test('hasUnsavedWork 與 isVideoMetadataDirty 正規化空白並偵測角色／視角未保存修改', () => {
+    const main = readFileSync(resolve(root, 'web/main.js'), 'utf8')
+    const dirtySrc = main.match(/function isVideoMetadataDirty\(\) \{[^]*?\n\}/)?.[0]
+    const unsavedSrc = main.match(/function hasUnsavedWork\(\) \{[^]*?\n\}/)?.[0]
+    expect(dirtySrc).toBeDefined()
+    expect(unsavedSrc).toBeDefined()
+
+    const { data, leadVideoId } = makeMultiAngleLibrary()
+    const fields = new Map<string, any>([
+      ['video-title', { value: `${data.videos[0].title} ` }],
+      ['video-teacher', { value: data.videos[0].teacher }],
+      ['video-style', { value: data.videos[0].danceStyle }],
+      ['video-date', { value: data.videos[0].recordedDate }],
+      ['video-role', { value: 'lead' }],
+      ['video-angle', { value: '正面  ' }],
+      ['marker-form', { hidden: true }],
+      ['import-dialog', { open: false }],
+      ['media-dialog', { open: false }],
+      ['delete-dialog', { open: false }],
+      ['share-dialog', { open: false }],
+    ])
+    const ctx = {
+      state: { data },
+      currentVideoId: leadVideoId,
+      storageUnconfirmed: () => false,
+      active: null,
+      cloud: { busy: () => false },
+      beatDirty: false,
+      moveDirty: false,
+      $: (id: string) => fields.get(id),
+    }
+    const isDirty: () => boolean = runInNewContext(`${dirtySrc}\n;isVideoMetadataDirty`, ctx)
+    const hasUnsaved: () => boolean = runInNewContext(`${unsavedSrc}\n;hasUnsavedWork`, ctx)
+    expect(isDirty()).toBe(false)
+    expect(hasUnsaved()).toBe(false)
+
+    fields.get('video-angle').value = '側面'
+    expect(isDirty()).toBe(true)
+    expect(hasUnsaved()).toBe(true)
+    fields.get('video-angle').value = '正面'
+    fields.get('video-role').value = 'follow'
+    expect(isDirty()).toBe(true)
+    expect(hasUnsaved()).toBe(true)
   })
 })

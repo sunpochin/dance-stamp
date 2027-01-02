@@ -34,8 +34,8 @@ export function formatAngleDisplayLabel(video) {
 /** @param {import('./types').Video} a @param {import('./types').Video} b */
 function compareAngleVideos(a, b) {
   const roleOrder = { lead: 0, follow: 1, solo: 2, unspecified: 3 };
-  const ra = roleOrder[a.role || 'unspecified'] ?? 3;
-  const rb = roleOrder[b.role || 'unspecified'] ?? 3;
+  const ra = a.role && Object.hasOwn(roleOrder, a.role) ? roleOrder[a.role] : 3;
+  const rb = b.role && Object.hasOwn(roleOrder, b.role) ? roleOrder[b.role] : 3;
   if (ra !== rb) return ra - rb;
   const angleCmp = (a.angleLabel || '').localeCompare(b.angleLabel || '', 'zh-Hant');
   if (angleCmp !== 0) return angleCmp;

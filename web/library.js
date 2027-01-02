@@ -21,7 +21,8 @@ const foldText = value => (value || '').normalize('NFKC').toLocaleLowerCase();
 export function matchesRoleAndAngle(video, filters = {}) {
   const roleFilter = filters.role || '';
   if (roleFilter && (roleFilter === 'unspecified' ? Boolean(video.role && video.role !== 'unspecified') : video.role !== roleFilter)) return false;
-  if (filters.angleLabel && !foldText(video.angleLabel).includes(foldText(filters.angleLabel))) return false;
+  const angleFilter = (filters.angleLabel || '').trim();
+  if (angleFilter && !foldText(video.angleLabel).includes(foldText(angleFilter))) return false;
   return true;
 }
 const courseDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value).toISOString().slice(0, 10) === value;
@@ -141,6 +142,7 @@ export function searchLibrary(data, filters = {}) {
   const matches = values => tokens.every(token => foldText(values.join(' ')).includes(token));
   const includes = (value, query) => foldText(value).includes(foldText(query));
   const roleFilter = filters.role || '';
+  const angleFilter = (filters.angleLabel || '').trim();
   const videos = new Map(data.videos.map(v => [v.id, v]));
   const moves = new Map(data.moves.map(m => [m.id, m]));
   const markersByVideo = new Map(), markersByMove = new Map();
@@ -150,7 +152,7 @@ export function searchLibrary(data, filters = {}) {
     }
   }
   const videoScope = v => includes(v.teacher, filters.teacher) && matchesRoleAndAngle(v, filters) && (!filters.from || (v.recordedDate && v.recordedDate >= filters.from)) && (!filters.to || (v.recordedDate && v.recordedDate <= filters.to));
-  const courseText = v => [v.title, v.teacher, v.danceStyle, v.recordedDate, v.role, v.role ? videoRoles[v.role] : '', v.angleLabel];
+  const courseText = v => [v.title, v.teacher, v.danceStyle, v.recordedDate, v.role, v.role && Object.hasOwn(videoRoles, v.role) ? videoRoles[v.role] : '', v.angleLabel];
   const markerMatches = (marker, move) => {
     const v = videos.get(marker.videoId);
     return v && videoScope(v) && (includes(v.danceStyle, filters.danceStyle) || includes(move?.danceStyle, filters.danceStyle)) && matches([...courseText(v), marker.title, marker.note, move?.name, move?.danceStyle]);
@@ -158,7 +160,7 @@ export function searchLibrary(data, filters = {}) {
   const moveResults = data.moves.flatMap(move => {
     if (filters.status && move.status !== filters.status) return [];
     const markers = (markersByMove.get(move.id) || []).filter(m => markerMatches(m, move));
-    const standalone = !filters.teacher && !filters.from && !filters.to && !roleFilter && !filters.angleLabel && includes(move.danceStyle, filters.danceStyle) && matches([move.name, move.danceStyle]);
+    const standalone = !filters.teacher && !filters.from && !filters.to && !roleFilter && !angleFilter && includes(move.danceStyle, filters.danceStyle) && matches([move.name, move.danceStyle]);
     return markers.length || standalone ? [{ move, markers }] : [];
   });
   const videoResults = data.videos.filter(v => {
