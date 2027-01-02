@@ -1,7 +1,7 @@
-<!-- 檔案用途：產品與開發工具的技術決策索引。所在層：根文件。主要關聯：AGENTS.md、docs/PRODUCT_PLAN.md、docs/ai/HARNESS.md。 -->
-# 技術設計與決策
+<!-- 檔案用途：產品與開發工具的唯讀歷史決策編年紀錄（2026-10 至 2027-01）。所在層：根歷史參考文件。主要關聯：ARCHITECTURE.md、docs/adr/README.md、AGENTS.md。 -->
+# 技術設計與決策（唯讀歷史決策編年紀錄）
 
-> **架構決策紀錄（ADR）薄索引**：長期有效的狀態機邊界、模組分工與 JS → TS 漸進遷移路線請見 [docs/adr/README.md](docs/adr/README.md)（目前最新：[ADR 0001](docs/adr/0001-state-machine-boundaries-and-ts-roadmap.md)）。
+> **開工必讀與零衝突規約（[ADR 0002](docs/adr/0002-live-architecture-and-technical-chronicle-freeze.md)）**：現行系統分層、不變量與模組邊界已移至精簡活體地圖 **[ARCHITECTURE.md](ARCHITECTURE.md)**（即時模組／測試盤點請執行 `bun run state`）；跨模組重大架構決策集中於 **[docs/adr/README.md](docs/adr/README.md)**。本檔完整保留全部既有歷史條目與錨點作為**唯讀歷史決策編年紀錄**——預設不整份載入 AI 上下文（僅於追查歷史議題時按關鍵字檢索），後續 PR 亦**不再往本檔頂部追加流水帳**。
 
 **純本機「匿名卡點／診斷回饋小卡」一鍵複製按鈕（[#353](https://github.com/sunpochin/dance-stamp/issues/353)，2027-01-02）**：白話說，練舞時如果覺得哪個地方卡住了，不用自己慢慢截圖或打一堆字，也不用怕把私人練舞影片、檔名或練習筆記不小心傳出去！按一下畫面頂端的「複製診斷回饋」，小工具會只看「今天用手機還是電腦尺寸、瀏覽器有沒有支援哪些功能、開了幾倍速和哪些模式、最後一個安全錯誤代碼」，在你的裝置裡寫成一張乾乾淨淨的小抄，讓你先親眼看過、選填一句話，再一鍵複製（如果瀏覽器不讓自動複製，也會幫你全選好方便手動複製）。影片、筆記和資料從頭到尾都留在你的裝置裡，完全不會自動上網送出。
 

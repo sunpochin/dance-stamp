@@ -69,7 +69,7 @@ function markdownFiles(dir: string): string[] {
     return entry.isDirectory() ? markdownFiles(path) : entry.name.endsWith('.md') ? [path] : []
   })
 }
-for (const path of [resolve(root, 'AGENTS.md'), resolve(root, 'README.md'), resolve(root, 'TECHNICAL.md'), ...markdownFiles(resolve(root, 'docs')), ...markdownFiles(resolve(root, 'skills'))]) {
+for (const path of [resolve(root, 'AGENTS.md'), ...(existsSync(resolve(root, 'ARCHITECTURE.md')) ? [resolve(root, 'ARCHITECTURE.md')] : []), resolve(root, 'README.md'), resolve(root, 'TECHNICAL.md'), ...markdownFiles(resolve(root, 'docs')), ...markdownFiles(resolve(root, 'skills'))]) {
   const content = readFileSync(path, 'utf8')
   for (const match of content.matchAll(/\[[^\]]*\]\(([^\s)]+)\)/g)) {
     const link = match[1].split('#')[0]
