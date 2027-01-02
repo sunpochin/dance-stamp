@@ -9,15 +9,102 @@ const DEFAULT_MODE_KEYS = /** @type {const} */ (['compare', 'loop', 'mirror', 'r
 const SENSITIVE_KEY_PATTERN = /(?:file|path|url|uri|name|title|note|email|token|secret|password|key)/i;
 const ERROR_NAME_PATTERN = /^(?:[A-Za-z][A-Za-z0-9_]{0,46}(?:Error|Exception)|Error)$/;
 // 檔名本體允許成對的短 ASCII 括號／方括號（如 (1)、(copy)、[1]），並排除全形句子括號與 [redacted] 佔位符避免誤吃外層說明。
-const FILENAME_BOUNDARY_CLASS = '\\s/\\\\"\'<>()[\\]{},，。；;「」『』（）【】《》、：:！？!?';
-const FILENAME_BODY_CHAR = `[^${FILENAME_BOUNDARY_CLASS}]`;
-const FILENAME_PAREN_GROUP = '\\([^()[\\]\\r\\n/\\\\"\'<>,，。；;「」『』（）【】《》、：:！？!?]{1,24}\\)';
-const FILENAME_BRACKET_GROUP = '\\[(?!redacted\\])[^()[\\]\\r\\n/\\\\"\'<>,，。；;「」『』（）【】《》、：:！？!?]{1,24}\\]';
-const FILENAME_BODY_TOKEN = `(?:${FILENAME_BODY_CHAR}|${FILENAME_PAREN_GROUP}|${FILENAME_BRACKET_GROUP})+`;
+const MAX_FILENAME_SPACE_GROUPS = 8;
+const MAX_FILENAME_GROUP_INNER_LENGTH = 24;
+const FILENAME_BOUNDARY_CHAR_REGEX = /[\s/\\"'<>()[\]{},，。；;「」『』（）【】《》、：:！？!?]/;
+const FILENAME_GROUP_FORBIDDEN_CHAR_REGEX = /[()[\]\r\n/\\"'<>,，。；;「」『』（）【】《》、：:！？!?]/;
 const FILENAME_EXT_PATTERN = '(?:mp4|mov|m4v|webm|mkv|avi|3gp|wmv|flv|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|webp|txt|csv|md|pdf|docx?|xlsx?|pptx?|zip|log|srt|vtt|html|js|ts)';
-const FILENAME_URI_SPACED_REGEX = new RegExp(`\\b(?:file|sftp|smb):\\/\\/[^\\n"'<>，。；;「」『』（）【】《》、：:！？!?]{0,512}?\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
-// 以 lookbehind 鎖定 token 邊界起點，避免超長無空白字串從每個字元重試造成二次方回溯。
-const FILENAME_REGEX = new RegExp(`(?<=^|[${FILENAME_BOUNDARY_CLASS}])(?:${FILENAME_BODY_TOKEN}[ \\t]+){0,8}${FILENAME_BODY_TOKEN}\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
+const FILENAME_EXT_REGEX = new RegExp(`\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
+// 允許 URI 本體包含 ASCII ':' 與 ';'（如磁碟機代號、連接埠、帳號與 SMB domain），仍排除全形句意邊界；
+// 副檔名後再單次吃掉緊接的 URI 尾段（#fragment、/path、?query），避免殘留參數或孤立 '?'，且不跨越空白。
+const FILENAME_URI_SPACED_REGEX = new RegExp(`\\b(?:file|sftp|smb):\\/\\/[^\\n"'<>，。；「」『』（）【】《》、：！？!?]{0,512}?\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])(?:[?#/][^\\s"'<>，。；「」『』（）【】《》、：！？]*)?`, 'gi');
+
+/**
+ * 從 ')' 或 ']' 往左有界探測成對短 ASCII 括號／方括號起點（1..24 字元且不含禁用邊界），
+ * 並排除 [redacted] 佔位符避免吞噬前一步已遮罩的結果。
+ * @param {string} text
+ * @param {number} closeIndex
+ * @param {number} floor
+ * @returns {number}
+ */
+function findBalancedGroupStart(text, closeIndex, floor) {
+  const closeChar = text[closeIndex];
+  const openChar = closeChar === ')' ? '(' : closeChar === ']' ? '[' : '';
+  if (!openChar) return -1;
+
+  const minOpenIndex = Math.max(floor, closeIndex - MAX_FILENAME_GROUP_INNER_LENGTH - 1);
+  for (let i = closeIndex - 1; i >= minOpenIndex; i--) {
+    const ch = text[i];
+    if (ch === openChar) {
+      const innerLength = closeIndex - i - 1;
+      if (innerLength < 1 || innerLength > MAX_FILENAME_GROUP_INNER_LENGTH) return -1;
+      if (openChar === '[' && text.slice(i + 1, closeIndex).toLowerCase() === 'redacted') {
+        return -1;
+      }
+      return i;
+    }
+    if (FILENAME_GROUP_FORBIDDEN_CHAR_REGEX.test(ch)) return -1;
+  }
+  return -1;
+}
+
+/**
+ * 以單趟正向找副檔名搭配有界反向掃描（絕不跨過 lastEnd）遮罩檔名，
+ * 徹底消除重複 (...) / [...] 鏈的正則二次方回溯，同時保留外層正常括號。
+ * @param {string} text
+ * @returns {string}
+ */
+function redactFilenames(text) {
+  let out = '';
+  let lastEnd = 0;
+
+  // matchAll 每次都會複製正則狀態，避免共用的 lastIndex 在巢狀或提早返回時殘留。
+  for (const match of text.matchAll(FILENAME_EXT_REGEX)) {
+    const extStart = match.index;
+    const extEnd = extStart + match[0].length;
+    let cursor = extStart;
+    let nameStart = extStart;
+    let spaceGroups = 0;
+
+    // 只有空白左側緊接著合法 token 時才更新 nameStart，避免誤吃前導空白或 [redacted] 佔位符。
+    while (cursor > lastEnd) {
+      let tokenCursor = cursor;
+      while (tokenCursor > lastEnd) {
+        const ch = text[tokenCursor - 1];
+        if (ch === ')' || ch === ']') {
+          const groupStart = findBalancedGroupStart(text, tokenCursor - 1, lastEnd);
+          if (groupStart === -1) break;
+          tokenCursor = groupStart;
+        } else if (FILENAME_BOUNDARY_CHAR_REGEX.test(ch)) {
+          break;
+        } else {
+          tokenCursor -= 1;
+        }
+      }
+
+      if (tokenCursor === cursor) break;
+      nameStart = tokenCursor;
+      cursor = tokenCursor;
+
+      if (spaceGroups >= MAX_FILENAME_SPACE_GROUPS || cursor <= lastEnd) break;
+      let spaceCursor = cursor;
+      while (spaceCursor > lastEnd && (text[spaceCursor - 1] === ' ' || text[spaceCursor - 1] === '\t')) {
+        spaceCursor -= 1;
+      }
+      if (spaceCursor === cursor) break;
+      cursor = spaceCursor;
+      spaceGroups += 1;
+    }
+
+    if (nameStart < extStart) {
+      out += text.slice(lastEnd, nameStart) + '[redacted]';
+      lastEnd = extEnd;
+    }
+  }
+
+  if (lastEnd === 0) return text;
+  return out + text.slice(lastEnd);
+}
 
 /**
  * 將 ASCII 控制字元替換為空白（保留或依參數移除換行），避免在 regex 中直接寫入控制碼觸發 lint 警告。
@@ -59,6 +146,43 @@ function truncateSafely(text, maxLength) {
 }
 
 /**
+ * 單趟 O(N) 遮罩雙層以上相對路徑（如 dir/sub/file 或 a\b\c），
+ * 避免原正則在重複 '[' / '{' / ':' 鏈上對每個起點反覆掃描到字串尾端。
+ * @param {string} text
+ * @returns {string}
+ */
+function redactRelativePaths(text) {
+  if (!text.includes('/') && !text.includes('\\')) return text;
+  return text.replace(/[^\s,;'"()<>]+/g, (chunk) => {
+    if (chunk.length < 5) return chunk;
+    const isSlash = (i) => chunk[i] === '/' || chunk[i] === '\\';
+    const isBoundary = (i) => i === 0 || chunk[i - 1] === '=' || chunk[i - 1] === ':' || chunk[i - 1] === '[' || chunk[i - 1] === '{';
+
+    let i = 0;
+    while (i < chunk.length) {
+      if (isSlash(i) || !isBoundary(i)) {
+        i += 1;
+        continue;
+      }
+      let pos = i;
+      let pairs = 0;
+      while (pos < chunk.length && !isSlash(pos)) {
+        let segEnd = pos;
+        while (segEnd < chunk.length && !isSlash(segEnd)) segEnd += 1;
+        if (segEnd === chunk.length) return chunk;
+        pairs += 1;
+        pos = segEnd + 1;
+        if (pairs >= 2 && pos < chunk.length) {
+          return chunk.slice(0, i) + '[redacted]';
+        }
+      }
+      i = Math.max(i + 1, pos);
+    }
+    return chunk;
+  });
+}
+
+/**
  * 從字串中剝除網址、行動端 URI、路徑、Unicode 與含空白檔名、email、憑證樣式、IP 與電話，防止誤貼私密資訊外洩。
  * @param {string} text
  * @returns {{ text: string, changed: boolean }}
@@ -69,7 +193,8 @@ function sanitizeSensitiveText(text) {
     .replace(FILENAME_URI_SPACED_REGEX, ' [redacted] ')
     // 再移除各類協定網址與行動端媒體 URI，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
     .replace(/\b(?:https?|blob|file|data|ftp|sftp|smb|wss?|mailto|content|ph|assets-library|javascript|vbscript):[^\s]*/gi, ' [redacted] ')
-    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, ' [redacted] ')
+    // 以 lookbehind 鎖定區塊起點，與原本語意等價且避免超長無 @ 字串二次方回溯。
+    .replace(/(?<=^|[\s@])[^\s@]+@[^\s@]+\.[^\s@]+/g, ' [redacted] ')
     // 移除 Bearer（含結尾 = 填充）、GitHub 各類 token、雲端／AI 含連字號金鑰與無前導問號之機密鍵值（含複合名稱與等號前後空白）。
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*(?=$|\s|[),.;'"])/gi, ' [redacted] ')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9_]+|sk_test_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|glpat-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9_-]{16,})\b/gi, ' [redacted] ')
@@ -85,16 +210,16 @@ function sanitizeSensitiveText(text) {
     // 清除知名系統根目錄（含中段空白資料夾如 /Volumes/My Drive/private-song）。
     .replace(/(^|[\s"'(=:[{])(\/(?:Users|home|var|tmp|private|Volumes|sdcard|storage|mnt|etc|opt|srv|root|Desktop|Documents|Downloads|Movies|Pictures|Music)(?:\/[^/\n,;'"()<>]+)*\/[^\s,;'"()<>]+|\/(?:Users|home|var|tmp|private|Volumes|sdcard|storage|mnt|etc|opt|srv|root|Desktop|Documents|Downloads|Movies|Pictures|Music)\/[^\s,;'"()<>]*)/gi, '$1[redacted]')
     // 清除其他雙層以上之 POSIX／Windows 相對與絕對路徑，保留單純 "Chrome / Safari" 空格分隔文字。
-    .replace(/(^|[\s"'(=:[{])(\/[^\s/\\,;'"()<>]+\/[^\s,;'"()<>]*)/g, '$1[redacted]')
-    .replace(/(^|[\s"'(=:[{])((?:[^\s/\\,;'"()<>]+[\\/]){2,}[^\s,;'"()<>]+)/g, '$1[redacted]')
-    // 最後針對非空格的 "=/" 或 ":/" 前綴路徑兜底抹除，再清理含 Unicode 與空白之完整檔名。
-    .replace(/(^|[^\s])([:=])(\/[^\s,;'"()<>]+)/g, (_match, prev, sep) => `${prev}${sep}[redacted]`)
-    .replace(FILENAME_REGEX, '[redacted]')
+    .replace(/(^|[\s"'(=:[{])(\/[^\s/\\,;'"()<>]+\/[^\s,;'"()<>]*)/g, '$1[redacted]');
+  const withRedactedRelPaths = redactRelativePaths(current)
+    // 最後針對非空格的 "=/" 或 ":/" 前綴路徑兜底抹除，再以單趟掃描清理含 Unicode 與空白之完整檔名。
+    .replace(/(^|[^\s])([:=])(\/[^\s,;'"()<>]+)/g, (_match, prev, sep) => `${prev}${sep}[redacted]`);
+  const withRedactedFilenames = redactFilenames(withRedactedRelPaths)
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' [redacted] ')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, ' [redacted] ')
     .replace(/\b09\d{2}[-\s]?\d{3}[-\s]?\d{3}\b/g, ' [redacted] ');
 
-  return { text: current, changed: current !== text };
+  return { text: withRedactedFilenames, changed: withRedactedFilenames !== text };
 }
 
 /**

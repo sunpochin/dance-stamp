@@ -366,8 +366,51 @@ describe('buildFeedbackCardMarkdown 結構與純文字隔離', () => {
 
     // 確認外層句意括號不會被吃掉，且無副檔名之正常繁中描述完整保留。
     expect(sanitizeUserDescription('外層括號 (dance (1).mp4) 與 [take[1].mp4]')).toBe('外層括號 ([redacted]) 與 [[redacted]]')
+    expect(sanitizeUserDescription('[redacted].mp4')).toBe('[redacted].mp4')
+    expect(sanitizeUserDescription('選了 [redacted] dance (1).mp4')).toBe('選了 [redacted] [redacted]')
     const normalNote = '在（選片時）與 [步驟] 切換慢動作，Chrome / Safari 0.75× 正常'
     expect(sanitizeUserDescription(normalNote)).toBe(normalNote)
+  })
+
+  test('遮罩含冒號／分號之含空白 URI 與無空白 URI 尾段，且保留後續中文說明', () => {
+    const exactCases = [
+      { input: 'file:///C:/Users/' + 'alice/My Folder/clip (1).mp4', expected: '[redacted]' },
+      { input: 'sftp://host:2222/My Folder/clip (1).mp4', expected: '[redacted]' },
+      { input: 'sftp://user:pass@host/My Folder/clip (1).mp4', expected: '[redacted]' },
+      { input: 'smb://domain;user:pass@server/My Share/take[2].mov', expected: '[redacted]' },
+      { input: 'file:///Users/' + 'alice/My Folder/clip:v2.mp4', expected: '[redacted]' },
+      { input: 'file:///Users/' + 'alice/clip.mp4#secret-fragment', expected: '[redacted]' },
+      { input: 'file:///Users/' + 'alice/clip.mp4/trailing-secret', expected: '[redacted]' },
+      { input: 'file:///Users/' + 'alice/clip.mp4?token=abc&x=1', expected: '[redacted]' },
+      { input: 'file:///Users/' + 'alice/clip.mp4 卡住', expected: '[redacted] 卡住' },
+      { input: 'file:///Users/' + 'alice/clip.mp4?token=abc&x=1 卡住', expected: '[redacted] 卡住' },
+      { input: 'file:///Users/' + 'alice/clip.mp4#secret-fragment，失敗', expected: '[redacted] ，失敗' },
+    ]
+    for (const item of exactCases) {
+      expect(sanitizeUserDescription(item.input)).toBe(item.expected)
+    }
+
+    // 確認 email 邊界優化後仍完整遮罩括號與連續 '@' 樣本。
+    expect(sanitizeUserDescription('(dancer@' + 'private.example.org)')).not.toContain('private.example.org')
+    expect(sanitizeUserDescription('a@b@' + 'example.org')).not.toContain('b@example.org')
+  })
+
+  test('面對重複括號／方括號鏈與超長純文字維持線性耗時', () => {
+    const cases = [
+      { input: '(a)'.repeat(8000), check: (out: string) => expect(out.startsWith('(a)(a)')).toBe(true) },
+      { input: '[a]'.repeat(8000), check: (out: string) => expect(out.startsWith('[a][a]')).toBe(true) },
+      { input: '(a)'.repeat(5000) + '.mp4', check: (out: string) => expect(out).toBe('[redacted]') },
+      { input: '[a]'.repeat(5000) + '.mp4', check: (out: string) => expect(out).toBe('[redacted]') },
+      { input: 'a'.repeat(20000), check: (out: string) => expect(out.length).toBe(MAX_USER_DESCRIPTION_LENGTH) },
+    ]
+    for (const item of cases) {
+      const start = performance.now()
+      const output = sanitizeUserDescription(item.input)
+      const elapsedMs = performance.now() - start
+      item.check(output)
+      // 保留 CI runner 排程餘裕，實測均應在個位數毫秒內完成。
+      expect(elapsedMs).toBeLessThan(100)
+    }
   })
 
   test('產生過程絕不發出任何網路請求', () => {
