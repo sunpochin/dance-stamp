@@ -3,6 +3,7 @@ import { SON_CLAVE_SLOTS, claveHitsForPattern, salsaBeatMeta, scheduleClaveHit }
 import { estimateTempo, tapTempo } from './tempo.js';
 import { normalizeBpm, planMetronomeWindow, drainDueVisualBeats, updateTapSamples, createMetronomeLifecycle } from './metronome-engine.js';
 import { resolveMetronomeShortcut } from './metronome-shortcuts.js';
+import { mountDevFeedback } from './dev-feedback.js';
 /** @template {HTMLElement} T @param {string} id @returns {T} */
 const element = id => /** @type {T} */ (document.getElementById(id));
 const bpmInput = /** @type {HTMLInputElement} */ (element('bpm'));
@@ -243,6 +244,7 @@ meter.addEventListener('change', () => {
   refreshRhythmUi();
 });
 document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]')) return;
   const action = resolveMetronomeShortcut(event);
   if (!action) return;
   event.preventDefault();
@@ -333,3 +335,37 @@ element('cancel-analysis').addEventListener('click', () => cancelAnalysis());
 function leave() { stop('已暫停；回到頁面後可重新開始。'); cancelAnalysis(); source.pause(); void audio?.suspend(); }
 document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
 window.addEventListener('pagehide', event => { leave(); if (event.persisted) return; if (sourceUrl) URL.revokeObjectURL(sourceUrl); capture?.disconnect(); mediaSource?.disconnect(); void audio?.close(); });
+mountDevFeedback({
+  getState: () => {
+    // origin/main 已將播放與分析旗標集中至 createMetronomeLifecycle，改讀不可變快照避免參照過期區域變數。
+    const snap = lifecycle.snapshot();
+    return {
+      screen: 'metronome',
+      uiMode: 'standalone-metronome',
+      stage: snap.analyzing ? 'analyzing' : snap.playing ? 'playing' : 'idle',
+      audioPath: 'web-audio-synth',
+      busy: snap.analyzing || snap.analysisStarting || snap.starting,
+      storageUnconfirmed: false,
+      playback: {
+        referenceLoaded: !!sourceUrl,
+        selfLoaded: false,
+        outputReady: false,
+        referencePaused: source.paused,
+        selfPaused: true,
+        looping: false,
+        referenceTimeSec: sourceUrl ? source.currentTime : null,
+        referenceDurationSec: sourceUrl && Number.isFinite(source.duration) ? source.duration : null,
+        rate: sourceUrl ? source.playbackRate : 1,
+      },
+      beatGrid: {
+        configured: true,
+        bpm,
+        metronomeRunning: snap.playing,
+        meter: Number(meter.value),
+        accentMode,
+        clavePattern,
+        claveOnly: claveOnlyInput.checked,
+      },
+    };
+  },
+});

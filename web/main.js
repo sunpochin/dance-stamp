@@ -28,6 +28,7 @@ import { nextSlowPracticeRate } from './gesture-remote.js';
 import { createGestureRemoteController, stopMediaStream } from './gesture-remote-ui.js';
 import { createOperationMachine, transitionOperation, classifyOperationFailure, shouldRestoreOperationFocus, parsePracticeRange } from './operation-lifecycle.js';
 import { createPracticeDashboardUI } from './practice-dashboard-ui.js';
+import { mountDevFeedback } from './dev-feedback.js';
 import { buildFeedbackCardMarkdown, copyFeedbackText, detectFeedbackCapabilities, selectFeedbackPreview } from './feedback-card.js';
 
 /** @template {keyof import('./types').Elements} K @param {K} id @returns {import('./types').Elements[K]} */
@@ -269,6 +270,7 @@ function showStorageRecovery() {
   $('storage-status').textContent = storageUnconfirmedMessage; status(storageUnconfirmedMessage);
   // modal 會讓外面的救援控制無法操作；只關視窗，不清預覽 File、表單或現有下載 URL。
   for (const id of /** @type {const} */ (['import-dialog', 'media-dialog', 'delete-dialog', 'share-dialog'])) if ($(id).open) $(id).close();
+  if (typeof devFeedback !== 'undefined') devFeedback?.close();
   releaseCamera(); stopPractice();
   if (first) focusControl($('storage-backup'));
 }
@@ -4160,6 +4162,65 @@ const dashboard = createPracticeDashboardUI({
       if (storageUnconfirmed()) { showStorageRecovery(); updateControls(); }
       throw error;
     }
+  },
+});
+const devFeedback = mountDevFeedback({
+  getState: () => {
+    const grid = state && currentVideo()?.beatGrid;
+    const monitorState = audioMonitor.getState();
+    // footwork 與 upper-frame 預設皆為 2× 且 pan 為 0，必須一併比對 preset 避免手勢框架被誤報成腳步特寫。
+    const activeLoupe = loupePresetButtons.find(([preset]) => {
+      const candidate = presetLoupe(preset);
+      return (
+        loupeState.preset === candidate.preset &&
+        loupeState.zoom === candidate.zoom &&
+        loupeState.panX === candidate.panX &&
+        loupeState.panY === candidate.panY
+      );
+    })?.[0] ?? 'custom';
+    return {
+      screen: 'workspace',
+      uiMode: comparisonOnly ? 'comparison-only' : 'full',
+      stage: diagnostics.stage,
+      audioPath: diagnostics.audioPath,
+      busy: !!active,
+      storageUnconfirmed: storageUnconfirmed(),
+      playback: {
+        referenceLoaded: referenceDurationMs > 0,
+        selfLoaded: selfDurationMs > 0,
+        outputReady: !!outputBlob,
+        referencePaused: reference.paused,
+        selfPaused: self.paused,
+        looping,
+        comparisonMode: comparisonPlayback === 'overlay-play' ? 'overlay' : comparisonPlayback === 'play' ? 'side-by-side' : 'idle',
+        exportLayout: $('export-layout').value === 'overlay' ? 'overlay' : 'side-by-side',
+        referenceTimeSec: referenceDurationMs > 0 ? reference.currentTime : null,
+        selfTimeSec: selfDurationMs > 0 ? self.currentTime : null,
+        referenceDurationSec: referenceDurationMs > 0 ? referenceDurationMs / 1000 : null,
+        selfDurationSec: selfDurationMs > 0 ? selfDurationMs / 1000 : null,
+        segmentStartSec: Number($('start').value),
+        segmentEndSec: Number($('end').value),
+        offsetSec: Number($('offset').value),
+        rate: Number($('rate').value),
+        referenceMirror: $('reference-mirror').checked,
+        selfMirror: $('self-mirror').checked,
+        monitorMode: monitorState.mode,
+        loupePreset: activeLoupe,
+        loupeZoom: loupeState.zoom,
+        recallMode: recallState.mode,
+        followEnabled: {
+          reference: !!following.track('reference'),
+          self: !!following.track('self'),
+        },
+      },
+      beatGrid: {
+        configured: !!grid,
+        bpm: grid?.bpm ?? null,
+        firstBeatMs: grid?.firstBeatMs ?? null,
+        countInBeats: grid?.countInBeats ?? null,
+        beatGuideEnabled: $('beat-guide').checked,
+      },
+    };
   },
 });
 

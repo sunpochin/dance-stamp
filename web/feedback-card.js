@@ -13,7 +13,16 @@ const MAX_FILENAME_SPACE_GROUPS = 8;
 const MAX_FILENAME_GROUP_INNER_LENGTH = 24;
 const FILENAME_BOUNDARY_CHAR_REGEX = /[\s/\\"'<>()[\]{},，。；;「」『』（）【】《》、：:！？!?]/;
 const FILENAME_GROUP_FORBIDDEN_CHAR_REGEX = /[()[\]\r\n/\\"'<>,，。；;「」『』（）【】《》、：:！？!?]/;
-const FILENAME_EXT_PATTERN = '(?:mp4|mov|m4v|webm|mkv|avi|3gp|wmv|flv|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|webp|txt|csv|md|pdf|docx?|xlsx?|pptx?|zip|log|srt|vtt|html|js|ts)';
+const FILENAME_EXT_PATTERN = '(?:mp4|mov|m4v|webm|mkv|avi|3gp|wmv|flv|mp3|wav|aac|m4a|flac|ogg|opus|heic|heif|json|png|jpe?g|gif|webp|txt|csv|md|pdf|docx?|xlsx?|pptx?|zip|log|srt|vtt|html|js|ts)';
+const SECRET_KEY_NAMES = 'token|secret|password|passwd|pwd|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|client[-_]?secret|session[-_]?token|authorization|auth';
+// 使用 String.raw 寫出跳脫引號值主體，涵蓋雙層 JSON.stringify 跳脫（4 反斜線、3 反斜線加引號、2 反斜線加他字、1 反斜線加他字與一般字元）；各分支前綴兩兩互斥以維持 O(N) 線性耗時。
+const ESCAPED_DOUBLE_QUOTED_VALUE = String.raw`\\"(?:\\\\\\\\|\\\\\\"|\\\\[^"\\\n]|\\[^"\\\n]|[^"\\\n])*\\"`;
+const ESCAPED_SINGLE_QUOTED_VALUE = String.raw`\\'(?:\\\\\\\\|\\\\\\'|\\\\[^'\\\n]|\\[^'\\\n]|[^'\\\n])*\\'`;
+// 支援 JSON 雙引號／單引號／跳脫引號（\" 與 \'）鍵名與值，以及前一步已生成的 [redacted] 佔位符；各分支首字元／前綴互斥、無巢狀量詞，維持 O(N) 線性耗時並避免殘留孤立 ']'。
+const KEY_VALUE_SECRET_REGEX = new RegExp(
+  `(?:"(?:${SECRET_KEY_NAMES})"|'(?:${SECRET_KEY_NAMES})'|\\\\"(?:${SECRET_KEY_NAMES})\\\\"|\\\\'(?:${SECRET_KEY_NAMES})\\\\'|\\b(?:${SECRET_KEY_NAMES})\\b)(?:\\s*=\\s*|\\s*[:：]\\s*)(?:\\[redacted\\]|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|${ESCAPED_DOUBLE_QUOTED_VALUE}|${ESCAPED_SINGLE_QUOTED_VALUE}|[^\\s&;,，。；}\\]]+)`,
+  'gi',
+);
 const FILENAME_EXT_REGEX = new RegExp(`\\.${FILENAME_EXT_PATTERN}(?=$|[^A-Za-z0-9_])`, 'gi');
 // 允許 URI 本體包含 ASCII ':' 與 ';'（如磁碟機代號、連接埠、帳號與 SMB domain），仍排除全形句意邊界；
 // 副檔名後再單次吃掉緊接的 URI 尾段（#fragment、/path、?query），避免殘留參數或孤立 '?'，且不跨越空白。
@@ -187,18 +196,18 @@ function redactRelativePaths(text) {
  * @param {string} text
  * @returns {{ text: string, changed: boolean }}
  */
-function sanitizeSensitiveText(text) {
+export function sanitizeSensitiveText(text) {
   const current = text
     // 先移除含空白的本機／遠端檔案 URI（至副檔名止），避免後續僅截到第一個空白而殘留 Folder/clip (1).mp4。
     .replace(FILENAME_URI_SPACED_REGEX, ' [redacted] ')
     // 再移除各類協定網址與行動端媒體 URI，避免後面的冒號或斜線比對把 scheme 當成一般前綴。
-    .replace(/\b(?:https?|blob|file|data|ftp|sftp|smb|wss?|mailto|content|ph|assets-library|javascript|vbscript):[^\s]*/gi, ' [redacted] ')
+    .replace(/\b(?:https?|blob|file|filesystem|data|ftp|sftp|smb|wss?|mailto|content|ph|assets-library|javascript|vbscript):[^\s]*/gi, ' [redacted] ')
     // 以 lookbehind 鎖定區塊起點，與原本語意等價且避免超長無 @ 字串二次方回溯。
     .replace(/(?<=^|[\s@])[^\s@]+@[^\s@]+\.[^\s@]+/g, ' [redacted] ')
-    // 移除 Bearer（含結尾 = 填充）、GitHub 各類 token、雲端／AI 含連字號金鑰與無前導問號之機密鍵值（含複合名稱與等號前後空白）。
+    // 移除 Bearer（含結尾 = 填充）、GitHub 各類 token、雲端／AI 含連字號金鑰與機密鍵值（含 JSON 帶引號鍵名與等號前後空白）。
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*(?=$|\s|[),.;'"])/gi, ' [redacted] ')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9_]+|sk_test_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|glpat-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9_-]{16,})\b/gi, ' [redacted] ')
-    .replace(/\b(?:token|secret|password|passwd|pwd|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|client[-_]?secret|session[-_]?token|authorization|auth)(?:\s*=\s*|\s*[:：]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s&;，。；]+)/gi, ' [redacted] ')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|ya29\.[A-Za-z0-9._-]+|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9_]+|sk_test_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|glpat-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[A-Za-z0-9_-]{16,})\b/gi, ' [redacted] ')
+    .replace(KEY_VALUE_SECRET_REGEX, ' [redacted] ')
     .replace(/[?&][A-Za-z0-9_.-]+=[^\s&]*/g, ' [redacted] ')
     // 清除引號內以路徑根符號開頭之含空白路徑，保留引號外無路徑語意的一般字串。
     .replace(/(["'])(?:[A-Za-z]:\\|\\\\|\/\/|~\/|\/)[^"'\n]+\1/g, '$1[redacted]$1')

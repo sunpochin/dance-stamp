@@ -27,6 +27,7 @@ test('焦點在 input、select、textarea、contentEditable、連結或媒體元
     { tagName: 'DIV', contentEditable: 'true' },
     { tagName: 'DIV', contentEditable: '' },
     { tagName: 'SPAN', closest: (selector: string) => selector.includes('contenteditable') ? { tagName: 'DIV' } : null },
+    { tagName: 'BUTTON', closest: (selector: string) => selector.includes('dialog') ? { tagName: 'DIALOG' } : null },
   ];
   for (const target of blockedTargets) {
     for (const event of [
