@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'bun:test'
 import { newLibrary, validateBackup, parseBackup, migrateLibrary, planBackupImport, planDeletion, createShare } from '../../web/library.js'
 import { DEMO_IDS, hasDemoRecords, hasUserData, stripDemoRecords } from '../../web/demo-synth.js'
-import { preparationSteps, nextPreparation } from '../../web/preparation.js'
+import { preparationSteps, nextPreparation, validatePreparation } from '../../web/preparation.js'
 import { createPreparationUI } from '../../web/preparation-ui.js'
 import { selectedPractice } from '../../web/cloud-snapshot.js'
 function sample() {
@@ -27,8 +27,17 @@ test('兩份選段獨立，8 拍不由秒數推算；非法、超界、孤兒與
   expect(validateBackup(data).preparations).toEqual(data.preparations)
   for (const change of [
     p => { p.targetStartMs = -1 }, p => { p.targetEndMs = 21000 }, p => { p.starterStartMs = 1000 }, p => { p.starterEndMs = 19000 }, p => { p.starterEndMs = p.starterStartMs },
-    p => { p.starterEndMs = 6.2 }, p => { p.videoId = crypto.randomUUID() }, p => { p.phase = 'preparing'; p.context = 'home'; p.step = 3 }, p => { p.rate = NaN }, p => { p.context = 'unknown' }, p => { p.step = 9 }, p => { p.place = 'a'.repeat(201) }, p => { p.revision = 0 },
-  ]) { const bad = structuredClone(data); change(bad.preparations[0]); expect(() => validateBackup(bad)).toThrow() }
+    p => { p.starterEndMs = 6.2 }, p => { p.videoId = crypto.randomUUID() }, p => { p.phase = 'preparing'; p.context = 'home'; p.step = 3 }, p => { p.rate = NaN }, p => { p.context = 'unknown' }, p => { p.context = ['home'] }, p => { p.step = 9 }, p => { p.place = 'a'.repeat(201) }, p => { p.revision = 0 },
+  ]) { const bad = structuredClone(data); change(bad.preparations[0]); expect(() => validateBackup(bad)).toThrow(); expect(() => parseBackup(JSON.stringify(bad))).toThrow() }
+  // 陣列鍵名會被 Object.hasOwn 隱式轉成字串，context／rating 皆須明確擋下。
+  const badContext = { ...data.preparations[0], context: ['home'] }
+  expect(() => validatePreparation(badContext, 20000)).toThrow()
+  const badRatingData = sample()
+  const badRatingPrep = { ...badRatingData.preparations[0], context: 'home', step: 3, phase: 'completed', danced: true, rating: ['better'], note: '', mastery: false, completedAt: '2026-11-05T01:00:00Z' }
+  const badRating = { ...badRatingData, preparations: [badRatingPrep] }
+  expect(() => validatePreparation(badRatingPrep, 20000)).toThrow()
+  expect(() => validateBackup(badRating)).toThrow()
+  expect(() => parseBackup(JSON.stringify(badRating))).toThrow()
   expect(data).toEqual(before)
 })
 test('三情境單步可續接；準備與播放不能冒充跟跳，新一次重新準備', () => {
@@ -439,6 +448,8 @@ test('preparation.play 處理取消開片、開片錯誤與 playLoopFromA AbortE
     currentVideoId?: string
     referenceDurationMs?: number
     pendingLinkId?: string | null
+    hasUnsavedWork?: () => boolean
+    hasNonFeedbackUnsavedWork?: () => boolean
     openImpl?: (signal: AbortSignal) => Promise<boolean | undefined>
     playLoopImpl?: (controller: AbortController) => Promise<void>
   }) {
@@ -455,7 +466,8 @@ test('preparation.play 處理取消開片、開片錯誤與 playLoopFromA AbortE
       active: null,
       demoActive: false,
       storageUnconfirmed: () => false,
-      hasUnsavedWork: () => false,
+      hasUnsavedWork: options.hasUnsavedWork ?? (() => false),
+      hasNonFeedbackUnsavedWork: options.hasNonFeedbackUnsavedWork ?? (() => false),
       selfDurationMs: 0,
       camera: null,
       currentVideoId: options.currentVideoId ?? '',
@@ -491,7 +503,7 @@ test('preparation.play 處理取消開片、開片錯誤與 playLoopFromA AbortE
     const playSrc = playMatch![0].replace(/,$/, '')
     const setSettingsSrc = setSettingsMatch![0].replace(/,$/, '')
     const build = new Function('ctx', `
-      let { active, demoActive, storageUnconfirmed, hasUnsavedWork, selfDurationMs, camera, currentVideoId, referenceDurationMs, pendingLinkId, practiceOnce, practiceController, looping, $, status, operation, openVideoNotes, stopPractice, playLoopFromA, applyPracticeSettings, drawPractice } = ctx;
+      let { active, demoActive, storageUnconfirmed, hasUnsavedWork, hasNonFeedbackUnsavedWork, selfDurationMs, camera, currentVideoId, referenceDurationMs, pendingLinkId, practiceOnce, practiceController, looping, $, status, operation, openVideoNotes, stopPractice, playLoopFromA, applyPracticeSettings, drawPractice } = ctx;
       const document = { getElementById: id => $(id) ?? null };
       const obj = {
         ${playSrc},
@@ -540,7 +552,7 @@ test('preparation.play 處理取消開片、開片錯誤與 playLoopFromA AbortE
     playLoopImpl: async () => { throw new DOMException('The operation was aborted.', 'AbortError') },
   })
   await expect(loopAbortCase.harness.play(plan, false)).resolves.toBeUndefined()
-  expect(loopAbortCase.events).toContain('stop')
+  expect(loopAbortCase.events).toEqual(['stop', 'play', 'stop'])
   expect(loopAbortCase.els.status.textContent).toBe('')
 
   // 5. setSettings 在未忙碌狀態套用鏡像時會呼叫 drawPractice 重繪暫停畫面。
@@ -637,12 +649,233 @@ test('preparation-ui 失敗同步訊息、忽略播放 AbortError，且刪除最
     // 編輯回饋讓 dirty() 為 true，刪除唯一準備後應重置表單並解除 dirty 鎖。
     dom.listeners.get('preparation-feedback:input')![0]({ preventDefault: () => {} })
     expect(ui.dirty()).toBe(true)
+    expect(ui.formDirty()).toBe(false)
     const resetsBefore = dom.resets.get('preparation-feedback') || 0
     data.preparations.splice(0, data.preparations.length)
     ui.render()
     expect(ui.dirty()).toBe(false)
+    expect(ui.formDirty()).toBe(false)
     expect(dom.resets.get('preparation-feedback')).toBe(resetsBefore + 1)
   } finally {
     dom.restore()
   }
+})
+
+test('僅回饋草稿未存時可重播同一支已連結示範片，但切片或目標草稿未存仍阻擋', async () => {
+  const mainSource = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const playMatch = mainSource.match(/  play: async \(plan, full\) => \{[^]*?\n  \},/)
+  const hasUnsavedMatch = mainSource.match(/function hasUnsavedWork\(\) \{[^]*?\n\}/)
+  const hasNonFeedbackMatch = mainSource.match(/function hasNonFeedbackUnsavedWork\(\) \{[^]*?\n\}/)
+  expect(playMatch).not.toBeNull()
+  expect(hasUnsavedMatch).not.toBeNull()
+  expect(hasNonFeedbackMatch).not.toBeNull()
+
+  const dom = setupFakePreparationDom(true)
+  try {
+    const data = sample()
+    const plan = data.preparations[0]
+    plan.context = 'home'
+    plan.step = preparationSteps.home.length
+    plan.phase = 'ready'
+    const ui = createPreparationUI({
+      data: () => data,
+      currentVideo: () => plan.videoId,
+      duration: () => 20000,
+      position: () => 0,
+      range: () => ({ a: 0, b: 2 }),
+      setSettings: () => {},
+      settings: () => ({ rate: 1, mirror: false }),
+      save: async () => {},
+      operate: async (task: (signal?: AbortSignal) => Promise<void>) => task(),
+      busy: () => false,
+      status: () => {},
+      focus: () => {},
+      stop: () => {},
+      play: async () => {},
+    })
+    ui.render()
+    dom.getEl('preparation-note').value = '重看前先記一半'
+    dom.listeners.get('preparation-feedback:input')![0]({ preventDefault: () => {} })
+    expect(ui.dirty()).toBe(true)
+    expect(ui.formDirty()).toBe(false)
+
+    const playSrc = playMatch![0].replace(/,$/, '')
+    const runPlay = (overrides: { currentVideoId?: string; referenceDurationMs?: number; pendingLinkId?: string | null }) => {
+      const events: string[] = []
+      const els: Record<string, { hidden: boolean; open: boolean; value: string; textContent: string }> = {
+        status: { hidden: false, open: false, value: '', textContent: '' },
+        'preparation-message': { hidden: false, open: false, value: '', textContent: '' },
+        'video-title': { hidden: false, open: false, value: data.videos[0].title, textContent: '' },
+      }
+      const fallback = { hidden: true, open: false, value: '', textContent: '' }
+      const fn = new Function('ctx', `
+        let { state, currentVideoId, referenceDurationMs, pendingLinkId, active, demoActive, storageUnconfirmed, cloud, preparation, beatDirty, moveDirty, selfDurationMs, camera, practiceOnce, practiceController, looping, $, status, operation, openVideoNotes, stopPractice, playLoopFromA } = ctx;
+        const document = { getElementById: id => $(id) ?? null };
+        ${hasUnsavedMatch![0]}
+        ${hasNonFeedbackMatch![0]}
+        const obj = { ${playSrc} };
+        return (...args) => obj.play(...args);
+      `)
+      const play = fn({
+        state: { data },
+        currentVideoId: overrides.currentVideoId ?? plan.videoId,
+        referenceDurationMs: overrides.referenceDurationMs ?? 20000,
+        pendingLinkId: overrides.pendingLinkId ?? null,
+        active: null,
+        demoActive: false,
+        storageUnconfirmed: () => false,
+        cloud: { busy: () => false },
+        preparation: ui,
+        beatDirty: false,
+        moveDirty: false,
+        selfDurationMs: 0,
+        camera: null,
+        practiceOnce: null,
+        practiceController: null,
+        looping: false,
+        $: (id: string) => els[id] ?? fallback,
+        status: (msg: string) => { els.status.textContent = msg; events.push(`status:${msg}`) },
+        operation: async (task: (signal: AbortSignal) => Promise<void>) => task(new AbortController().signal),
+        openVideoNotes: async () => { events.push('open'); return true },
+        stopPractice: () => { events.push('stop') },
+        playLoopFromA: async () => { events.push('play') },
+      })
+      return { events, execute: () => play(plan, false) }
+    }
+
+    // 1. 同一支已連結示範片且僅回饋未存：放行重播並保留回饋草稿。
+    const sameVideo = runPlay({})
+    await expect(sameVideo.execute()).resolves.toBeUndefined()
+    expect(sameVideo.events).toContain('play')
+    expect(dom.getEl('preparation-note').value).toBe('重看前先記一半')
+    expect(ui.dirty()).toBe(true)
+
+    // 2. 切到其他影片或尚未連結原片且回饋未存：仍必須阻擋。
+    await expect(runPlay({ currentVideoId: crypto.randomUUID() }).execute()).rejects.toThrow('請先保存或取消目前草稿')
+    await expect(runPlay({ pendingLinkId: plan.videoId }).execute()).rejects.toThrow('請先保存或取消目前草稿')
+    await expect(runPlay({ referenceDurationMs: 0 }).execute()).rejects.toThrow('請先保存或取消目前草稿')
+
+    // 3. 目標表單草稿未存：即使同一支影片也必須阻擋。
+    dom.listeners.get('preparation-form:input')![0]({ preventDefault: () => {} })
+    expect(ui.formDirty()).toBe(true)
+    await expect(runPlay({}).execute()).rejects.toThrow('請先保存或取消目前草稿')
+  } finally {
+    dom.restore()
+  }
+})
+
+test('比較畫面按準備練舞：相機中擋下、取消確認保留比較、確認後非破壞性卸載並保留下載與紀錄', () => {
+  const mainSource = readFileSync(new URL('../../web/main.js', import.meta.url), 'utf8')
+  const clickMatch = mainSource.match(/document\.getElementById\('open-preparation'\)\?\.addEventListener\('click', \(\) => \{[^]*?\n\}\);/)
+  expect(clickMatch).not.toBeNull()
+
+  function makeReturnHarness(options: { camera?: object | null; selfDurationMs?: number; pendingTakeId?: string | null; confirmResult?: boolean; initialOpen?: boolean }) {
+    const events: string[] = []
+    const attrs = new Set<string>(options.initialOpen ? ['data-preparation-mode'] : [])
+    const els: Record<string, { hidden: boolean; value: string }> = {
+      'confirm-take': { hidden: false, value: '' },
+      offset: { hidden: false, value: '1.5' },
+    }
+    const revoked: string[] = []
+    const urls = new Map<string, string>([
+      ['self', 'blob:self'],
+      ['take-download', 'blob:take-download'],
+      ['output-download', 'blob:output-download'],
+    ])
+    const savedTakes = ['take-1']
+    const drafts = { note: '未存準備草稿' }
+    let handler: (() => void) | null = null
+    const ctx = {
+      demoActive: false,
+      active: null,
+      camera: options.camera ?? null,
+      selfDurationMs: options.selfDurationMs ?? 0,
+      pendingTakeId: options.pendingTakeId ?? null,
+      takeBlob: options.selfDurationMs ? {} : null,
+      activeTakeId: options.selfDurationMs ? 'take-1' : null,
+      urls,
+      els,
+      events,
+      savedTakes,
+      drafts,
+      self: {
+        pause: () => events.push('self.pause'),
+        removeAttribute: (name: string) => events.push(`self.removeAttribute:${name}`),
+        load: () => events.push('self.load'),
+      },
+      URL: { revokeObjectURL: (url: string) => revoked.push(url) },
+      document: {
+        body: { hasAttribute: (name: string) => attrs.has(name) },
+        getElementById: (id: string) => id === 'open-preparation' ? { addEventListener: (_type: string, fn: () => void) => { handler = fn } } : null,
+      },
+      storageUnconfirmed: () => false,
+      status: (msg: string) => events.push(`status:${msg}`),
+      confirm: (msg: string) => { events.push(`confirm:${msg}`); return options.confirmResult ?? false },
+      $: (id: string) => els[id],
+      resetComparisonScrub: () => events.push('resetComparisonScrub'),
+      clearAutoSyncUndo: (reset: boolean) => events.push(`clearAutoSyncUndo:${reset}`),
+      stopPractice: () => events.push('stopPractice'),
+      setPreparationMode: (open: boolean) => {
+        if (open) attrs.add('data-preparation-mode')
+        else attrs.delete('data-preparation-mode')
+        events.push(`setPreparationMode:${open}`)
+      },
+      updateControls: () => events.push('updateControls'),
+    }
+    const build = new Function('ctx', `
+      let { demoActive, active, camera, selfDurationMs, pendingTakeId, takeBlob, activeTakeId, urls, self, URL, document, storageUnconfirmed, status, confirm, $, resetComparisonScrub, clearAutoSyncUndo, stopPractice, setPreparationMode, updateControls } = ctx;
+      ${clickMatch![0]}
+      return {
+        snapshot: () => ({ selfDurationMs, takeBlob, activeTakeId, pendingTakeId, inMode: document.body.hasAttribute('data-preparation-mode') }),
+      };
+    `)
+    const api = build(ctx)
+    return { handler: () => handler?.(), events, revoked, urls, els, savedTakes, drafts, snapshot: api.snapshot }
+  }
+
+  // 1. 相機開啟中仍直接擋下，不跳確認框也不卸載右側播放器。
+  const cameraCase = makeReturnHarness({ camera: { active: true }, selfDurationMs: 5000 })
+  cameraCase.handler()
+  expect(cameraCase.events.some(e => e.startsWith('confirm:'))).toBe(false)
+  expect(cameraCase.snapshot().selfDurationMs).toBe(5000)
+  expect(cameraCase.snapshot().inMode).toBe(false)
+
+  // 2. 取消確認：保留目前雙片比較畫面與所有狀態。
+  const declined = makeReturnHarness({ selfDurationMs: 5000, confirmResult: false })
+  declined.handler()
+  expect(declined.events).toContain('status:已保留目前雙片比較畫面。')
+  expect(declined.snapshot().selfDurationMs).toBe(5000)
+  expect(declined.snapshot().inMode).toBe(false)
+  expect(declined.revoked).toEqual([])
+
+  // 3. 確認返回：僅卸載 self 播放器與 URL，保留下載救援連結、已存練習段與草稿。
+  const accepted = makeReturnHarness({ selfDurationMs: 5000, confirmResult: true })
+  accepted.handler()
+  expect(accepted.snapshot()).toEqual({ selfDurationMs: 0, takeBlob: null, activeTakeId: null, pendingTakeId: null, inMode: true })
+  expect(accepted.els['confirm-take'].hidden).toBe(true)
+  expect(accepted.els.offset.value).toBe('0')
+  expect(accepted.revoked).toEqual(['blob:self'])
+  expect(accepted.urls.has('self')).toBe(false)
+  expect(accepted.urls.get('take-download')).toBe('blob:take-download')
+  expect(accepted.urls.get('output-download')).toBe('blob:output-download')
+  expect(accepted.savedTakes).toEqual(['take-1'])
+  expect(accepted.drafts.note).toBe('未存準備草稿')
+  expect(accepted.events).toEqual([
+    'confirm:結束目前雙片比較畫面並回到單支示範準備？（已保存的練習段、下載連結與未存準備草稿都會保留）',
+    'self.pause',
+    'self.removeAttribute:src',
+    'self.load',
+    'resetComparisonScrub',
+    'clearAutoSyncUndo:true',
+    'stopPractice',
+    'setPreparationMode:true',
+    'updateControls',
+    'status:已回到單支示範準備；先前保存的練習段與草稿仍保留。',
+  ])
+
+  // 4. 即使 selfDurationMs 為 0，只要仍有 pendingTakeId 也走相同的確認與清理流程。
+  const pendingCase = makeReturnHarness({ selfDurationMs: 0, pendingTakeId: 'take-pending', confirmResult: true })
+  pendingCase.handler()
+  expect(pendingCase.snapshot().pendingTakeId).toBeNull()
+  expect(pendingCase.snapshot().inMode).toBe(true)
 })

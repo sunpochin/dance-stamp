@@ -1,7 +1,8 @@
 /* 檔案用途：用合成影片從正常首頁走準備、本人回報與備份恢復。所在層：本機瀏覽器回歸，不代替實體手機。主要關聯：preparation-ui.js、PRACTICE_SESSIONS.md。 */
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
 import { webHeaders, webPaths } from './web-assets'
 const root = resolve(import.meta.dir, '..'), out = resolve(root, 'output/preparation')
@@ -169,18 +170,39 @@ try {
   await page.getByRole('button', { name: '開啟自拍／恢復', exact: true }).first().click(); await settle()
   assert.equal(await page.evaluate(() => document.body.hasAttribute('data-preparation-mode')), false, '開啟已存練習後應自動退出準備模式')
   assert.equal(await page.locator('#self-picker').isVisible(), true)
-  // 已有雙片比較時，再按「準備練舞」仍應擋下進入。
+  // 已有雙片比較時先驗證取消確認會留在比較畫面，再驗證確認後非破壞性回到單支準備模式。
+  const takesBeforeReturn = (await data()).takes.length
+  page.once('dialog', dialog => dialog.dismiss())
   await click('open-preparation')
-  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-preparation-mode')), false)
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-preparation-mode')), false, '取消確認後應留在雙片比較畫面')
+  assert.equal(await page.locator('#self-picker').isVisible(), true)
+  assert.match(await page.locator('#status').textContent() || '', /已保留目前雙片比較畫面/)
+  page.once('dialog', dialog => dialog.accept())
+  await click('open-preparation')
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-preparation-mode')), true, '確認後應回到單支示範準備模式')
+  assert.equal(await page.locator('#self').getAttribute('src'), null, '確認返回後應卸載右側比較播放器')
+  assert.equal(await page.locator('#self-selection').getAttribute('data-source'), null)
+  assert.equal((await data()).takes.length, takesBeforeReturn, '非破壞性返回不得刪除已保存練習段')
+  assert.match(await page.locator('#status').textContent() || '', /已回到單支示範準備/)
   // 若外界在準備模式內直接置入比較狀態，點擊「準備練舞」仍必須放行離開。
   await page.evaluate(() => { document.body.setAttribute('data-preparation-mode', ''); document.getElementById('preparation-panel')?.removeAttribute('hidden') })
   await click('open-preparation')
   assert.equal(await page.evaluate(() => document.body.hasAttribute('data-preparation-mode')), false)
-  evidence.checks.push('回饋草稿未存另存新目標不切換、開啟已存練習退出準備模式、比較中擋進入但放行離開')
+  evidence.checks.push('回饋草稿未存另存新目標不切換、開啟已存練習退出準備模式、比較中取消保留與確認非破壞性返回')
   assert.deepEqual(evidence.errors, [])
   evidence.checks.push('393／852／320／1280px版面及鍵盤焦點')
   await context.close()
-  // 原有比較案例保留全部原斷言；疊影案沿既有工具開 retained full interface。
+  const media = resolve(root, 'output')
+  const comparisonFixtures = ['reference.mp4', 'self-1.mp4', 'self-0.75.mp4', 'self-0.5.mp4', 'silent.mp4']
+  const missingFixtures = comparisonFixtures.filter(name => !existsSync(resolve(media, 'comparison', name)))
+  if (missingFixtures.length > 0) {
+    // make-comparison-fixtures.ts 使用 ffmpeg -n 不覆寫既有檔案；部分缺檔時直接中止並提示，避免覆蓋本機素材。
+    assert.equal(missingFixtures.length, comparisonFixtures.length, `output/comparison 僅缺部分測片（${missingFixtures.join(', ')}）；請手動確認後再重建，腳本不覆寫既有檔案。`)
+    const generated = Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/make-comparison-fixtures.ts'], { cwd: root, stdout: 'inherit', stderr: 'inherit' })
+    assert.equal(generated.exitCode, 0, '無法建立比較合成素材')
+  }
+  mkdirSync(resolve(media, 'playwright'), { recursive: true })
+  // 原有比較案例保留全部原斷言；疊影案沿既有工具開 retained full interface 並改走整合後的 ESM 套件。
   for (const name of ['comparison-appearance', 'comparison-overlay-layout']) {
     const prior = await browser.newContext({ serviceWorkers: 'block' }), tab = await prior.newPage()
     try {
@@ -188,8 +210,13 @@ try {
         const observer = new MutationObserver(() => { if (document.body) { document.body.removeAttribute('data-comparison-only'); observer.disconnect() } }); observer.observe(document, { childList: true, subtree: true })
       })
       tab.on('pageerror', error => evidence.errors.push(error.message)); await tab.goto(origin)
-      const scenario = (0, eval)(readFileSync(resolve(root, `tests/browser/${name}.js`), 'utf8'))
-      evidence.checks.push({ name, result: await scenario(tab) })
+      if (name === 'comparison-overlay-layout') {
+        const { default: scenario } = await import(pathToFileURL(resolve(root, 'tests/browser/overlay-suite.js')).href)
+        evidence.checks.push({ name, result: await scenario(tab, { mode: 'layout', media, origin }) })
+      } else {
+        const scenario = (0, eval)(readFileSync(resolve(root, `tests/browser/${name}.js`), 'utf8'))
+        evidence.checks.push({ name, result: await scenario(tab) })
+      }
     } finally { await prior.close() }
   }
   assert.deepEqual(evidence.errors, [])

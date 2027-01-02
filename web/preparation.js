@@ -15,7 +15,8 @@ export function validatePreparation(p, durationMs) {
   check([p.targetStartMs, p.targetEndMs, p.starterStartMs, p.starterEndMs].every(v => Number.isSafeInteger(v) && v >= 0));
   check(p.targetStartMs < p.targetEndMs && p.targetEndMs <= durationMs && p.starterStartMs >= p.targetStartMs && p.starterStartMs < p.starterEndMs && p.starterEndMs <= p.targetEndMs);
   check([0.5, 0.75, 1, 1.25, 1.5, 2].includes(p.rate) && typeof p.mirror === 'boolean');
-  check(['planned', 'preparing', 'ready', 'completed'].includes(p.phase) && (p.context === '' || Object.hasOwn(preparationSteps, p.context)));
+  // Object.hasOwn 會把陣列（如 ['home']）轉成字串鍵，必須先確認是字串再查白名單。
+  check(['planned', 'preparing', 'ready', 'completed'].includes(p.phase) && typeof p.context === 'string' && (p.context === '' || Object.hasOwn(preparationSteps, p.context)));
   const count = p.context ? preparationSteps[p.context].length : 0;
   check(Number.isSafeInteger(p.step) && p.step >= 0 && p.step <= count && (p.phase === 'planned' || !!p.context));
   check(p.phase !== 'planned' || (p.context === '' && p.step === 0));
@@ -24,7 +25,7 @@ export function validatePreparation(p, durationMs) {
   check(Number.isSafeInteger(p.revision) && p.revision > 0 && text(p.createdAt, 100) && Number.isFinite(Date.parse(p.createdAt)));
   const out = { id: p.id, videoId: p.videoId, title: p.title, reason: p.reason, targetStartMs: p.targetStartMs, targetEndMs: p.targetEndMs, starterStartMs: p.starterStartMs, starterEndMs: p.starterEndMs, rate: p.rate, mirror: p.mirror, context: p.context, place: p.place, step: p.step, phase: p.phase, revision: p.revision, createdAt: p.createdAt };
   if (p.phase === 'completed') {
-    check(typeof p.danced === 'boolean' && (p.rating === '' || Object.hasOwn(preparationRatings, p.rating)) && text(p.note, 2000) && typeof p.mastery === 'boolean');
+    check(typeof p.danced === 'boolean' && typeof p.rating === 'string' && (p.rating === '' || Object.hasOwn(preparationRatings, p.rating)) && text(p.note, 2000) && typeof p.mastery === 'boolean');
     check(text(p.completedAt, 100) && Number.isFinite(Date.parse(p.completedAt)) && Date.parse(p.completedAt) >= Date.parse(p.createdAt));
     // 沒有本人確認，不保存自評為跟跳證據；熟練也是獨立的本人判斷。
     check(p.danced || (!p.rating && !p.note && !p.mastery));

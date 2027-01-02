@@ -162,5 +162,6 @@ export function createPreparationUI(deps) {
     /** @type {HTMLDetailsElement} */ (node('preparation-plan')).open = true;
     updateControls();
   }
-  return { render, updateControls, reset, dirty: () => formDirty || feedbackDirty };
+  // dirty 維持涵蓋回饋草稿以保護離頁與更新；formDirty 專供同一支示範片原地重播判斷。
+  return { render, updateControls, reset, dirty: () => formDirty || feedbackDirty, formDirty: () => formDirty };
 }

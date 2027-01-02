@@ -169,7 +169,9 @@ const preparation = createPreparationUI({
   busy: () => !!active || demoActive || storageUnconfirmed(), status, focus: focusControl, stop: stopPractice,
   play: async (plan, full) => {
     if (active || demoActive || storageUnconfirmed()) throw new Error('請先完成目前操作。');
-    if (hasUnsavedWork()) throw new Error('請先保存或取消目前草稿，再開始跟跳。');
+    // 同一支已連結示範片原地重播不切選取，只擋目標表單與其他草稿，讓使用者可先重看再決定回饋。
+    const sameLoadedVideo = currentVideoId === plan.videoId && referenceDurationMs > 0 && !pendingLinkId;
+    if (sameLoadedVideo ? hasNonFeedbackUnsavedWork() : hasUnsavedWork()) throw new Error('請先保存或取消目前草稿，再開始跟跳。');
     if (selfDurationMs || camera) throw new Error('請先完成目前雙片比較／相機工作，再回到單片練習。');
     if (currentVideoId !== plan.videoId || !referenceDurationMs) {
       let opened = false, aborted = false;
@@ -214,9 +216,22 @@ document.getElementById('open-preparation')?.addEventListener('click', () => {
   if (open && demoActive) {
     status('範例模式不開放寫入準備紀錄；請先按「清除範例」。'); return;
   }
-  // 僅進入單片準備模式時擋下雙片／相機；離開模式須放行（忙線或保存未確認除外），避免卡在隱藏右卡的畫面。
-  if (active || storageUnconfirmed() || (open && (camera || selfDurationMs))) {
-    status(open ? '請先完成目前比較／相機工作，再選單支示範練舞。' : '請先完成目前操作或確認保存狀態，再離開準備模式。'); return;
+  // 僅進入單片準備模式時擋下進行中的即時相機；離開模式須放行（忙線或保存未確認除外），避免卡在隱藏右卡的畫面。
+  if (active || storageUnconfirmed() || (open && camera)) {
+    status(open ? '請先停止相機後，再選單支示範練舞。' : '請先完成目前操作或確認保存狀態，再離開準備模式。'); return;
+  }
+  if (open && (selfDurationMs || pendingTakeId)) {
+    if (!confirm('結束目前雙片比較畫面並回到單支示範準備？（已保存的練習段、下載連結與未存準備草稿都會保留）')) {
+      status('已保留目前雙片比較畫面。'); return;
+    }
+    // 非破壞性卸載右側比較播放器，保留下載救援連結、IndexedDB 紀錄與未存準備草稿。
+    self.pause(); self.removeAttribute('src'); self.load();
+    const oldSelf = urls.get('self'); if (oldSelf) { URL.revokeObjectURL(oldSelf); urls.delete('self'); }
+    selfDurationMs = 0; takeBlob = null; activeTakeId = null; pendingTakeId = null;
+    $('confirm-take').hidden = true; $('offset').value = '0'; resetComparisonScrub(); clearAutoSyncUndo(true);
+    stopPractice(); setPreparationMode(true); updateControls();
+    status('已回到單支示範準備；先前保存的練習段與草稿仍保留。');
+    return;
   }
   stopPractice(); setPreparationMode(open);
 });
@@ -2003,6 +2018,14 @@ function hasUnsavedWork() {
   let dashboardDirty = false;
   if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
   return preparation.dirty() || storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open || $('qr-card-dialog').open;
+}
+// 僅供同一支已載入示範片原地重播使用，保留未存回饋草稿；hasUnsavedWork() 維持獨立完整定義以相容 VM 切片測試。
+function hasNonFeedbackUnsavedWork() {
+  const video = state?.data.videos.find(value => value.id === currentVideoId);
+  const metadataDirty = video && /** @type {const} */ ([['title', 'video-title'], ['teacher', 'video-teacher'], ['danceStyle', 'video-style'], ['recordedDate', 'video-date']]).some(([field, id]) => $(id).value !== (video[field] || ''));
+  let dashboardDirty = false;
+  if (typeof dashboard !== 'undefined') dashboardDirty = dashboard.isDirty() || dashboard.isBusy();
+  return preparation.formDirty() || storageUnconfirmed() || active || cloud.busy() || beatDirty || moveDirty || metadataDirty || dashboardDirty || !$('marker-form').hidden || $('import-dialog').open || $('media-dialog').open || $('delete-dialog').open || $('share-dialog').open || $('qr-card-dialog').open;
 }
 window.addEventListener('beforeunload', e => { if (hasUnsavedWork()) { e.preventDefault(); e.returnValue = ''; } });
 
