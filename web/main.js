@@ -4977,6 +4977,8 @@ $('qr-card-import-confirm').addEventListener('click', () => operation(async sign
     (pendingLinkId && pendingLinkId !== importedVideoId) ||
     pendingTakeId ||
     gestureRemote?.isActive() ||
+    // 納入準備表單與回饋草稿：未連結影片時輸入草稿會先保留無歸屬狀態，若自動切到匯入影片，下次輸入就會靜默綁錯影片。
+    preparation.dirty() ||
     beatDirty ||
     moveDirty ||
     metadataDirty ||

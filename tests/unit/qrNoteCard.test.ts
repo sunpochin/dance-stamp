@@ -740,7 +740,7 @@ describe('不更動分享封套 schemaVersion、匯入冪等性與靜態合約',
     })
     expect(endEl.value).toBe('5')
 
-    // 4. 驗證 hasSessionOrDraft 涵蓋 pendingLinkId、pendingTakeId 與 gestureRemote.isActive()。
+    // 4. 驗證 hasSessionOrDraft 涵蓋 pendingLinkId、pendingTakeId、gestureRemote.isActive() 與 preparation.dirty()。
     const draftExprMatch = mainSource.match(/const hasSessionOrDraft = ([\s\S]*?);\n\s*closeQrCardDialog/)
     expect(draftExprMatch).not.toBeNull()
     const evalDraft = (overrides: Record<string, unknown>) =>
@@ -752,6 +752,7 @@ describe('不更動分享封套 schemaVersion、匯入冪等性與靜態合約',
         importedVideoId: 'imported-1',
         pendingTakeId: null,
         gestureRemote: undefined,
+        preparation: { dirty: () => false },
         beatDirty: false,
         moveDirty: false,
         metadataDirty: false,
@@ -764,6 +765,9 @@ describe('不更動分享封套 schemaVersion、匯入冪等性與靜態合約',
     expect(evalDraft({ pendingTakeId: 'take-1' })).toBe(true)
     expect(evalDraft({ gestureRemote: { isActive: () => true } })).toBe(true)
     expect(evalDraft({ gestureRemote: { isActive: () => false } })).toBe(false)
+    // 未連結影片時若準備表單／回饋仍有草稿，匯入 QR 小卡不可自動切換覆蓋或綁錯影片。
+    expect(evalDraft({ preparation: { dirty: () => true } })).toBe(true)
+    expect(evalDraft({ preparation: { dirty: () => false } })).toBe(false)
 
     // 5. 驗證 #qr-card-copy-payload 傳入 previewElement: null、處理選取失敗與 await 後對話框狀態變動。
     const copyHandlerMatch = mainSource.match(/\$\('qr-card-copy-payload'\)\.addEventListener\('click', (async \(\) => \{[\s\S]*?\n\})\);/)
